@@ -111,6 +111,41 @@ export interface Env {
   CDP_API_KEY_ID?: string;
   CDP_API_KEY_SECRET?: string;
   CDP_WALLET_SECRET?: string;
+
+  // ── KYC (workspace decision 0103 rules 2 and 9; services/kyc/, not routed yet) ──
+  /**
+   * The `cdp-customers` adapter's Secret API key: a key of its own, in the CDP
+   * Portal's Sandbox environment until Live access is granted, with Customers
+   * read and write only (no custodial accounts, transfers or orders). Its id,
+   * and its Ed25519 secret as base64 of seed ‖ public key. The founder's
+   * `wrangler secret put`; never the Server Wallet key above. Unset, the
+   * adapter is not configured.
+   */
+  CDP_CUSTOMERS_API_KEY_ID?: string;
+  CDP_CUSTOMERS_API_KEY_SECRET?: string;
+  /**
+   * `https://sandbox.cdp.coinbase.com/platform` (the default) or
+   * `https://api.cdp.coinbase.com/platform`; any other value is refused, and
+   * Live only under `ENVIRONMENT=production` with `CDP_CUSTOMERS_LIVE="true"`.
+   */
+  CDP_CUSTOMERS_BASE_URL?: string;
+  CDP_CUSTOMERS_LIVE?: string;
+  /** The `customers.*` webhook subscription's secrets, comma-separated for a rotation. Unset, every delivery fails verification. */
+  CDP_CUSTOMERS_WEBHOOK_SECRET?: string;
+  /**
+   * `"true"` forwards a W-9 tax attestation to CDP (0103 question 15, ask C5).
+   * Off until the founder rules; while off, `transferStablecoin` never turns
+   * active (the Sandbox, 2026-11-27).
+   */
+  KYC_CDP_TAX_ATTESTATION?: string;
+  /**
+   * `"true"` keeps `HMAC(KYC_UNIQUENESS_KEY, country ‖ tax id)` per identity
+   * for adapters whose provider does not deduplicate (0103 question 16). Off
+   * until the founder rules; on without a key of 32+ characters, a submit is
+   * refused as not configured.
+   */
+  KYC_UNIQUENESS_ENABLED?: string;
+  KYC_UNIQUENESS_KEY?: string;
   /**
    * Who signs and sends the relay's `handleOps` (E4): `key` (default,
    * `RELAYER_PRIVATE_KEY`) or `cdp` (the CDP account `RELAYER_CDP_ADDRESS`
