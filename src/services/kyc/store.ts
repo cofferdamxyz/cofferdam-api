@@ -8,7 +8,8 @@
  * profile id, the normalized status, the tax id's country and the time.
  *
  * A second table holds the uniqueness tags of 0103 question 16
- * (`HMAC(key, taxIdCountry ‖ taxId)`, one per identity) and stays empty until
+ * (`HMAC(key, taxIdCountry ‖ taxId)`, every one an identity submitted, until
+ * it is forgotten) and stays empty until
  * the founder rules and the flag is on (`core.ts`, `uniquenessOf`).
  *
  * The SQL runs on a Durable Object's `ctx.storage.sql` once the store is
@@ -17,6 +18,9 @@
  * named profile at a provider.
  *
  * `blocked` is final (rule 9): a write never moves a row out of it.
+ *
+ * Wiring: all rows live in one Durable Object (not one per identity), so
+ * `claimTag` and the profile index are atomic across identities.
  */
 
 import { KYC_ADAPTER_IDS, KYC_STATUSES, type KycAdapterId, type KycRecord, type KycStatus } from './types.js';
@@ -38,8 +42,10 @@ export interface KycStore {
   /** Deletes the identity's record and its uniqueness tag, unless it is blocked; returns whether it went. */
   remove(identity: string): Promise<boolean>;
   /**
-   * Binds a uniqueness tag to the identity, replacing the identity's earlier
-   * tag. False when another identity holds it.
+   * Binds a uniqueness tag to the identity. An identity keeps every tag it
+   * ever submitted until it is forgotten, so a tax id the provider may still
+   * hold is never freed by a later, refused submit. False when another
+   * identity holds it.
    */
   claimTag(identity: string, tag: string): Promise<boolean>;
 }
@@ -62,7 +68,8 @@ export function migrateKycTables(sql: KycSql): void {
      )`,
   );
   sql.exec('CREATE UNIQUE INDEX IF NOT EXISTS kyc_records_profile ON kyc_records (adapter, profile_id)');
-  sql.exec('CREATE TABLE IF NOT EXISTS kyc_tax_id_tags (tag TEXT PRIMARY KEY, identity TEXT NOT NULL UNIQUE)');
+  sql.exec('CREATE TABLE IF NOT EXISTS kyc_tax_id_tags (tag TEXT PRIMARY KEY, identity TEXT NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS kyc_tax_id_tags_identity ON kyc_tax_id_tags (identity)');
 }
 
 function rowToRecord(row: Record<string, unknown> | undefined): KycRecord | null {
@@ -77,6 +84,12 @@ function rowToRecord(row: Record<string, unknown> | undefined): KycRecord | null
     taxIdCountry: String(row.tax_id_country),
     updatedAt: Number(row.updated_at),
   };
+}
+
+/** Whether the identity's row is blocked, read from the raw status, so a row an older or retired adapter id wrote stays blocked too. */
+function isBlocked(sql: KycSql, identity: string): boolean {
+  const row = sql.exec('SELECT status FROM kyc_records WHERE identity = ?', identity).toArray()[0];
+  return row !== undefined && String(row.status) === 'blocked';
 }
 
 function checkIdentity(identity: string): void {
@@ -103,8 +116,10 @@ export function sqlKycStore(sql: KycSql): KycStore {
 
     put(identity, record) {
       checkIdentity(identity);
-      const current = rowToRecord(sql.exec('SELECT * FROM kyc_records WHERE identity = ?', identity).toArray()[0]);
-      if (current?.status === 'blocked') return Promise.resolve(current);
+      if (isBlocked(sql, identity)) {
+        const blocked = rowToRecord(sql.exec('SELECT * FROM kyc_records WHERE identity = ?', identity).toArray()[0]);
+        return Promise.resolve(blocked ?? { ...record, status: 'blocked' });
+      }
       // A profile id belongs to one identity: a second identity naming it is refused by the unique index.
       sql.exec(
         `INSERT INTO kyc_records (identity, adapter, profile_id, status, tax_id_country, updated_at)
@@ -123,18 +138,17 @@ export function sqlKycStore(sql: KycSql): KycStore {
 
     remove(identity) {
       checkIdentity(identity);
-      const current = rowToRecord(sql.exec('SELECT * FROM kyc_records WHERE identity = ?', identity).toArray()[0]);
-      if (current?.status === 'blocked') return Promise.resolve(false);
+      if (isBlocked(sql, identity)) return Promise.resolve(false);
+      const existed = sql.exec('SELECT 1 FROM kyc_records WHERE identity = ?', identity).toArray().length > 0;
       sql.exec('DELETE FROM kyc_records WHERE identity = ?', identity);
       sql.exec('DELETE FROM kyc_tax_id_tags WHERE identity = ?', identity);
-      return Promise.resolve(current !== null);
+      return Promise.resolve(existed);
     },
 
     claimTag(identity, tag) {
       checkIdentity(identity);
       const holder = sql.exec('SELECT identity FROM kyc_tax_id_tags WHERE tag = ?', tag).toArray()[0];
       if (holder) return Promise.resolve(String(holder.identity) === identity);
-      sql.exec('DELETE FROM kyc_tax_id_tags WHERE identity = ?', identity);
       sql.exec('INSERT INTO kyc_tax_id_tags (tag, identity) VALUES (?, ?)', tag, identity);
       return Promise.resolve(true);
     },

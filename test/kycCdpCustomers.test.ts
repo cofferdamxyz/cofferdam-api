@@ -181,6 +181,7 @@ describe('cdp-customers: the form', () => {
             ssnLast4: '0000',
           },
           extra: 1,
+          '000000000': 1,
         },
         opts,
       );
@@ -193,6 +194,7 @@ describe('cdp-customers: the form', () => {
     expect(e.fields.sort()).toEqual(
       [
         'extra',
+        '<key>',
         'individual.ssnLast4',
         'individual.fullSsn',
         'individual.dateOfBirth',
@@ -323,7 +325,26 @@ describe('cdp-customers: transport', () => {
     cdp.failNext(2, () => new Response('{"errorType":"unauthorized","errorMessage":"key b414 is wrong"}', { status: 401 }));
     const err = await adapter.start({ requesterIp: IP }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CdpApiError);
-    expect(JSON.stringify(err)).not.toContain('b414');
+    expect((err as CdpApiError).errorMessage).toBe(''); // not even on the non-enumerable property
+    expect(inspect(err, { showHidden: true })).not.toContain('b414');
+  });
+
+  it('a 409 or 422 on a write is provider_refused too', async () => {
+    const { cdp, adapter } = setup();
+    const started = await adapter.start({ requesterIp: IP });
+    cdp.failNext(1, () => new Response('{"errorType":"idempotency_error","errorMessage":"000-00-0000"}', { status: 422 }));
+    await expect(adapter.submit!(started.profileId, { individual: { email: 'magic-approve@example.com' } }, { requesterIp: IP })).rejects.toMatchObject({
+      code: 'provider_refused',
+      detail: 'idempotency_error',
+    });
+  });
+
+  it('refuses an answer about another customer than the one asked for', async () => {
+    const { cdp, adapter } = setup();
+    const started = await adapter.start({ requesterIp: IP });
+    const other = { customerId: 'customer_00000000-0000-4000-8000-000000000000', capabilities: { transferStablecoin: { requested: true, status: 'active' } }, requirements: null };
+    cdp.failNext(1, () => new Response(JSON.stringify(other), { status: 200 }));
+    await expect(adapter.status(started.profileId)).rejects.toBeInstanceOf(KycProviderError);
   });
 });
 
@@ -342,6 +363,10 @@ describe('cdp-customers: configuration', () => {
     expect(() => cdpCustomersConfigOf({ ...env, CDP_CUSTOMERS_BASE_URL: CDP_CUSTOMERS_LIVE_BASE, ENVIRONMENT: 'production' })).toThrow(KycConfigError);
     expect(cdpCustomersConfigOf({ ...env, CDP_CUSTOMERS_BASE_URL: CDP_CUSTOMERS_LIVE_BASE, CDP_CUSTOMERS_LIVE: 'true', ENVIRONMENT: 'production' })?.allowLive).toBe(true);
     expect(() => cdpCustomersConfigOf({ ...env, CDP_CUSTOMERS_BASE_URL: 'https://sandbox.cdp.coinbase.com.evil.example/platform' })).toThrow(KycConfigError);
+    // Production never falls back to the Sandbox, whose magic values pass every checkpoint.
+    expect(() => cdpCustomersConfigOf({ ...env, ENVIRONMENT: 'production' })).toThrow(KycConfigError);
+    expect(() => cdpCustomersConfigOf({ ...env, ENVIRONMENT: 'production', CDP_CUSTOMERS_BASE_URL: CDP_CUSTOMERS_SANDBOX_BASE, CDP_CUSTOMERS_LIVE: 'true' })).toThrow(KycConfigError);
+    expect(() => setup({ production: true })).toThrow(KycConfigError);
     expect(() => cdpCustomersAdapter({ apiKeyId: KEY_ID, apiKeySecret: 'x', baseUrl: CDP_CUSTOMERS_LIVE_BASE, webhookSecrets: [], taxAttestation: false, allowLive: false })).toThrow(KycConfigError);
   });
 

@@ -147,6 +147,20 @@ async function save(deps: KycDeps, identity: string, adapter: KycAdapterId, taxI
   return { record, next: record.status === 'blocked' || record.profileId !== view.profileId ? NONE : view.next };
 }
 
+/**
+ * The record read again from its provider before anything is deleted, so a
+ * block the provider set since the last read sticks rather than being
+ * escaped by a delete. Throws when the provider cannot be read: nothing is
+ * deleted on an unknown status. Null when the provider no longer has it.
+ */
+async function freshBeforeDelete(deps: KycDeps, identity: string, current: KycRecord): Promise<KycRecord> {
+  const adapter = deps.router.byId(current.adapter);
+  if (!adapter) throw new KycInputError('unknown_adapter');
+  const view = await adapter.status(current.profileId);
+  if (!view) return current;
+  return (await save(deps, identity, current.adapter, current.taxIdCountry, view)).record;
+}
+
 export interface StartInput {
   subject: KycSubject;
   taxIdCountry: string;
@@ -175,6 +189,9 @@ export async function startKyc(deps: KycDeps, identity: string, input: StartInpu
     // Gone at the provider: a new profile follows.
   } else if (current) {
     if (current.status === 'approved') throw new KycInputError('already_verified');
+    const fresh = await freshBeforeDelete(deps, identity, current);
+    if (fresh.status === 'blocked') return { record: fresh, next: NONE };
+    if (fresh.status === 'approved') throw new KycInputError('already_verified');
     const old = deps.router.byId(current.adapter);
     // Best effort: the abandoned profile holds the person's data at its provider.
     await old?.remove?.(current.profileId).catch(() => undefined);
@@ -249,12 +266,16 @@ export async function resetKyc(deps: KycDeps, identity: string, ctx: KycRequestC
 /**
  * Deletes the identity's KYC: the profile at its provider, where the adapter
  * can, then the record. A blocked identity keeps its record and tag (rule 9),
- * so deleting an account never lifts a block. Returns whether anything went.
+ * so deleting an account never lifts a block: the provider is read first,
+ * and a block it set since the last read is stored and kept. A provider that
+ * cannot be read stops the deletion (it throws). Returns whether anything went.
  */
 export async function forgetKyc(deps: KycDeps, identity: string): Promise<boolean> {
   checkIdentity(identity);
   const current = await deps.store.get(identity);
   if (!current || current.status === 'blocked') return false;
+  const fresh = await freshBeforeDelete(deps, identity, current);
+  if (fresh.status === 'blocked') return false;
   await deps.router.byId(current.adapter)?.remove?.(current.profileId);
   return deps.store.remove(identity);
 }

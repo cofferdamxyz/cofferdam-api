@@ -270,6 +270,46 @@ describe('blocked is final', () => {
   });
 });
 
+describe('a block the record has not seen yet', () => {
+  it('forget reads the provider first: a block set by monitoring is kept, and CDP keeps the customer', async () => {
+    const w = world();
+    const out = await approve(w, ALICE);
+    w.cdp.block(out.record.profileId);
+    expect((await w.deps.store.get(ALICE))?.status).toBe('approved'); // stale
+    expect(await forgetKyc(w.deps, ALICE)).toBe(false);
+    expect((await w.deps.store.get(ALICE))?.status).toBe('blocked');
+    expect(w.cdp.customers.get(out.record.profileId)?.deleted).toBe(false);
+    expect(w.cdp.seen.some((r) => r.method === 'DELETE')).toBe(false);
+  });
+
+  it('forget deletes nothing when the provider cannot be read', async () => {
+    const w = world();
+    const out = await approve(w, ALICE);
+    w.cdp.failNext(2, () => new Response('{}', { status: 503 }));
+    await expect(forgetKyc(w.deps, ALICE)).rejects.toBeTruthy();
+    expect((await w.deps.store.get(ALICE))?.status).toBe('approved');
+    expect(w.cdp.customers.get(out.record.profileId)?.deleted).toBe(false);
+  });
+
+  it('switching to another country reads the old provider first and keeps its block', async () => {
+    const w = world();
+    const br = await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'BR' }, CTX);
+    w.pods.set(br.record.profileId, 'blocked');
+    const out = await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'US' }, CTX);
+    expect(out.record).toMatchObject({ adapter: 'pods-hosted', status: 'blocked' });
+    expect(w.pods.removed).toEqual([]);
+    expect(w.cdp.seen).toHaveLength(0);
+  });
+
+  it('a blocked row stays blocked under an adapter id this build no longer knows', async () => {
+    const w = world();
+    w.db.prepare('INSERT INTO kyc_records VALUES (?, ?, ?, ?, ?, ?)').run(ALICE, 'retired-adapter', 'p-1', 'blocked', 'US', 1);
+    await w.deps.store.put(ALICE, { adapter: 'cdp-customers', profileId: 'customer_x', status: 'approved', taxIdCountry: 'US', updatedAt: 2 });
+    expect(await w.deps.store.remove(ALICE)).toBe(false);
+    expect(w.db.prepare('SELECT status, adapter FROM kyc_records WHERE identity = ?').get(ALICE)).toEqual({ status: 'blocked', adapter: 'retired-adapter' });
+  });
+});
+
 describe('webhooks', () => {
   it('a verified delivery makes the core read the customer again', async () => {
     const w = world();
@@ -345,9 +385,15 @@ describe('uniqueness (0103 question 16, behind its flag)', () => {
     expect(tags[0]!.tag).toMatch(/^[0-9a-f]{64}$/);
     expect(JSON.stringify(tags)).not.toContain('000000000');
 
-    // A corrected SSN moves the identity's own tag rather than adding a second one.
+    // An identity keeps every tax id it submitted (CDP may still hold an earlier one), until it is forgotten.
     await submitKyc(w.deps, BOB, { individual: { ...magicIndividual('approve'), fullSsn: '000-00-0001' }, taxAttestation: W9 }, CTX);
-    expect((w.db.prepare('SELECT COUNT(*) AS n FROM kyc_tax_id_tags WHERE identity = ?').get(BOB) as { n: number }).n).toBe(1);
+    await submitKyc(w.deps, BOB, { individual: { ...magicIndividual('approve'), fullSsn: '000-00-0003' }, taxAttestation: W9 }, CTX);
+    expect((w.db.prepare('SELECT COUNT(*) AS n FROM kyc_tax_id_tags WHERE identity = ?').get(BOB) as { n: number }).n).toBe(2);
+    const carol = 'c'.repeat(64);
+    await startKyc(w.deps, carol, { subject: 'individual', taxIdCountry: 'US' }, CTX);
+    await expect(submitKyc(w.deps, carol, { individual: { ...magicIndividual('approve'), fullSsn: '000-00-0001' }, taxAttestation: W9 }, CTX)).rejects.toMatchObject({ code: 'tax_id_in_use' });
+    expect(await forgetKyc(w.deps, BOB)).toBe(true);
+    expect((w.db.prepare('SELECT COUNT(*) AS n FROM kyc_tax_id_tags WHERE identity = ?').get(BOB) as { n: number }).n).toBe(0);
   });
 
   it('a blocked identity keeps its tag, so its SSN cannot come back under another identity', async () => {

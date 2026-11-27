@@ -42,7 +42,8 @@
  * event type, which `v0` does not sign, decides nothing.
  *
  * **Hosts.** The Sandbox (`https://sandbox.cdp.coinbase.com/platform`) is the
- * default. Live (`https://api.cdp.coinbase.com/platform`) is refused unless
+ * default, and refused under `ENVIRONMENT=production`, where its magic values
+ * would pass every checkpoint. Live (`https://api.cdp.coinbase.com/platform`) is refused unless
  * `ENVIRONMENT` is `production` and `CDP_CUSTOMERS_LIVE` is `"true"`. No
  * other host, and no redirect, is ever followed with a person's data.
  */
@@ -88,6 +89,8 @@ export interface CdpCustomersConfig {
   taxAttestation: boolean;
   /** Whether the Live host is allowed; only from `ENVIRONMENT=production` and `CDP_CUSTOMERS_LIVE="true"`. */
   allowLive: boolean;
+  /** `ENVIRONMENT=production`: the Sandbox is refused, since its magic values would pass every checkpoint. */
+  production?: boolean;
 }
 
 export interface CdpCustomersEnv {
@@ -110,8 +113,9 @@ export function cdpCustomersConfigOf(env: CdpCustomersEnv): CdpCustomersConfig |
   const apiKeySecret = env.CDP_CUSTOMERS_API_KEY_SECRET?.trim();
   if (!apiKeyId || !apiKeySecret) return null;
   const baseUrl = (env.CDP_CUSTOMERS_BASE_URL?.trim() || CDP_CUSTOMERS_SANDBOX_BASE).replace(/\/+$/, '');
-  const allowLive = env.ENVIRONMENT === 'production' && env.CDP_CUSTOMERS_LIVE === 'true';
-  checkBase(baseUrl, allowLive);
+  const production = env.ENVIRONMENT === 'production';
+  const allowLive = production && env.CDP_CUSTOMERS_LIVE === 'true';
+  checkBase(baseUrl, allowLive, production);
   return {
     apiKeyId,
     apiKeySecret,
@@ -119,11 +123,16 @@ export function cdpCustomersConfigOf(env: CdpCustomersEnv): CdpCustomersConfig |
     webhookSecrets: (env.CDP_CUSTOMERS_WEBHOOK_SECRET ?? '').split(',').map((s) => s.trim()).filter(Boolean),
     taxAttestation: env.KYC_CDP_TAX_ATTESTATION === 'true',
     allowLive,
+    production,
   };
 }
 
-function checkBase(baseUrl: string, allowLive: boolean): void {
-  if (baseUrl === CDP_CUSTOMERS_SANDBOX_BASE) return;
+function checkBase(baseUrl: string, allowLive: boolean, production = false): void {
+  if (baseUrl === CDP_CUSTOMERS_SANDBOX_BASE) {
+    // Anyone could pass the checkpoints with the Sandbox's documented magic values.
+    if (production) throw new KycConfigError('the CDP Customers Sandbox is refused under ENVIRONMENT=production');
+    return;
+  }
   if (baseUrl === CDP_CUSTOMERS_LIVE_BASE) {
     if (allowLive) return;
     throw new KycConfigError('the CDP Customers Live host needs ENVIRONMENT=production and CDP_CUSTOMERS_LIVE="true"');
@@ -166,8 +175,12 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
+/** Unknown keys by name only when a name looks like one (a key chosen by the client could carry a value), else `<key>`. */
 function unknownKeys(obj: Record<string, unknown>, allowed: Set<string>, prefix: string): string[] {
-  return Object.keys(obj).filter((k) => !allowed.has(k)).map((k) => `${prefix}${k}`);
+  return Object.keys(obj)
+    .filter((k) => !allowed.has(k))
+    .slice(0, 10)
+    .map((k) => `${prefix}${/^[A-Za-z][A-Za-z0-9]{0,31}$/.test(k) && !/\d{4}/.test(k) ? k : '<key>'}`);
 }
 
 function text(v: unknown, max: number): string | null {
@@ -413,7 +426,7 @@ function stringField(obj: unknown, key: string): string | undefined {
 }
 
 export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCustomersOptions = {}): KycAdapter {
-  checkBase(config.baseUrl, config.allowLive);
+  checkBase(config.baseUrl, config.allowLive, config.production ?? false);
   const doFetch = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const timeoutMs = options.timeoutMs ?? CDP_CUSTOMERS_TIMEOUT_MS;
   const now = options.now ?? Date.now;
@@ -478,7 +491,8 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
         answer.status,
         stringField(answer.parsed, 'errorType') ?? 'unexpected_error',
         stringField(answer.parsed, 'correlationId'),
-        stringField(answer.parsed, 'errorMessage') ?? '',
+        // CDP's message may quote what was sent (an SSN, a birth date): this adapter never keeps it.
+        '',
       );
       if (!error.retryable) throw error;
       last = error;
@@ -494,12 +508,18 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
     if (!CUSTOMER_ID.test(profileId)) throw new KycInputError('bad_profile');
     const { status, parsed } = await request('GET', `/v2/customers/${profileId}`);
     if (status === 404) return null;
-    return viewOfCustomer(parsed);
+    return sameCustomer(profileId, viewOfCustomer(parsed));
   }
 
-  /** A 400 from CDP on a write: the person's input, refused by type only (its message may quote the input). */
+  /** CDP's answer must be the customer asked about, or an identity could be pointed at another's status. */
+  function sameCustomer(profileId: string, view: KycView): KycView {
+    if (view.profileId !== profileId) throw new KycProviderError('CDP answered another customer than the one asked for');
+    return view;
+  }
+
+  /** A 400, 409 or 422 from CDP on a write: the person's input, refused by type only (its message may quote the input and is dropped). */
   function refusal(err: unknown): never {
-    if (err instanceof CdpApiError && err.status === 400) throw new KycInputError('provider_refused', [], err.errorType);
+    if (err instanceof CdpApiError && [400, 409, 422].includes(err.status)) throw new KycInputError('provider_refused', [], err.errorType);
     throw err;
   }
 
@@ -538,7 +558,7 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
       };
       const answer = await request('PUT', `/v2/customers/${profileId}`, body).catch(refusal);
       if (answer.status === 404) throw new KycInputError('not_started');
-      return viewOfCustomer(answer.parsed);
+      return sameCustomer(profileId, viewOfCustomer(answer.parsed));
     },
 
     status: read,

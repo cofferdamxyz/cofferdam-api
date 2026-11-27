@@ -124,7 +124,8 @@ export interface Env {
   CDP_CUSTOMERS_API_KEY_ID?: string;
   CDP_CUSTOMERS_API_KEY_SECRET?: string;
   /**
-   * `https://sandbox.cdp.coinbase.com/platform` (the default) or
+   * `https://sandbox.cdp.coinbase.com/platform` (the default, refused under
+   * `ENVIRONMENT=production`, where its magic values would pass) or
    * `https://api.cdp.coinbase.com/platform`; any other value is refused, and
    * Live only under `ENVIRONMENT=production` with `CDP_CUSTOMERS_LIVE="true"`.
    */
