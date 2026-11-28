@@ -82,6 +82,9 @@ export interface HireDeps {
   log?: ExecutorOptions['log'];
 }
 
+/** What reading the plan alone needs (no recall): the job draft of the tool layer's `draft_job` (`src/tools/draftJob.ts`). */
+export type PlanDeps = Pick<HireDeps, 'registry' | 'now' | 'log'>;
+
 /** An older app's ring (before the worker's radius decided): its resolution, then its cells by grid distance from the hirer's own. */
 export interface LegacyRing {
   res: 5 | 6;
@@ -194,14 +197,14 @@ export function checkHirerRequest(req: HirerRequest): { ok: true; sentence: stri
  * S5 for one sentence: see the module comment. A store or index failure
  * throws a `WorkCallsError` carrying the calls already made.
  */
-export async function planHire(deps: HireDeps, req: HirerRequest): Promise<PlanOutcome> {
+export async function planHire(deps: PlanDeps, req: HirerRequest): Promise<PlanOutcome> {
   // 0. The tripwire, the language and the regions, before any hosted call.
   const request = checkHirerRequest(req);
   if (!request.ok) return request;
   return withCalls((calls) => planWith(deps, req, request.sentence, calls));
 }
 
-async function planWith(deps: HireDeps, req: HirerRequest, sentence: string, calls: WorkCall[]): Promise<PlanOutcome> {
+async function planWith(deps: PlanDeps, req: HirerRequest, sentence: string, calls: WorkCall[]): Promise<PlanOutcome> {
   const now = deps.now ?? Date.now;
   const inference = deps.registry.inference;
   const model = await inference.model('work-classify');

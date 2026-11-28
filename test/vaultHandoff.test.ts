@@ -37,6 +37,7 @@ vi.mock('cloudflare:workers', () => ({
       public env: unknown,
     ) {}
   },
+  WorkerEntrypoint: class {},
 }));
 
 const ACCOUNT = v2.account as Address;

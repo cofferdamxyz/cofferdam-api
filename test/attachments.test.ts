@@ -51,7 +51,7 @@ import { popAth } from '../src/services/sessionAttestation.js';
 
 import v2 from './fixtures/sdk-attestations-v2.json';
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const ACCOUNT = v2.account as Address;
 const NOW = v2.issuedAt + 1_000;

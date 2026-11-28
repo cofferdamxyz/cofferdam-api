@@ -23,6 +23,8 @@ export { AttachmentQuotaDO } from './services/attachmentQuotaDO.js';
 export { PopReplayDO } from './services/popReplayDO.js';
 export { KeyBudgetDO } from './services/keyBudgetDO.js';
 export { VaultHandoffDO } from './services/vaultHandoffDO.js';
+// The tool layer's named entrypoint for the connector's service binding (workspace build plan B3).
+export { ToolsEntrypoint } from './tools/entrypoint.js';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { BaseError } from 'viem';

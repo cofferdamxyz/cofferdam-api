@@ -19,7 +19,7 @@ import { D1HandleStore, QUARANTINE_MS } from '../src/services/handles/store.js';
 import { handlesD1, insertHandle } from './fixtures/handles/d1.js';
 import type { SqliteD1 } from './fixtures/work/d1.js';
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const IP = '198.51.100.23';
 const OWNER = '0x' + 'cd'.repeat(20);

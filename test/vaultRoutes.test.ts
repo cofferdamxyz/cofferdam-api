@@ -27,7 +27,7 @@ import { MemoryVaultStore } from './memoryVaultStore.js';
 import v1 from './fixtures/sdk-attestations.json';
 import v2 from './fixtures/sdk-attestations-v2.json';
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const ACCOUNT = v2.account as Address;
 const PREFIX = ACCOUNT.toLowerCase();

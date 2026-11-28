@@ -16,7 +16,7 @@ import { answerSystem } from '../src/services/chat/run.js';
 import { clearPinCache } from '../src/services/inference/index.js';
 
 // src/index.ts exports the Durable Object classes, which extend the runtime's base class.
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const ACCOUNT = '0x00000000000000000000000000000000000c0ffe';
 const PROFILE = [

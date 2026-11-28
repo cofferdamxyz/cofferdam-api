@@ -40,7 +40,7 @@ import { BIRTH_DATE_PLACEHOLDER, emailPlaceholder, NAME_PLACEHOLDER, stripIdenti
 import type { ParseTruth } from './work-eval/parseScore.js';
 
 // src/index.ts exports the Durable Object classes, which extend the runtime's base class.
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 const fxAccount = fixtures.fields.accountAddress as string;

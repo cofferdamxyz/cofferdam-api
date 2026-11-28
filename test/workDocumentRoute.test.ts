@@ -43,7 +43,7 @@ import { fakeInference, memoryUsageStore, type FakeCall, type FakeResponses } fr
 import fixtures from './fixtures/sdk-attestations.json';
 
 // src/index.ts exports the Durable Object classes, which extend the runtime's base class.
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 

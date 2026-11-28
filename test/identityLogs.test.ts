@@ -51,7 +51,7 @@ const chain = vi.hoisted(() => ({
   waitForTransactionReceipt: vi.fn(),
 }));
 const wallet = vi.hoisted(() => ({ prepareTransactionRequest: vi.fn(), signTransaction: vi.fn() }));
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('../src/chain/client.js', () => ({ getBaseSepoliaClient: () => chain, getBaseClient: () => chain }));
 vi.mock('viem', async (importOriginal) => ({ ...(await importOriginal<typeof Viem>()), createWalletClient: () => wallet }));
 

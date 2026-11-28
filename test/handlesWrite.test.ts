@@ -37,7 +37,7 @@ import { handlesD1 } from './fixtures/handles/d1.js';
 import { memoryAnchor, queueChange, TEST_ANCHOR, type MemoryAnchor } from './fixtures/handles/memoryAnchor.js';
 import v2 from './fixtures/sdk-attestations-v2.json';
 
-vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 
 const ACCOUNT = v2.account as Address;
 const ORIGIN = v2.origin;
