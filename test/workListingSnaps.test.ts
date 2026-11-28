@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkCallsError } from '../src/services/work/fields.js';
-import { publishListing, SNAP_CONCURRENCY, SNAP_START_BUDGET_MS, type ListingDraft, type ListingStore, type PublishDeps } from '../src/services/work/listings.js';
+import { publishListing, SNAP_CONCURRENCY, SNAP_DEADLINE_MS, SNAP_START_BUDGET_MS, type ListingDraft, type ListingStore, type PublishDeps } from '../src/services/work/listings.js';
 import type * as Registry from '../src/services/work/registry.js';
 import type { RegistryDeps, SnapInput, SnapResult } from '../src/services/work/registry.js';
 import { EMBEDDINGGEMMA_2_LITERT } from '../src/services/work/registry.js';
@@ -12,6 +12,8 @@ import { fakeInference, memoryIndex } from './fixtures/work/fakes.js';
 
 // The registry's snap stands in here: each claim takes its own time, so the snaps finish out of order.
 const snapCalls: SnapInput[] = [];
+/** The deadline each snap was given (`RegistryDeps.deadline`). */
+const snapDeadlines: (number | undefined)[] = [];
 let running = 0;
 let peak = 0;
 let failOn: string | null = null;
@@ -21,8 +23,9 @@ vi.mock('../src/services/work/registry.js', async (importOriginal) => {
   const actual = await importOriginal<typeof Registry>();
   return {
     ...actual,
-    snap: async (_deps: RegistryDeps, input: SnapInput): Promise<SnapResult> => {
+    snap: async (deps: RegistryDeps, input: SnapInput): Promise<SnapResult> => {
       snapCalls.push(input);
+      snapDeadlines.push(deps.deadline);
       running++;
       peak = Math.max(peak, running);
       await new Promise((resolve) => setTimeout(resolve, 2 + ((input.raw.length * 7) % 9)));
@@ -71,6 +74,7 @@ const SKILLS = ['Solda TIG', 'Leitura de desenho', 'Painéis elétricos', 'NR-10
 
 afterEach(() => {
   snapCalls.length = 0;
+  snapDeadlines.length = 0;
   running = 0;
   peak = 0;
   failOn = null;
@@ -117,6 +121,17 @@ describe("a listing's claims snap a few at a time", () => {
     // The claims' queries and the listing text, each one call to the stand-in, then every snap's.
     expect((err as WorkCallsError).calls.filter((c) => c.op === 'work-embed-cloud')).toHaveLength(2);
     expect((err as WorkCallsError).calls).toHaveLength(2 + 1 + SKILLS.length);
+  });
+
+  it('gives every snap one deadline, SNAP_DEADLINE_MS after the publish began, and keeps a caller’s sooner one', async () => {
+    const t0 = 1_000_000;
+    await publishListing({ ...deps(), now: () => t0 }, draft(SKILLS), { listing: Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0)) });
+    expect(snapDeadlines).toHaveLength(1 + SKILLS.length);
+    expect(new Set(snapDeadlines)).toEqual(new Set([t0 + SNAP_DEADLINE_MS]));
+    snapDeadlines.length = 0;
+    const base = deps();
+    await publishListing({ ...base, now: () => t0, registry: { ...base.registry, deadline: t0 + 5_000 } }, draft(SKILLS), { listing: Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0)) });
+    expect(new Set(snapDeadlines)).toEqual(new Set([t0 + 5_000]));
   });
 
   it('starts no new snap after a failure, and throws it with the calls made', async () => {

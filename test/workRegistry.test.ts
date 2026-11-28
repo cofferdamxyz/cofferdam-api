@@ -196,6 +196,29 @@ describe('snap: retrieve, then choose', () => {
     expect(JSON.stringify(clefInput)).not.toMatch(/esco|isco/i);
   });
 
+  it('gives Clef no more than the caller’s deadline leaves, and asks nothing with under a second left', async () => {
+    // A fresh registry per snap: a chosen string becomes an alias, which the next snap would take by its exact label.
+    const run = async (deadline?: number) => {
+      const waits: (number | undefined)[] = [];
+      const calls: FakeCall[] = [];
+      const answer = clef('c0', 0.88, 0.83);
+      const { deps } = await registry({ 'work-embed': embedAnswer({ 'marine electrician': near(0, 10, 0.91) }), 'work-adjudicate': (_input: Record<string, unknown>, call: { timeoutMs?: number }) => (waits.push(call.timeoutMs), answer) }, calls);
+      const out = await snap(deadline === undefined ? deps : { ...deps, deadline }, { kind: 'pos', raw: 'marine electrician', lang: 'en' });
+      return { out, waits, ops: calls.map((c) => c.op) };
+    };
+    // The registry's clock stands still at NOW: 3 s left is Clef's wait, under its op's 6 s.
+    const inTime = await run(NOW + 3_000);
+    expect(inTime.out).toMatchObject({ decision: 'chosen', token: 'pos:electrician' });
+    expect(inTime.waits).toEqual([3_000]);
+    // Without a deadline, the op's own timeout stands (none is passed).
+    expect((await run()).waits).toEqual([undefined]);
+    // Half a second left: the query is still embedded, Clef is not asked, and the string stays unmatched.
+    const late = await run(NOW + 500);
+    expect(late.out).toMatchObject({ decision: 'unmatched', token: null });
+    expect(late.ops).toEqual(['work-embed']);
+    expect(late.waits).toEqual([]);
+  });
+
   it('mints a pending occupation when Clef chooses none, through the English pivot, and finds it by label and vector after', async () => {
     const calls: FakeCall[] = [];
     const { deps, store, index } = await registry(
@@ -259,6 +282,30 @@ describe('snap: retrieve, then choose', () => {
       'work-pivot': jsonModeResult({ english: 'Pastry Chef' }),
     });
     expect(await snap(deps, { kind: 'pos', raw: 'Confeiteiro', lang: 'pt' })).toMatchObject({ decision: 'minted', token: 'pos:pastry-chef' });
+    const rows = db.sqlite.prepare("SELECT lang, embedded FROM registry_labels WHERE token = 'pos:pastry-chef' ORDER BY lang").all();
+    expect(rows).toEqual([
+      { lang: 'en', embedded: 0 },
+      { lang: 'pt', embedded: 1 },
+    ]);
+    expect([...index.vectors.values()].filter((v) => v.metadata.token === 'pos:pastry-chef').map((v) => v.metadata.lang)).toEqual(['pt']);
+  });
+
+  it('skips a mint’s document call the caller’s deadline leaves no time for: the English name stays unembedded, never under the query’s vector', async () => {
+    let t = NOW;
+    const calls: FakeCall[] = [];
+    const { deps, db, index } = await registry(
+      {
+        'work-embed': embedAnswer({ Confeiteiro: near(1, 11, 0.62), 'Pastry Chef': axis(12) }),
+        'work-adjudicate': clef('none', 0.9),
+        // The pivot answers as the deadline nears: half a second is left for the document call.
+        'work-pivot': () => ((t = NOW + 47_500), jsonModeResult({ english: 'Pastry Chef' })),
+      },
+      calls,
+    );
+    const out = await snap({ ...deps, now: () => t, deadline: NOW + 48_000 }, { kind: 'pos', raw: 'Confeiteiro', lang: 'pt' });
+    expect(out).toMatchObject({ decision: 'minted', token: 'pos:pastry-chef' });
+    // The query's embedding only: no document call was made.
+    expect(calls.filter((c) => c.op === 'work-embed')).toHaveLength(1);
     const rows = db.sqlite.prepare("SELECT lang, embedded FROM registry_labels WHERE token = 'pos:pastry-chef' ORDER BY lang").all();
     expect(rows).toEqual([
       { lang: 'en', embedded: 0 },

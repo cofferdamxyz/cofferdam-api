@@ -94,7 +94,7 @@
  * id is stored with them.
  */
 
-import { InferenceTimeout, type Inference } from '../inference/index.js';
+import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
 import { fold, scanText, type BlockLang } from './blocks.js';
 import { adjudicationQuestions, adjudicationState, clefInput, readChoice, readNoul, type BandEntry } from './clef.js';
 import { failureCode, type ExecutorOptions } from './executor.js';
@@ -518,6 +518,11 @@ export function planeEmbeds(model: string): boolean {
   return !CLIENT_EMBED_MODELS.has(model) || PLANE_STAND_INS[model] !== undefined;
 }
 
+/** The op the plane embeds with under a pin: the pin's own, or its stand-in's for a client-only pin (`embedTexts`). */
+function planeEmbedOp(model: string): 'work-embed' | 'work-embed-cloud' {
+  return CLIENT_EMBED_MODELS.has(model) ? 'work-embed-cloud' : 'work-embed';
+}
+
 /** How far a client vector's length may be from 1. */
 export const UNIT_NORM_TOLERANCE = 1e-3;
 
@@ -821,7 +826,12 @@ export interface RegistryDeps {
   pivotBand?: boolean;
   /** How hard a reasoning pivot thinks (`PIVOT_EFFORT` unless an evaluation sets another). */
   pivotEffort?: PivotEffort;
-  /** When the caller needs the fallback's answer by (epoch ms); sooner than `PIVOT_BUDGET_MS` from its start, it wins. */
+  /**
+   * When the caller needs the snap's answer by (epoch ms): the fallback's, sooner than `PIVOT_BUDGET_MS` from its start,
+   * and every other model call of the snap (the query's embedding, Clef, a mint's document vectors), whose wait is
+   * the op's own or the time left, whichever is shorter. A Clef call with no time left is not made (no snap); a mint
+   * with none left keeps its labels unembedded, where the exact label still finds them. A listing publish sets it.
+   */
   deadline?: number;
   now?: () => number;
   /** A new decision id (default: a random UUID). */
@@ -878,10 +888,20 @@ export const WORD_CANDIDATES = 8;
 const PIVOT_RETRY_MS = [2_000, 5_000];
 /**
  * The whole fallback's time, its calls and their tries together, unless the caller's `RegistryDeps.deadline` is
- * sooner: a listing publish stops starting snaps at 30 s so that it answers the phone within 60 s (`listings.ts`), and
- * a snap started then, after a Clef call of up to 6 s, still ends by about 54 s.
+ * sooner: a listing publish stops starting snaps at 30 s and ends every snap's calls by its own deadline, so that it
+ * answers the phone within 60 s (`listings.ts`, `SNAP_DEADLINE_MS`).
  */
 export const PIVOT_BUDGET_MS = 18_000;
+
+/** The least time left for a snap to start a model call under `RegistryDeps.deadline`. */
+export const SNAP_CALL_MIN_MS = 1_000;
+
+/** A model call's wait under the caller's deadline: the op's own, or the time left if shorter; null when too little is left. */
+function waitWithin(deps: RegistryDeps, opMs: number): { timeoutMs?: number } | null {
+  if (deps.deadline === undefined) return {};
+  const left = deps.deadline - (deps.now ?? Date.now)();
+  return left < SNAP_CALL_MIN_MS ? null : { timeoutMs: Math.min(opMs, left) };
+}
 /** One pivot call's longest wait, as the op pins it (`inference/index.ts` `work-pivot`), however much time is left. */
 const PIVOT_CALL_MS = 20_000;
 /** The least time left for the fallback's second call to be asked at all. */
@@ -1403,7 +1423,9 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
     vector = input.planeQuery.values;
     queryModel = input.planeQuery.model;
   } else {
-    const embedding = await embedTexts(deps.inference, [raw], { role: 'query', now, log: deps.log });
+    // The query is always asked (without it the snap can do nothing), waiting no longer than the caller's deadline allows.
+    const wait = waitWithin(deps, OPS[planeEmbedOp(embedModel)].timeoutMs) ?? { timeoutMs: SNAP_CALL_MIN_MS };
+    const embedding = await embedTexts(deps.inference, [raw], { role: 'query', now, log: deps.log, ...wait });
     calls.push(embedding.call);
     if (!embedding.ok) return result({ decision: 'unmatched', ...none });
     vector = embedding.vectors[0]!;
@@ -1442,10 +1464,16 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
     const entries: BandEntry[] = added && english ? [...candidates, { token: added.token, labelEn: added.labelEn, matched: english, matchedLang: 'en' }] : candidates;
     clefModel = await deps.inference.model('work-adjudicate');
     const request = clefInput(clefModel, adjudicationState(kind, raw, locale), adjudicationQuestions(kind, entries, { labelLocales: true }));
+    const wait = waitWithin(deps, OPS['work-adjudicate'].timeoutMs);
+    if (!wait) {
+      // The caller's deadline left no time for Clef: no adjudication is no snap, and nothing was asked.
+      deps.log?.({ event: 'work_adjudicate_failed', model: clefModel, reason: 'deadline' });
+      return record({ decision: 'unmatched', ...none, score: top.score, candidates }, clefModel);
+    }
     const t0 = now();
     let answer: unknown;
     try {
-      answer = await deps.inference.run('work-adjudicate', request);
+      answer = await deps.inference.run('work-adjudicate', request, wait);
     } catch (err) {
       calls.push({ op: 'work-adjudicate', model: clefModel, ok: false, ms: now() - t0, usage: estimatedUsage(request) });
       deps.log?.({ event: 'work_adjudicate_failed', model: clefModel, reason: failureCode(err) });
@@ -1524,7 +1552,10 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
   const clientDoc = input.vectors?.document;
   const own = labels.length === 1 ? 0 : 1;
   const planned = !canEmbed ? [] : prompted ? labels.map((_, i) => i).filter((i) => !(clientDoc && i === own)) : labels.length > 1 ? [0] : [];
-  const docEmbedding = planned.length ? await embedTexts(deps.inference, planned.map((i) => labels[i]!.label), { role: 'document', now, log: deps.log }) : null;
+  // Under the caller's deadline with no time left, the planned call is not made: those labels wait at embedded = 0, as
+  // after a failed call (never under another label's vector).
+  const docWait = planned.length ? waitWithin(deps, OPS[planeEmbedOp(embedModel)].timeoutMs) : null;
+  const docEmbedding = planned.length && docWait ? await embedTexts(deps.inference, planned.map((i) => labels[i]!.label), { role: 'document', now, log: deps.log, ...docWait }) : null;
   if (docEmbedding) calls.push(docEmbedding.call);
   const docVector = (i: number): { values: number[]; model: string } | undefined => {
     const j = planned.indexOf(i);

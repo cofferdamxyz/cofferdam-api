@@ -448,6 +448,14 @@ export const LISTING_EMBED_TIMEOUT_MS = 15_000;
  * still answers inside iOS's 60 s; with less than `LISTING_RETRY_MIN_MS` left it fails as before.
  */
 export const LISTING_EMBED_DEADLINE_MS = 50_000;
+
+/**
+ * When every snap's model calls must have ended, from the publish's start (`RegistryDeps.deadline`): a snap started
+ * just before `SNAP_START_BUDGET_MS` could otherwise chain Clef (6 s), the fallback (18 s) and a mint's document vectors
+ * (10 s) past iOS's 60 s. Each call waits no longer than the time left; with none left, Clef is not asked (the claim
+ * stays unmatched until a later publish) and a mint's labels stay unembedded. The stores' writes come after.
+ */
+export const SNAP_DEADLINE_MS = 48_000;
 export const LISTING_RETRY_MIN_MS = 5_000;
 const LISTING_RETRY_MAX_MS = 10_000;
 
@@ -461,12 +469,14 @@ async function snapClaims(deps: PublishDeps, inputs: readonly SnapInput[], calls
   const now = deps.now ?? Date.now;
   const out: (SnapResult | null)[] = new Array<SnapResult | null>(inputs.length).fill(null);
   const errors: unknown[] = [];
+  // Every snap's model calls end by the publish's deadline (`SNAP_DEADLINE_MS`), or the caller's if sooner.
+  const registry: RegistryDeps = { ...deps.registry, now: deps.registry.now ?? now, deadline: Math.min(deps.registry.deadline ?? Infinity, started + SNAP_DEADLINE_MS) };
   let next = 0;
   const runner = async () => {
     while (next < inputs.length && errors.length === 0 && now() - started < SNAP_START_BUDGET_MS) {
       const i = next++;
       try {
-        const s = await snap(deps.registry, inputs[i]!);
+        const s = await snap(registry, inputs[i]!);
         calls.push(...s.calls);
         out[i] = s;
       } catch (err) {
