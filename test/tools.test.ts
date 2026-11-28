@@ -368,6 +368,10 @@ describe('draft_job', () => {
     expect((await w.call('draft_job', { ...DRAFT, area: { region: 'Texas' } })).error).toBe('bad_request');
     expect((await w.call('draft_job', { ...DRAFT, area: { region: 'us-tx', lat: 30.2 } })).error).toBe('bad_request');
     expect((await w.call('draft_job', { description: SINK })).error).toBe('bad_request');
+    // A key on Object's prototype is no property of the schema.
+    for (const key of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+      expect((await w.call('draft_job', JSON.parse(JSON.stringify(DRAFT).replace('{', `{"${key}":"x",`)))).error, key).toBe('bad_request');
+    }
     expect(w.calls).toHaveLength(0);
   });
 

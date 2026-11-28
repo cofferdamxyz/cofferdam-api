@@ -113,9 +113,10 @@ export function violation(schema: JsonSchema, value: unknown, path = '$'): strin
   }
   if (got === 'object') {
     const o = value as Record<string, unknown>;
-    for (const k of schema.required ?? []) if (!(k in o) || o[k] === undefined) return `${path}.${k}: required`;
+    for (const k of schema.required ?? []) if (!Object.hasOwn(o, k) || o[k] === undefined) return `${path}.${k}: required`;
     for (const [k, v] of Object.entries(o)) {
-      const child = schema.properties?.[k];
+      // Own properties only: a key such as `constructor` or `__proto__` must not find Object's members as its schema.
+      const child = schema.properties && Object.hasOwn(schema.properties, k) ? schema.properties[k] : undefined;
       if (!child) {
         if (schema.additionalProperties === false) return `${path}.${k}: not allowed`;
         continue;
