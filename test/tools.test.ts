@@ -176,6 +176,9 @@ describe('the grant, checked by each tool', () => {
     expect(resolveGrant({ kind: 'token', token: 'anything' })).toEqual({ ok: false, error: 'grant_unverified' });
     expect(resolveGrant({ kind: 'person', personId: 'p', scopes: ['read'] })).toEqual({ ok: false, error: 'bad_request' });
     expect(resolveGrant(null)).toEqual({ ok: false, error: 'bad_request' });
+    // hand_off's link is a placeholder (TODO(0085)) that only signed-in grants reach: it must be replaced before
+    // a token resolves.
+    if (resolveGrant({ kind: 'token', token: 'anything' }).ok) expect(appLink('fund_job')).not.toMatch(/^https:\/\/id\.cofferdam\.xyz\/handoff\//);
   });
 });
 
@@ -267,13 +270,16 @@ describe('the limits', () => {
     expect((await w.call('explain', { topic: 'fees' }, { grant: anon }, env)).status).toBe('ok');
   });
 
-  it('counts every call on the plane-wide key, and a signed-in caller on its own', async () => {
+  it('counts a signed-in caller on its own key, and model work on the plane-wide brake', async () => {
     const w = await world();
     const rl = limiter((k) => k === 'tools:person:p_synthetic_2');
     const env = { ...STAGING, WORK_RL: rl } as unknown as Env;
     expect((await w.call('explain', { topic: 'fees' }, { grant: anon }, env)).status).toBe('ok');
     expect((await w.call('explain', { topic: 'fees' }, { grant: person({ personId: 'p_synthetic_2' }) }, env)).error).toBe('rate_limited');
-    expect(rl.keys).toEqual(['tools:global', 'tools:global', 'tools:person:p_synthetic_2']);
+    // Cheap reads count only on the caller's own key; the plane-wide brake is for model work.
+    expect(rl.keys).toEqual(['tools:person:p_synthetic_2']);
+    const reads = { ...STAGING, WORK_RL: limiter((k) => k === 'tools:global') } as unknown as Env;
+    expect((await w.call('explain', { topic: 'fees' }, { grant: anon }, reads)).status).toBe('ok');
     const busy = { ...STAGING, WORK_RL: limiter((k) => k === 'tools:global') } as unknown as Env;
     expect((await w.call('draft_job', DRAFT, { grant: anon }, busy)).error).toBe('rate_limited');
     expect(w.calls).toHaveLength(0);
@@ -408,7 +414,20 @@ describe('streetAddress', () => {
   });
 
   it('leaves the job’s own numbers alone', () => {
-    for (const s of [SINK, 'Austin 78704', 'Pinheiros', 'need 2 electricians for 3 days, $400', 'a 30 minute drive from downtown', 'Preciso de um eletricista amanhã às 9h, pago R$ 300', 'Necesito un plomero en la colonia Roma mañana']) {
+    for (const s of [
+      SINK,
+      'Austin 78704',
+      'Pinheiros',
+      'need 2 electricians for 3 days, $400',
+      'a 30 minute drive from downtown',
+      'Preciso de um eletricista amanhã às 9h, pago R$ 300',
+      'Necesito un plomero en la colonia Roma mañana',
+      'Clean my apartment 2 times a week',
+      'Limpar apartamento 2 vezes por semana',
+      'Limpiar el departamento 3 veces al mes',
+      'Necesito cortar un cable largo de 20 metros',
+      'Motorista para estrada de 300 km',
+    ]) {
       expect(streetAddress(s), s).toBe(false);
     }
   });

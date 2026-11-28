@@ -50,12 +50,10 @@ export function findIdentifier(value: unknown, path = '$', seen: Set<unknown> = 
 // job says "a 30 minute drive".
 const AFTER_NUMBER = ['street', 'st', 'avenue', 'ave', 'road', 'rd', 'boulevard', 'blvd', 'lane', 'ln', 'terrace', 'highway', 'hwy', 'parkway', 'pkwy'];
 // Portuguese and Spanish write the street word first ("Rua Augusta, 1500", "Av. Paulista 1000", "Calle 5 #12-34"),
-// and a flat's number follows its word in all three ("apt 4", "apto 12", "depto 3").
-const BEFORE_NUMBER = [
-  'rua', 'avenida', 'av', 'travessa', 'alameda', 'estrada', 'rodovia', 'praca', 'largo',
-  'calle', 'carrera', 'cra', 'avda', 'calzada',
-  'apt', 'apartment', 'apto', 'apartamento', 'depto', 'departamento', 'bloco',
-];
+// and a flat's number follows its abbreviation ("apt 4B", "apto 12", "depto 3"). Words a job uses for other things
+// are left out: "apartment", "apartamento" and "departamento" ("clean my apartment 2 times a week"), "largo" (Spanish
+// "long"), "carrera", "estrada" and "rodovia" ("a road", as in a driver's job).
+const BEFORE_NUMBER = ['rua', 'avenida', 'av', 'travessa', 'alameda', 'praca', 'calle', 'cra', 'avda', 'calzada', 'apt', 'apto', 'depto', 'bloco'];
 const NUMBER_THEN_STREET = new RegExp(`(?<![\\p{L}\\p{N}])\\d{1,6}[a-z]?\\s+(?:[\\p{L}\\p{N}'.-]+\\s+){0,2}(?:${AFTER_NUMBER.join('|')})\\.?(?![\\p{L}\\p{N}])`, 'iu');
 const STREET_THEN_NUMBER = new RegExp(`(?<![\\p{L}\\p{N}])(?:${BEFORE_NUMBER.join('|')})\\.?\\s+(?:[\\p{L}\\p{N}'.-]+\\s+){0,3}?(?:n[ºo°.]?\\s*|#\\s*)?\\d{1,6}[a-z]?(?![\\p{L}\\p{N}])`, 'iu');
 

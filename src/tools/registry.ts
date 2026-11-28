@@ -16,10 +16,11 @@
  *     is not read-only); a read runs;
  *  4. the arguments: no address-like identifier anywhere (`identifiers.ts`),
  *     then the tool's own `inputSchema`;
- *  5. the rate limits on `WORK_RL`: the plane-wide `tools:global`, then the
- *     signed-in caller's own `tools:<subject>` (the connector limits anonymous
- *     callers per IP before the call reaches the plane);
- *  6. for a `model` tool: the strict gateway outside development and the
+ *  5. the signed-in caller's own rate limit, `tools:<subject>` on `WORK_RL`
+ *     (the connector limits anonymous callers per IP and globally before the
+ *     call reaches the plane);
+ *  6. for a `model` tool: the plane-wide brake `tools:global` on `WORK_RL`
+ *     (30 a minute, as `jobs:global`), the strict gateway outside development and the
  *     plane's AI budget (`AI_MONTHLY_BUDGET_USD`, `503 ai_budget_reached`
  *     on the routes), before any model call; a `none` tool skips both, since
  *     the AI limit stops only model work (0106 rule 12);
@@ -188,10 +189,12 @@ export async function callTool(env: Env, deps: ToolDeps, name: string, args: unk
   const bad = violation(tool.inputSchema, args ?? {});
   if (bad) return done(errorResult('bad_request', card, `The arguments do not fit the tool: ${bad}.`));
 
-  if (await overLimit(env.WORK_RL, 'tools:global')) return done(errorResult('rate_limited', card));
   if (call.grant.kind !== 'anonymous' && (await overLimit(env.WORK_RL, `tools:${subjectOf(call.grant)}`))) return done(errorResult('rate_limited', card));
 
   if (tool.budget === 'model') {
+    // The plane-wide brake is for model work only, as `/v1/jobs` keeps `jobs:global`: every key on `WORK_RL` shares
+    // its 30 a minute, too low to hold every cheap read of every caller (the connector limits those per IP and globally).
+    if (await overLimit(env.WORK_RL, 'tools:global')) return done(errorResult('rate_limited', card));
     const refused = await modelRefusal(env, deps);
     if (refused) return done(errorResult(refused, card));
   }
