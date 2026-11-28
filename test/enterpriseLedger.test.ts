@@ -92,7 +92,12 @@ describe('spending', () => {
     await ledger.grantFreeUnlocks(anchor, T0);
     const packLate = await buyPack(anchor, 5, day(2));
     const packEarly = await buyPack(anchor, 5, day(1));
-    const plan = await ledger.issuePlanUnlocks({ companyAnchor: anchor, periodStart: day(3), quantity: 5, now: day(3) });
+    const plan = await ledger.issuePlanUnlocks({
+      companyAnchor: anchor,
+      periodStart: new Date('2027-01-01T00:00:00Z'),
+      quantity: 5,
+      now: day(3),
+    });
     expect(plan.status).toBe('issued');
 
     const sources: string[] = [];
@@ -130,6 +135,9 @@ describe('spending', () => {
     });
   });
 
+  // PGlite runs one connection and queues transactions, so this proves the
+  // result under interleaved calls, not Postgres's row lock: a check against a
+  // real Postgres (the development PS-5) comes before any route spends.
   it('never overspends under concurrent accepts', async () => {
     const anchor = await makeCompany(db);
     await ledger.grantFreeUnlocks(anchor, T0);
@@ -197,6 +205,20 @@ describe('plan unlocks roll over once', () => {
     ).rejects.toMatchObject({ code: 'bad_input' });
   });
 
+  it('is keyed by calendar month: a period must start a UTC month, and a second issue in it is the first', async () => {
+    const anchor = await makeCompany(db);
+    await expect(
+      ledger.issuePlanUnlocks({ companyAnchor: anchor, periodStart: new Date('2027-01-15T00:00:00Z'), quantity: 5, now: T0 }),
+    ).rejects.toMatchObject({ code: 'bad_input' });
+    const jan = new Date('2027-01-01T00:00:00Z');
+    const first = await ledger.issuePlanUnlocks({ companyAnchor: anchor, periodStart: jan, quantity: 5, now: T0 });
+    // A switch from monthly to yearly billing inside January issues nothing more.
+    expect(await ledger.issuePlanUnlocks({ companyAnchor: anchor, periodStart: jan, quantity: 5, now: day(5) })).toEqual({
+      status: 'already_issued',
+      lotId: (first as { lotId: string }).lotId,
+    });
+  });
+
   it('a lot issued ahead of its period cannot be spent before it starts', async () => {
     const anchor = await makeCompany(db);
     const next = new Date('2027-02-01T00:00:00Z');
@@ -228,6 +250,45 @@ describe('packs', () => {
     const other = await makeCompany(db);
     await expect(buyPack(other, 40, T0, 'cs_once')).rejects.toMatchObject({ code: 'idempotency_conflict' });
     await expect(buyPack(anchor, 7, T0)).rejects.toMatchObject({ code: 'bad_input' });
+    // The same Stripe object replayed as another purchase is a conflict, not a replay.
+    await expect(buyPack(anchor, 15, day(1), 'cs_once')).rejects.toMatchObject({ code: 'idempotency_conflict' });
+  });
+
+  it('are paid in the company’s market currency', async () => {
+    const anchor = await makeCompany(db, 'br');
+    await expect(buyPack(anchor, 5, T0)).rejects.toMatchObject({ code: 'bad_input' });
+    const ok = await ledger.recordPackPurchase({
+      companyAnchor: anchor,
+      size: 5,
+      price: { currency: 'BRL', minor: 12_500 },
+      launchPrice: true,
+      stripeRef: 'cs_brl',
+      now: T0,
+    });
+    expect(ok.status).toBe('recorded');
+  });
+
+  it('a unique violation the company lock cannot prevent is an idempotency conflict', async () => {
+    const a = await makeCompany(db);
+    const b = await makeCompany(db);
+    await buyPack(a, 5, T0, 'cs_race');
+    // As if company b's transaction had read before company a's committed.
+    await expect(
+      store.transaction(async (tx) => {
+        await tx.lockCompany(b);
+        await tx.insertLot({
+          companyAnchor: b,
+          source: 'pack',
+          quantity: 5,
+          grantedAt: T0,
+          expiresAt: addMonths(T0, 12),
+          periodStart: null,
+          price: { currency: 'USD', minor: 5_000 },
+          launchPrice: true,
+          stripeRef: 'cs_race',
+        });
+      }),
+    ).rejects.toMatchObject({ code: 'idempotency_conflict' });
   });
 
   it('an untouched pack is refundable within 14 days (proposed, 0103 question 6)', async () => {

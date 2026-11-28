@@ -207,13 +207,18 @@ export class PgPlanStore {
     return { currency: r.currency as Currency, minor: asInt(r.amount_minor) };
   }
 
-  /** Members not deactivated, and invitations still open and not expired, for `seatCheck`. */
+  /**
+   * Members not deactivated, and invitations still open, not expired and naming
+   * no member row yet, for `seatCheck`: an invited person is one seat, whether
+   * the invite made their member row or not.
+   */
   async seatUsage(companyAnchor: string, now: Date): Promise<SeatUsage> {
     const { rows } = await this.db.query<Row>(
       `SELECT
          (SELECT count(*) FROM members WHERE company_anchor = $1 AND status <> 'deactivated') AS members,
          (SELECT count(*) FROM invitations
-            WHERE company_anchor = $1 AND status IN ('created', 'sent') AND expires_at > $2) AS open_invitations`,
+            WHERE company_anchor = $1 AND status IN ('created', 'sent') AND expires_at > $2
+              AND member_id IS NULL) AS open_invitations`,
       [companyAnchor, now],
     );
     const r = rows[0] as Row;

@@ -131,13 +131,16 @@ CREATE TABLE invitations (
   status text NOT NULL DEFAULT 'created'
     CHECK (status IN ('created', 'sent', 'bounced', 'accepted', 'revoked', 'expired')),
   invited_by uuid REFERENCES members,
-  -- The member the invite became, at acceptance.
+  -- The member row the invite stands for: set when the invite creates the row
+  -- (status `invited`, with the counterfactual Managed account of decision 0106
+  -- rule 9) or at acceptance at the latest. Seats count an open invitation only
+  -- while it names no member, so one person is one seat.
   member_id uuid REFERENCES members,
   -- 14 days (enterprise §4.2).
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK ((status = 'accepted') = (member_id IS NOT NULL))
+  CHECK (status <> 'accepted' OR member_id IS NOT NULL)
 );
 CREATE UNIQUE INDEX invitations_one_open_per_email
   ON invitations (company_anchor, lower(email)) WHERE status IN ('created', 'sent');

@@ -65,6 +65,21 @@ describe('plan limits', () => {
     expect(limitsFor('team', contract, new Date('2027-06-01T00:00:00Z'))).toBe(PLAN_LIMITS.team);
   });
 
+  it('a contract without an overage rate stops at its budget, never billed at the USD default', () => {
+    const contract: EnterpriseContract = {
+      membersLimit: null,
+      aiCreditsMonth: 300_000,
+      unlocksMonth: 20,
+      overagePer2000Credits: null,
+      startsAt: new Date('2027-01-01T00:00:00Z'),
+      endsAt: new Date('2028-01-01T00:00:00Z'),
+    };
+    const limits = limitsFor('enterprise', contract, new Date('2027-06-01T00:00:00Z'));
+    expect(limits).toMatchObject({ overagePer2000Credits: null, atAiLimit: 'stop' });
+    expect(overageFor(limits, 400_000)).toBeNull();
+    expect(aiBudget(limits, { month: 300_000, day: 0 }).state).toBe('stopped');
+  });
+
   it('seats count members and open invitations', () => {
     expect(seatCheck(PLAN_LIMITS.team, { members: 8, openInvitations: 1 })).toEqual({ ok: true, left: 0 });
     expect(seatCheck(PLAN_LIMITS.team, { members: 8, openInvitations: 2 })).toEqual({ ok: false, reason: 'member_limit', limit: 10 });
@@ -255,6 +270,13 @@ describe('the plan store', () => {
     await db.pg.query(invite, [anchor, 'a@example.com', 'a'.repeat(64), 'sent', new Date('2027-02-20T00:00:00Z')]);
     await db.pg.query(invite, [anchor, 'b@example.com', 'b'.repeat(64), 'created', new Date('2027-02-01T00:00:00Z')]);
     await db.pg.query(invite, [anchor, 'c@example.com', 'c'.repeat(64), 'bounced', new Date('2027-02-20T00:00:00Z')]);
+    expect(await store.seatUsage(anchor, now)).toEqual({ members: 2, openInvitations: 1 });
+    // An invite that made its member row is one seat, not two.
+    const invited = await db.pg.query<{ member_id: string }>(`SELECT member_id FROM members WHERE company_anchor = $1 AND pseudonym = 'p-2'`, [anchor]);
+    await db.pg.query(
+      `INSERT INTO invitations (company_anchor, email, role, token_hash, status, expires_at, member_id) VALUES ($1, $2, 'viewer', $3, 'sent', $4, $5)`,
+      [anchor, 'd@example.com', 'd'.repeat(64), new Date('2027-02-20T00:00:00Z'), invited.rows[0]!.member_id],
+    );
     expect(await store.seatUsage(anchor, now)).toEqual({ members: 2, openInvitations: 1 });
   });
 });

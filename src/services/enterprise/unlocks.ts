@@ -7,8 +7,9 @@
  *
  * A company holds unlocks in lots (`migrations/enterprise/0003_unlock_ledger.sql`):
  * - **grant**: 0103's one-time grant of 5 per company, never renewed, never expiring;
- * - **plan**: a month's included unlocks (Team 5, Enterprise by contract), valid
- *   for 60 days, so each month's roll over once, and spent before anything else;
+ * - **plan**: a calendar month's included unlocks (Team 5, Enterprise by
+ *   contract), valid for 60 days, so each month's roll over once, and spent
+ *   before anything else;
  * - **pack**: a bought pack of 5, 15 or 40, valid 12 months, spent by earliest
  *   expiry, refundable within 14 days while untouched (expiry and refund are
  *   PROPOSED, 0103 question 6);
@@ -34,7 +35,7 @@
  */
 
 import { assertOpaqueRef, EnterpriseInputError } from './sql.js';
-import { isPackSize, type Money, type PackSize } from './plans.js';
+import { MARKET_CURRENCY, isPackSize, type Market, type Money, type PackSize } from './plans.js';
 
 // ─────────────────────────────────────────────────────────────────────
 // The numbers
@@ -233,8 +234,8 @@ export function feeCreditValue(lot: UnlockLot): Money | null {
 
 /** Reads and writes inside one transaction. */
 export interface UnlockLedgerTx {
-  /** Locks the company's row for the transaction; false when the company does not exist. */
-  lockCompany(companyAnchor: string): Promise<boolean>;
+  /** Locks the company's row for the transaction and answers its market; null when it does not exist. */
+  lockCompany(companyAnchor: string): Promise<{ market: Market } | null>;
   entryByKey(idempotencyKey: string): Promise<LedgerEntry | null>;
   entry(entryId: number): Promise<LedgerEntry | null>;
   /** The company's lots not closed, locked for update. */
@@ -318,13 +319,19 @@ export class UnlockLedger {
   }
 
   /**
-   * A period's included unlocks (Team's 5 at each paid renewal; an Enterprise
-   * contract's each month), valid 60 days from the period's start. Once per
-   * company and period. A plan with none issues nothing.
+   * A calendar month's included unlocks (Team's 5, an Enterprise contract's
+   * number), valid 60 days from the month's first instant (UTC). The caller
+   * issues once for each month a subscription is live, whatever its billing
+   * interval, so a yearly Team gets 5 a month and an interval switch inside a
+   * month issues nothing more: once per company and month. A plan with none
+   * issues nothing.
    */
   async issuePlanUnlocks(input: { companyAnchor: string; periodStart: Date; quantity: number; now: Date }): Promise<IssueResult> {
     const { companyAnchor, periodStart, quantity, now } = input;
     if (!Number.isInteger(quantity) || quantity < 0) throw new LedgerError('bad_input', 'quantity must be a whole number');
+    if (periodStart.getTime() !== monthStart(periodStart).getTime()) {
+      throw new LedgerError('bad_input', 'periodStart must be the first instant of a UTC month');
+    }
     if (quantity === 0) return { status: 'none' };
     const expiresAt = planLotExpiry(periodStart);
     if (expiresAt <= now) throw new LedgerError('bad_input', 'the period has already lapsed');
@@ -366,10 +373,20 @@ export class UnlockLedger {
     if (!Number.isInteger(price.minor) || price.minor < 0) throw new LedgerError('bad_input', 'price must be whole minor units');
     checkRef('stripeRef', stripeRef);
     return this.repo.transaction(async (tx) => {
-      await lockOrThrow(tx, companyAnchor);
+      const { market } = await lockOrThrow(tx, companyAnchor);
+      if (price.currency !== MARKET_CURRENCY[market]) {
+        throw new LedgerError('bad_input', `a company in market ${market} pays in ${MARKET_CURRENCY[market]}`);
+      }
       const existing = await tx.lotByStripeRef(stripeRef);
       if (existing) {
-        if (existing.companyAnchor !== companyAnchor) throw new LedgerError('idempotency_conflict', 'stripeRef belongs to another company');
+        if (
+          existing.companyAnchor !== companyAnchor ||
+          existing.quantity !== size ||
+          existing.price?.currency !== price.currency ||
+          existing.price.minor !== price.minor
+        ) {
+          throw new LedgerError('idempotency_conflict', 'stripeRef was recorded for another purchase');
+        }
         return { status: 'already_recorded', lotId: existing.lotId, expiresAt: existing.expiresAt ?? packExpiry(existing.grantedAt) };
       }
       const expiresAt = packExpiry(now);
@@ -548,8 +565,15 @@ export class UnlockLedger {
   }
 }
 
-async function lockOrThrow(tx: UnlockLedgerTx, companyAnchor: string): Promise<void> {
-  if (!(await tx.lockCompany(companyAnchor))) throw new LedgerError('unknown_company', 'no such company');
+async function lockOrThrow(tx: UnlockLedgerTx, companyAnchor: string): Promise<{ market: Market }> {
+  const company = await tx.lockCompany(companyAnchor);
+  if (!company) throw new LedgerError('unknown_company', 'no such company');
+  return company;
+}
+
+/** The first instant of `d`'s UTC month. */
+export function monthStart(d: Date): Date {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
 }
 
 function entry(lot: UnlockLot, kind: EntryKind, delta: number, idempotencyKey: string, now: Date): NewEntry {

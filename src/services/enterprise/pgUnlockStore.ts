@@ -9,7 +9,8 @@
  */
 
 import { asDate, asDateOrNull, asInt, type SqlClient, type SqlQueryable } from './sql.js';
-import type { Currency } from './plans.js';
+import type { Currency, Market } from './plans.js';
+import { LedgerError } from './unlocks.js';
 import type {
   FeeCredit,
   LedgerEntry,
@@ -31,6 +32,17 @@ const CREDIT_COLUMNS = `credit_id, company_anchor, spend_entry_id, counterpart_r
   status, created_at`;
 
 type Row = Record<string, unknown>;
+
+const IDEMPOTENT_CONSTRAINTS = ['unlock_entries_idempotency_key_key', 'unlock_lots_stripe_ref_key'];
+
+/** Postgres's unique_violation (23505) on one of `constraints`, as `pg` and PGlite report it. */
+function isUniqueViolation(err: unknown, constraints: readonly string[]): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const e = err as { code?: unknown; constraint?: unknown; message?: unknown };
+  if (e.code !== '23505') return false;
+  const named = typeof e.constraint === 'string' ? e.constraint : String(e.message ?? '');
+  return constraints.some((c) => named.includes(c));
+}
 
 function lotOf(r: Row): UnlockLot {
   return {
@@ -86,9 +98,10 @@ function first<T>(rows: Row[], map: (r: Row) => T): T | null {
 class PgUnlockTx implements UnlockLedgerTx {
   constructor(private readonly db: SqlQueryable) {}
 
-  async lockCompany(companyAnchor: string): Promise<boolean> {
-    const { rows } = await this.db.query('SELECT 1 FROM companies WHERE company_anchor = $1 FOR UPDATE', [companyAnchor]);
-    return rows.length === 1;
+  async lockCompany(companyAnchor: string): Promise<{ market: Market } | null> {
+    const { rows } = await this.db.query<Row>('SELECT market FROM companies WHERE company_anchor = $1 FOR UPDATE', [companyAnchor]);
+    const r = rows[0];
+    return r ? { market: r.market as Market } : null;
   }
 
   async entryByKey(idempotencyKey: string): Promise<LedgerEntry | null> {
@@ -203,8 +216,20 @@ class PgUnlockTx implements UnlockLedgerTx {
 export class PgUnlockStore implements UnlockLedgerRepository {
   constructor(private readonly db: SqlClient) {}
 
-  transaction<T>(fn: (tx: UnlockLedgerTx) => Promise<T>): Promise<T> {
-    return this.db.transaction((q) => fn(new PgUnlockTx(q)));
+  /**
+   * A unique violation on an idempotency key or a Stripe object (two companies
+   * recording one purchase at once, each holding only its own row's lock) is the
+   * ledger's `idempotency_conflict`, never a raw database error.
+   */
+  async transaction<T>(fn: (tx: UnlockLedgerTx) => Promise<T>): Promise<T> {
+    try {
+      return await this.db.transaction((q) => fn(new PgUnlockTx(q)));
+    } catch (err) {
+      if (isUniqueViolation(err, IDEMPOTENT_CONSTRAINTS)) {
+        throw new LedgerError('idempotency_conflict', 'the key or Stripe object was recorded concurrently');
+      }
+      throw err;
+    }
   }
 
   async lots(companyAnchor: string): Promise<UnlockLot[]> {

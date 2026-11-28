@@ -152,7 +152,9 @@ export interface EnterpriseContract {
 /**
  * A company's limits: its plan's defaults, with an Enterprise contract's terms in
  * their place while the contract runs. A contract outside its dates, or on
- * another plan, changes nothing.
+ * another plan, changes nothing. A contract without an overage rate stops at its
+ * budget, as Team does: the plan's US-dollar default never stands in for a rate
+ * the contract left out.
  */
 export function limitsFor(plan: PlanId, contract: EnterpriseContract | null = null, now?: Date): PlanLimits {
   const base = PLAN_LIMITS[plan];
@@ -163,7 +165,8 @@ export function limitsFor(plan: PlanId, contract: EnterpriseContract | null = nu
     members: contract.membersLimit,
     aiCreditsMonth: contract.aiCreditsMonth,
     includedUnlocksMonth: contract.unlocksMonth,
-    overagePer2000Credits: contract.overagePer2000Credits ?? base.overagePer2000Credits,
+    overagePer2000Credits: contract.overagePer2000Credits,
+    atAiLimit: contract.overagePer2000Credits ? 'overage' : 'stop',
   };
 }
 
@@ -178,7 +181,7 @@ export function hasFeature(limits: PlanLimits, feature: Feature): boolean {
 export interface SeatUsage {
   /** Members not deactivated (staged, invited or active). */
   members: number;
-  /** Invitations still open (created or sent, not expired) with no member yet. */
+  /** Invitations still open (created or sent, not expired) that name no member row yet. */
   openInvitations: number;
 }
 
