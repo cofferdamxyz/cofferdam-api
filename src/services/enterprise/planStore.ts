@@ -191,9 +191,13 @@ export class PgPlanStore {
   /**
    * Records a price the company paid. The lock only ever moves down: a later,
    * higher price leaves the lower one in place (revenue.md's down-only rule).
+   * The caller passes the price before any one-off discount (a promotion code is
+   * not a price), and a zero or negative price is refused, since it would lock
+   * the product at nothing for good.
    */
   async recordPricePaid(companyAnchor: string, product: Product, market: Market, paid: Money, now: Date): Promise<Money> {
     if (paid.currency !== MARKET_CURRENCY[market]) throw new RangeError(`market ${market} pays in ${MARKET_CURRENCY[market]}`);
+    if (!Number.isInteger(paid.minor) || paid.minor <= 0) throw new RangeError('a locked price is a positive whole number of minor units');
     const { rows } = await this.db.query<Row>(
       `INSERT INTO price_locks (company_anchor, product, market, currency, amount_minor, locked_at)
        VALUES ($1, $2, $3, $4, $5, $6)

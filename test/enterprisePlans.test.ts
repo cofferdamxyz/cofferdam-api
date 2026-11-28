@@ -255,6 +255,8 @@ describe('the plan store', () => {
     await store.recordPricePaid(anchor, 'pack_15', 'mx', { currency: 'MXN', minor: 159_900 }, now);
     expect(await store.priceLock(anchor, 'pack_15', 'mx')).toEqual({ currency: 'MXN', minor: 159_900 });
     await expect(store.recordPricePaid(anchor, 'pack_15', 'mx', { currency: 'USD', minor: 1 }, now)).rejects.toThrow(RangeError);
+    await expect(store.recordPricePaid(anchor, 'pack_15', 'mx', { currency: 'MXN', minor: 0 }, now)).rejects.toThrow(RangeError);
+    expect(await store.priceLock(anchor, 'pack_15', 'mx')).toEqual({ currency: 'MXN', minor: 159_900 });
   });
 
   it('seats: members not deactivated and open, unexpired invitations', async () => {
