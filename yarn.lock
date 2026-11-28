@@ -99,6 +99,11 @@
   dependencies:
     "@jridgewell/trace-mapping" "0.3.9"
 
+"@electric-sql/pglite@0.5.17":
+  version "0.5.17"
+  resolved "https://registry.yarnpkg.com/@electric-sql/pglite/-/pglite-0.5.17.tgz#110f40847023d9cc714c9c03884eb3297fb06614"
+  integrity sha512-8SvKjiUjaU+0O0dbxjOfN+jXz14TEqDWbwDkYOW1aQ11y/ph2JvFVI27ABBo5nfw+ZfSqy4hKCNlbnbB1TDE+g==
+
 "@emnapi/runtime@^1.11.3":
   version "1.11.3"
   resolved "https://registry.yarnpkg.com/@emnapi/runtime/-/runtime-1.11.3.tgz#84257ae3b0531eb2aec1ffa23d70700da007ba95"

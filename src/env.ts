@@ -376,17 +376,15 @@ export interface Env {
 
   // ── secrets (set via `wrangler secret put NAME`) ────────────────
   /**
-   * Neon Postgres connection string for the `polis` DB (enterprise/company
-   * identity). OPTIONAL until provisioned — routes that need it degrade to
-   * a 503 `db_unprovisioned`, mirroring the LINKS KV pattern, so the Worker
-   * still boots and the on-chain routes are unaffected. Use Neon's pooled
-   * HTTP endpoint URL here (the Worker uses `@neondatabase/serverless`).
-   *
    * ACTIVITY_DATABASE_URL is retained as an optional future fallback but is
    * NOT required — `/v1/activity` uses the SQD Portal Stream API directly
    * (workspace decision 0009).
+   *
+   * The enterprise Postgres (Cofferdam AI, workspace decision 0106, build plan
+   * B4) has no binding yet: it arrives as a Hyperdrive binding with build plan
+   * C1, once the founder creates the database and the config (A3). Its schema
+   * is `migrations/enterprise/`, its stores `src/services/enterprise/`.
    */
-  POLIS_DATABASE_URL?: string;
   ACTIVITY_DATABASE_URL?: string;
 
   // ── KV namespaces (provisioned in later sessions) ───────────────

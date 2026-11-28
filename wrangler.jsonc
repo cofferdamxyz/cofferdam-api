@@ -43,12 +43,10 @@
 
   // Variables — non-secret. Secrets live in `wrangler secret put`.
   //
-  // Neon Postgres — `polis` DB only (workspace `docs/product/enterprise.md`, decision
-  // 2026-06-26). Secret, set with:
-  //   wrangler secret put POLIS_DATABASE_URL      # `polis` DB (enterprise identity)
-  // Use Neon's POOLED HTTP endpoint URL (the Worker reads via
-  // `@neondatabase/serverless`). Until set, DB-backed routes return 503
-  // `db_unprovisioned` (env.ts declares it as optional).
+  // The enterprise Postgres (PlanetScale, workspace decisions 0072 and 0106) has
+  // no binding yet: a Hyperdrive binding arrives with build plan step C1, once
+  // the founder creates the database and its config (A3). Schema:
+  // `migrations/enterprise/`, applied by `scripts/enterprise/migrate.mjs`.
   // ACTIVITY_DATABASE_URL is retained as optional future fallback but is NOT
   // required — `/v1/activity` uses the SQD Portal Stream API directly.
   "vars": {

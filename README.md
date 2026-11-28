@@ -72,11 +72,11 @@ From the Mac with the workspace `.envrc` loaded, the attester first when a pin m
 ## Key facts
 
 - Hosts: `https://cofferdam-api.shy-cell-424a.workers.dev` (every route) and the zone route `cofferdam.xyz/v1/*`. The Self endpoint must stay on `cofferdam.xyz`: the host is part of the registry's immutable scope.
-- `ENVIRONMENT=staging` on the deployment. Secrets: `RELAYER_PRIVATE_KEY`; optional `ACTIVITY_RPC_URL` (CDP Node URL for the activity scans) and `CDP_WEBHOOK_SECRET` (with the `ACTIVITY_INDEX_FROM_BLOCK` var, turns on the activity store); optional `POLIS_DATABASE_URL` (Neon `polis`) and `ACTIVITY_DATABASE_URL`, unused until provisioned.
+- `ENVIRONMENT=staging` on the deployment. Secrets: `RELAYER_PRIVATE_KEY`; optional `ACTIVITY_RPC_URL` (CDP Node URL for the activity scans) and `CDP_WEBHOOK_SECRET` (with the `ACTIVITY_INDEX_FROM_BLOCK` var, turns on the activity store); optional `ACTIVITY_DATABASE_URL`, unused until provisioned.
 - `src/chain/deployments.ts` mirrors `base-contracts/deployments/baseSepolia.json` by hand; the relay policy, the ceremony gate and the Self routes read it. `NullifierRegistry` must equal the attester's `NULLIFIER_REGISTRY_ADDRESS`. Its Base mainnet table is empty (workspace decision 0080), and mainnet reads are off unless `BASE_MAINNET_ENABLED="true"` with `BASE_RPC_URL` (`src/chain/chains.ts`).
 - Identity routes (`/v1/self/*`, the relay, `/v1/attester/*`) never log a passport identifier, a proof, evidence, `custom_data` or an op's call data next to the account (`src/services/identityLog.ts`, `test/identityLogs.test.ts`).
 - `src/services/sessionAttestation.ts` must stay byte-compatible with the SDK's `sessionAttestation.ts`.
-- No `account_id` in `wrangler.jsonc`. Stores: Durable Objects today; Neon Postgres, KV, R2 and D1 as surfaces need them. No MongoDB.
+- No `account_id` in `wrangler.jsonc`. Stores: Durable Objects, KV, R2 and D1; the enterprise PlanetScale Postgres (`migrations/enterprise/`) once its Hyperdrive binding exists. No MongoDB.
 
 ## Documentation
 
