@@ -7,6 +7,7 @@ import { WorkCallsError } from '../src/services/work/fields.js';
 import { publishListing, SNAP_CONCURRENCY, SNAP_START_BUDGET_MS, type ListingDraft, type ListingStore, type PublishDeps } from '../src/services/work/listings.js';
 import type * as Registry from '../src/services/work/registry.js';
 import type { RegistryDeps, SnapInput, SnapResult } from '../src/services/work/registry.js';
+import { EMBEDDINGGEMMA_2_LITERT } from '../src/services/work/registry.js';
 import { fakeInference, memoryIndex } from './fixtures/work/fakes.js';
 
 // The registry's snap stands in here: each claim takes its own time, so the snaps finish out of order.
@@ -83,8 +84,9 @@ describe("a listing's claims snap a few at a time", () => {
     expect(peak).toBeLessThanOrEqual(SNAP_CONCURRENCY);
     expect(snapCalls.map((c) => c.raw)).toEqual(['Eletricista', ...SKILLS]);
     expect(out.ok && out.tokens).toEqual(expect.arrayContaining(['pos:eletricista', 'skill:solda-tig', 'skill:instrumenta-o']));
-    // Every snap's call is metered, one each, and none was left.
-    expect(out.calls).toHaveLength(1 + SKILLS.length);
+    // The claims' query vectors in one call, then every snap's call, one each, all metered, and none was left.
+    expect(out.calls.filter((c) => c.op === 'work-embed')).toHaveLength(1);
+    expect(out.calls).toHaveLength(1 + 1 + SKILLS.length);
     expect(out.ok && out.unsnapped).toBe(0);
   });
 
@@ -101,12 +103,29 @@ describe("a listing's claims snap a few at a time", () => {
     expect(out.ok && out.tokens).toContain('pos:eletricista');
   });
 
+  it('meters the listing text’s call, made before the snaps, when a store read after them throws', async () => {
+    const cloud = (input: Record<string, unknown>) => ({ data: (input.input as string[]).map((_, index) => ({ index, embedding: Array.from({ length: 768 }, (_, j) => (j === index ? 1 : 0)) })) });
+    const inference = fakeInference({ 'work-embed-cloud': cloud }, [], { 'work-embed': EMBEDDINGGEMMA_2_LITERT });
+    const store = {
+      tokens: async () => {
+        throw new Error('D1 down');
+      },
+    } as unknown as RegistryDeps['store'];
+    const base = deps();
+    const err = await publishListing({ ...base, inference, registry: { ...base.registry, inference, store } }, draft(SKILLS)).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(WorkCallsError);
+    // The claims' queries and the listing text, each one call to the stand-in, then every snap's.
+    expect((err as WorkCallsError).calls.filter((c) => c.op === 'work-embed-cloud')).toHaveLength(2);
+    expect((err as WorkCallsError).calls).toHaveLength(2 + 1 + SKILLS.length);
+  });
+
   it('starts no new snap after a failure, and throws it with the calls made', async () => {
     failOn = 'Leitura de desenho';
     const err = await publishListing(deps(), draft(SKILLS), { listing: Array.from({ length: 768 }, (_, i) => (i === 0 ? 1 : 0)) }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(WorkCallsError);
-    // The failed claim's call and those of the snaps that finished are all carried; claims after the failure never started.
+    // The batched query call, the failed claim's call and those of the snaps that finished are all carried; claims
+    // after the failure never started.
     expect(snapCalls.length).toBeLessThan(1 + SKILLS.length);
-    expect((err as WorkCallsError).calls.length).toBe(snapCalls.length);
+    expect((err as WorkCallsError).calls.length).toBe(1 + snapCalls.length);
   });
 });

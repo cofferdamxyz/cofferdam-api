@@ -30,7 +30,7 @@ import { BLOCK_LANGS, scanText, type BlockLang } from './blocks.js';
 import { bloomOf } from './bloom.js';
 import type { ExecutorOptions } from './executor.js';
 import { withCalls, WorkCallsError, type WorkCall } from './fields.js';
-import { CLIENT_EMBED_MODELS, embedTexts, snap, type RegistryDeps, type SnapInput, type SnapResult, type TokenKind, type VectorIndex } from './registry.js';
+import { CLIENT_EMBED_MODELS, embedTexts, planeEmbeds, snap, type Embedding, type RegistryDeps, type SnapInput, type SnapResult, type TokenKind, type VectorIndex } from './registry.js';
 
 export const SCOPES = ['onsite', 'remote'] as const;
 export type Scope = (typeof SCOPES)[number];
@@ -435,14 +435,30 @@ export const SNAP_CONCURRENCY = 4;
 export const SNAP_START_BUDGET_MS = 30_000;
 
 /**
- * Snaps the claims `SNAP_CONCURRENCY` at a time, the results in the claims' order, starting none after
- * `SNAP_START_BUDGET_MS` (those left come back null and are counted). Each finished snap's calls go to `calls`; after a
+ * How long a listing's own embedding calls wait: the claims' query vectors, in one call, and the listing text's
+ * vector, both started as the publish starts. Workers AI's EmbeddingGemma 2 answers a warm call in well under a
+ * second, but a cold one passed the op's 10 s (2026-11-28: the first publish after a quiet spell failed on the
+ * listing's vector, `embedding_failed`, and the second, a few seconds later, went through).
+ */
+export const LISTING_EMBED_TIMEOUT_MS = 15_000;
+
+/**
+ * The time from a publish's start after which its listing vector is not asked for again. A failed first call is
+ * retried once, with what is left of this (at most the op's own timeout), so a publish whose snaps ran to the budget
+ * still answers inside iOS's 60 s; with less than `LISTING_RETRY_MIN_MS` left it fails as before.
+ */
+export const LISTING_EMBED_DEADLINE_MS = 50_000;
+export const LISTING_RETRY_MIN_MS = 5_000;
+const LISTING_RETRY_MAX_MS = 10_000;
+
+/**
+ * Snaps the claims `SNAP_CONCURRENCY` at a time, the results in the claims' order, starting none
+ * `SNAP_START_BUDGET_MS` after the publish started (those left come back null and are counted). Each finished snap's calls go to `calls`; after a
  * failure no new snap starts, and the first failure is thrown once the ones running have settled, with the calls of any
  * other failure kept.
  */
-async function snapClaims(deps: PublishDeps, inputs: readonly SnapInput[], calls: WorkCall[]): Promise<{ results: (SnapResult | null)[]; unsnapped: number }> {
+async function snapClaims(deps: PublishDeps, inputs: readonly SnapInput[], calls: WorkCall[], started: number): Promise<{ results: (SnapResult | null)[]; unsnapped: number }> {
   const now = deps.now ?? Date.now;
-  const started = now();
   const out: (SnapResult | null)[] = new Array<SnapResult | null>(inputs.length).fill(null);
   const errors: unknown[] = [];
   let next = 0;
@@ -464,6 +480,11 @@ async function snapClaims(deps: PublishDeps, inputs: readonly SnapInput[], calls
     throw errors[0];
   }
   return { results: out, unsnapped: inputs.length - next };
+}
+
+/** The listing text's document vector, waiting up to `timeoutMs` (the listing's longer wait for a cold model). */
+function embedListing(deps: PublishDeps, text: string, timeoutMs: number, now: () => number): Promise<Embedding> {
+  return embedTexts(deps.inference, [text], { role: 'document', now, log: deps.log, timeoutMs });
 }
 
 /**
@@ -491,94 +512,132 @@ async function publishWith(deps: PublishDeps, draft: ListingDraft, client: Clien
     ['cert', draft.certificates],
   ];
   const inputs = claims.flatMap(([kind, raws]) => raws.map((raw) => claimSnapInput(kind, raw, draft, client.claims?.get(claimKey(kind, raw)))));
-  const { results, unsnapped } = await snapClaims(deps, inputs, calls);
-  for (const s of results) {
-    if (s?.token) {
-      tokens.add(s.token);
-      if (s.labelEn) english.push(s.labelEn);
-    }
-  }
-  // The occupations' ISCO-08 unit groups (`isco:7126`): a plan that needs a close occupation matches the group (decision 0069).
-  const occupations = [...tokens].filter((t) => t.startsWith('pos:'));
-  if (occupations.length) {
-    for (const row of (await deps.registry.store.tokens(occupations)).values()) if (row.iscoCode && /^\d{4}$/.test(row.iscoCode)) tokens.add(`isco:${row.iscoCode}`);
-  }
-  for (const code of draft.languages) tokens.add(`lang:${code}`);
-  const list = [...tokens].sort();
-
-  // The listing's vector: the client's, for its own listing text, when it sent one; else the plane embeds it. Under a
-  // client-only pin (v2) the plane's stand-in embeds the text the phone would, without the English names (workspace
-  // decision 0084), so a Cofferdam Cloud listing compares with a Local one like with like; a model the plane runs
-  // embeds the claims and the registry's English names for them, as under v1.
-  let values: number[];
-  let embedModel: string;
+  const started = now();
   const pinned = await deps.inference.model('work-embed');
-  if (client.listing) {
-    values = client.listing;
-    embedModel = pinned;
-  } else {
-    const text = CLIENT_EMBED_MODELS.has(pinned) ? listingText(draft, []) : listingText(draft, english);
-    const embedding = await embedTexts(deps.inference, [text], { role: 'document', now, log: deps.log });
-    calls.push(embedding.call);
-    if (!embedding.ok) return { ok: false, error: 'embedding_failed', calls };
-    values = embedding.vectors[0]!;
-    embedModel = embedding.call.model;
+  const canEmbed = planeEmbeds(pinned);
+  // The plane's own embeddings start together, before any snap, each one call however many claims: the claims' query
+  // vectors (those the phone did not send), and, under a client-only pin, whose listing text leaves out the snaps'
+  // English names, the listing text's vector. A cold model is then waited for once, not by every claim in turn.
+  // Each string as the snap reads it; one the snap would end on before embedding (empty) is left out, so it cannot sink the call.
+  const snapText = (raw: string) => raw.normalize('NFC').replace(/\s+/g, ' ').trim();
+  const unembedded = canEmbed ? inputs.flatMap((input, i) => (input.vectors?.query || !snapText(input.raw) ? [] : [i])) : [];
+  const batched = unembedded.length
+    ? embedTexts(deps.inference, unembedded.map((i) => snapText(inputs[i]!.raw)), { role: 'query', now, log: deps.log, timeoutMs: LISTING_EMBED_TIMEOUT_MS })
+    : null;
+  let early = !client.listing && canEmbed && CLIENT_EMBED_MODELS.has(pinned) ? embedListing(deps, listingText(draft, []), LISTING_EMBED_TIMEOUT_MS, now) : null;
+  try {
+    return await publishRest();
+  } catch (err) {
+    // The listing's call, already made, is metered with the rest on every way out (an embedding call never throws).
+    if (early) calls.push((await early).call);
+    throw err;
   }
 
-  const listingId = await listingIdOf(draft.pseudonym, draft.profileId);
-  const namespace = namespaceOf(draft.region, draft.scope, deps.namespacePrefix);
-  const at = now();
-  const before = (await deps.listings.get([listingId])).get(listingId);
-  // The record first, under the limit; then the vector. A refused or failed
-  // write leaves no vector without its record, and a failed index write
-  // leaves a record recall cannot reach until the phone retries.
-  const stored = await deps.listings.put(
-    {
-      listingId,
-      pseudonym: draft.pseudonym,
-      profileId: draft.profileId,
-      region: draft.region,
-      scope: draft.scope,
-      namespace,
-      tier: draft.tier,
-      tokens: list,
-      embedModel,
-      publishedAt: before?.publishedAt ?? at,
-      updatedAt: at,
-    },
-    MAX_WORK_PROFILES,
-  );
-  if (!stored) return { ok: false, error: 'profile_limit', limit: MAX_WORK_PROFILES, calls };
-  if (before && before.namespace !== namespace) await deps.index.deleteByIds([listingId]);
-  await deps.index.upsert([
-    {
-      id: listingId,
-      values,
-      namespace,
-      metadata: {
-        v: LISTING_METADATA_VERSION,
+  async function publishRest(): Promise<PublishOutcome> {
+    if (batched) {
+      const embedding = await batched;
+      calls.push(embedding.call);
+      // A failed call leaves each claim to embed itself, as before.
+      if (embedding.ok) for (const [j, i] of unembedded.entries()) inputs[i] = { ...inputs[i]!, planeQuery: { values: embedding.vectors[j]!, model: embedding.call.model } };
+    }
+    const { results, unsnapped } = await snapClaims(deps, inputs, calls, started);
+    for (const s of results) {
+      if (s?.token) {
+        tokens.add(s.token);
+        if (s.labelEn) english.push(s.labelEn);
+      }
+    }
+    // The occupations' ISCO-08 unit groups (`isco:7126`): a plan that needs a close occupation matches the group (decision 0069).
+    const occupations = [...tokens].filter((t) => t.startsWith('pos:'));
+    if (occupations.length) {
+      for (const row of (await deps.registry.store.tokens(occupations)).values()) if (row.iscoCode && /^\d{4}$/.test(row.iscoCode)) tokens.add(`isco:${row.iscoCode}`);
+    }
+    for (const code of draft.languages) tokens.add(`lang:${code}`);
+    const list = [...tokens].sort();
+
+    // The listing's vector: the client's, for its own listing text, when it sent one; else the plane embeds it. Under a
+    // client-only pin (v2) the plane's stand-in embeds the text the phone would, without the English names (workspace
+    // decision 0084), so a Cofferdam Cloud listing compares with a Local one like with like; a model the plane runs
+    // embeds the claims and the registry's English names for them, as under v1.
+    // A first call that failed (a cold model's timeout) is asked once more, now that the snaps have warmed it, while the
+    // publish has time left (`LISTING_EMBED_DEADLINE_MS`).
+    let values: number[];
+    let embedModel: string;
+    if (client.listing) {
+      values = client.listing;
+      embedModel = pinned;
+    } else {
+      const text = CLIENT_EMBED_MODELS.has(pinned) ? listingText(draft, []) : listingText(draft, english);
+      // After the snaps, a first ask waits no later than the deadline, so a pin the plane runs answers in time too.
+      const first = early ?? embedListing(deps, text, Math.max(LISTING_RETRY_MIN_MS, Math.min(LISTING_EMBED_TIMEOUT_MS, LISTING_EMBED_DEADLINE_MS - (now() - started))), now);
+      early = null;
+      let embedding = await first;
+      calls.push(embedding.call);
+      const left = LISTING_EMBED_DEADLINE_MS - (now() - started);
+      if (!embedding.ok && canEmbed && left >= LISTING_RETRY_MIN_MS) {
+        embedding = await embedTexts(deps.inference, [text], { role: 'document', now, log: deps.log, timeoutMs: Math.min(left, LISTING_RETRY_MAX_MS) });
+        calls.push(embedding.call);
+      }
+      if (!embedding.ok) return { ok: false, error: 'embedding_failed', calls };
+      values = embedding.vectors[0]!;
+      embedModel = embedding.call.model;
+    }
+
+    const listingId = await listingIdOf(draft.pseudonym, draft.profileId);
+    const namespace = namespaceOf(draft.region, draft.scope, deps.namespacePrefix);
+    const at = now();
+    const before = (await deps.listings.get([listingId])).get(listingId);
+    // The record first, under the limit; then the vector. A refused or failed
+    // write leaves no vector without its record, and a failed index write
+    // leaves a record recall cannot reach until the phone retries.
+    const stored = await deps.listings.put(
+      {
+        listingId,
+        pseudonym: draft.pseudonym,
+        profileId: draft.profileId,
         region: draft.region,
         scope: draft.scope,
+        namespace,
         tier: draft.tier,
-        bloom: bloomOf(list),
-        model: embedModel,
-        // The record's last publish, so a later metadata rewrite can tell this vector from an older one (`refreshPersonhood`).
-        at,
-        // The proximity cells (`cell6`, `cell5`, `cell4`, indexed on `jobs-listings-v2`; a search filters by `cell4`) and the
-        // radius recall measures a job's distance against (decision 0067, rule 8, as amended).
-        ...(draft.scope === 'onsite' && draft.cells
-          ? {
-              cell6: draft.cells.r6,
-              cell5: draft.cells.r5,
-              cell4: h3ParentAt(draft.cells.r5, 4),
-              radius: draft.radiusKm ?? DEFAULT_WORKER_RADIUS_KM,
-            }
-          : {}),
+        tokens: list,
+        embedModel,
+        publishedAt: before?.publishedAt ?? at,
+        updatedAt: at,
       },
-    },
-  ]);
-  const radius = draft.scope === 'onsite' && draft.cells ? (draft.radiusKm ?? DEFAULT_WORKER_RADIUS_KM) : undefined;
-  return { ok: true, listingId, namespace, tokens: list, unsnapped, ...(radius !== undefined ? { radius } : {}), calls };
+      MAX_WORK_PROFILES,
+    );
+    if (!stored) return { ok: false, error: 'profile_limit', limit: MAX_WORK_PROFILES, calls };
+    if (before && before.namespace !== namespace) await deps.index.deleteByIds([listingId]);
+    await deps.index.upsert([
+      {
+        id: listingId,
+        values,
+        namespace,
+        metadata: {
+          v: LISTING_METADATA_VERSION,
+          region: draft.region,
+          scope: draft.scope,
+          tier: draft.tier,
+          bloom: bloomOf(list),
+          model: embedModel,
+          // The record's last publish, so a later metadata rewrite can tell this vector from an older one (`refreshPersonhood`).
+          at,
+          // The proximity cells (`cell6`, `cell5`, `cell4`, indexed on `jobs-listings-v2`; a search filters by `cell4`) and the
+          // radius recall measures a job's distance against (decision 0067, rule 8, as amended).
+          ...(draft.scope === 'onsite' && draft.cells
+            ? {
+                cell6: draft.cells.r6,
+                cell5: draft.cells.r5,
+                cell4: h3ParentAt(draft.cells.r5, 4),
+                radius: draft.radiusKm ?? DEFAULT_WORKER_RADIUS_KM,
+              }
+            : {}),
+        },
+      },
+    ]);
+    const radius = draft.scope === 'onsite' && draft.cells ? (draft.radiusKm ?? DEFAULT_WORKER_RADIUS_KM) : undefined;
+    return { ok: true, listingId, namespace, tokens: list, unsnapped, ...(radius !== undefined ? { radius } : {}), calls };
+  }
 }
 
 /**

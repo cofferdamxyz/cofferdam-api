@@ -17,9 +17,9 @@ import { createJobsRoutes } from '../src/routes/jobs.js';
 import { createWorkListingRoutes } from '../src/routes/workListing.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { aiOptions, DOCUMENT_OPS, MODEL_PRICES, modelCostMicroUsd, OPS } from '../src/services/inference/index.js';
+import { aiOptions, DOCUMENT_OPS, InferenceTimeout, MODEL_PRICES, modelCostMicroUsd, OPS, type InferenceCall } from '../src/services/inference/index.js';
 import { readListingVectors, readSentenceVector } from '../src/services/work/clientVectors.js';
-import { listingIdOf } from '../src/services/work/listings.js';
+import { LISTING_EMBED_TIMEOUT_MS, listingIdOf } from '../src/services/work/listings.js';
 import { workPseudonym } from '../src/services/work/pseudonym.js';
 import {
   EMBEDDINGGEMMA_2_GGUF,
@@ -217,6 +217,9 @@ describe('snaps and mints under the v2 pin without the phone’s vectors', () =>
   });
 });
 
+/** The listing text's request as the stand-in gets it (a mint's own document calls carry the same prefix). */
+const LISTING_TEXT = 'title: none | text: Service Plumber. Leak detection';
+
 describe('a Cofferdam Cloud user’s listing and search under the v2 pin', () => {
   it('publishes without the phone’s vectors: the stand-in embeds the claims and the phone’s listing text, and names the vector', async () => {
     const w = await world();
@@ -231,6 +234,73 @@ describe('a Cofferdam Cloud user’s listing and search under the v2 pin', () =>
     const listingCall = w.cloudCalls().find((c) => (c.input.input as string[])[0]!.startsWith('title: none | text: Service Plumber'))!;
     expect(listingCall.input).toEqual({ input: ['title: none | text: Service Plumber. Leak detection'], dimensions: 768 });
     expect(w.calls.some((c) => c.op === 'work-embed')).toBe(false);
+  });
+
+  it('embeds every claim’s query in one call and the listing text in another, both started before any snap, with the longer wait', async () => {
+    const order: string[] = [];
+    const waits: (number | undefined)[] = [];
+    const w = await world({
+      'work-embed-cloud': (input: Record<string, unknown>, call: InferenceCall) => {
+        order.push((input.input as string[])[0]!.split(' | ')[0]!);
+        waits.push(call.timeoutMs);
+        return cloudEmbed(input);
+      },
+    });
+    const res = await w.put({ ...DRAFT, skills: ['Leak detection', 'Pipe fitting', 'Drain cleaning'] });
+    expect(res.status).toBe(200);
+    const queries = w.cloudCalls().filter((c) => (c.input.input as string[])[0]!.startsWith('task: search result'));
+    // One query call for the four claims, where each snap used to embed its own string.
+    expect(queries).toHaveLength(1);
+    expect(queries[0]!.input.input).toEqual(['Service Plumber', 'Leak detection', 'Pipe fitting', 'Drain cleaning'].map((t) => `task: search result | query: ${t}`));
+    // The two calls go first, together, each given the listing’s wait (one call per claim would put two queries first).
+    expect(order.slice(0, 2).sort()).toEqual(['task: search result', 'title: none']);
+    expect(waits.slice(0, 2)).toEqual([LISTING_EMBED_TIMEOUT_MS, LISTING_EMBED_TIMEOUT_MS]);
+  });
+
+  it('asks a cold model for the listing’s vector once more instead of failing the publish', async () => {
+    let listingAsks = 0;
+    const w = await world({
+      'work-embed-cloud': (input: Record<string, unknown>) => {
+        if ((input.input as string[])[0] === LISTING_TEXT && ++listingAsks === 1) throw new InferenceTimeout('work-embed-cloud', LISTING_EMBED_TIMEOUT_MS);
+        return cloudEmbed(input);
+      },
+    });
+    const res = await w.put(DRAFT);
+    expect(res.status).toBe(200);
+    expect(listingAsks).toBe(2);
+    const stored = w.listingIndex.vectors.get(await listingIdOf(await workPseudonym(KEY, fxAccount), 'main'))!;
+    expect(stored.metadata.model).toBe(CLOUD);
+  });
+
+  it('fails with embedding_failed only when the second ask fails too', async () => {
+    let listingAsks = 0;
+    const w = await world({
+      'work-embed-cloud': (input: Record<string, unknown>) => {
+        if ((input.input as string[])[0] === LISTING_TEXT) {
+          listingAsks++;
+          throw new InferenceTimeout('work-embed-cloud', LISTING_EMBED_TIMEOUT_MS);
+        }
+        return cloudEmbed(input);
+      },
+    });
+    const res = await w.put(DRAFT);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ ok: false, error: 'embedding_failed' });
+    expect(listingAsks).toBe(2);
+  });
+
+  it('snaps each claim through its own call when the batched one fails, as before', async () => {
+    const w = await world({
+      'work-embed-cloud': (input: Record<string, unknown>) => {
+        if ((input.input as string[]).length > 1) throw new InferenceTimeout('work-embed-cloud', LISTING_EMBED_TIMEOUT_MS);
+        return cloudEmbed(input);
+      },
+    });
+    const res = await w.put(DRAFT);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { tokens: string[] }).tokens).toEqual(expect.arrayContaining(['pos:plumber']));
+    const single = w.cloudCalls().filter((c) => (c.input.input as string[]).length === 1 && (c.input.input as string[])[0]!.startsWith('task: search result'));
+    expect(single.length).toBeGreaterThan(0);
   });
 
   it('still takes a Cofferdam Local user’s vectors, with no hosted embedding', async () => {

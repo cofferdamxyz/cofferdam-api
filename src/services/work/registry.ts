@@ -564,6 +564,8 @@ export const EMBED_PROMPTS_BY_MODEL: Readonly<Record<string, Readonly<Record<Emb
 
 export interface EmbedOptions extends ExecutorOptions {
   role: EmbedRole;
+  /** Overrides the op's timeout for this call: a listing's batched calls wait longer for a cold model (`publishListing`). */
+  timeoutMs?: number;
 }
 
 /**
@@ -630,7 +632,7 @@ export async function embedTexts(inference: Inference, texts: string[], opts: Em
   const request = OPENAI_SHAPED_EMBEDDERS.has(model) ? { input: asPhone, dimensions: dims } : { text: asPhone };
   let result: unknown;
   try {
-    result = await inference.run(op, request, { signal: opts.signal });
+    result = await inference.run(op, request, { signal: opts.signal, ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) });
   } catch (err) {
     opts.log?.({ event: 'work_embed_failed', model, reason: failureCode(err) });
     return { ok: false, call: { op, model, ok: false, ms: now() - t0, usage: estimatedUsage(request) } };
@@ -756,6 +758,13 @@ export interface SnapInput {
    * or, under a pin it cannot run, the snap ends at the exact label.
    */
   vectors?: { query?: number[]; document?: number[] };
+  /**
+   * The string's query vector as the plane already embedded it, with the
+   * model that made it: a listing embeds all its claims in one call before
+   * they snap (`publishListing`), so a snap does not make a call of its own.
+   * The client's `vectors.query` wins when both are set.
+   */
+  planeQuery?: { values: number[]; model: string };
 }
 
 export interface Candidate {
@@ -1383,14 +1392,17 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
   // (under a client-only pin, its stand-in's, decision 0084), and where the plane cannot embed, no further than the
   // exact label.
   const embedModel = await deps.inference.model('work-embed');
-  if (!input.vectors?.query && !planeEmbeds(embedModel)) return result({ decision: 'unmatched', ...none });
+  if (!input.vectors?.query && !input.planeQuery && !planeEmbeds(embedModel)) return result({ decision: 'unmatched', ...none });
   // The English pivot in the band: a worker's Portuguese or Spanish occupation or skill asks for its English name now,
   // so the call runs while the string is embedded and the index searched (a certificate and a hirer's words never ask).
   if (deps.pivotBand && (input.lang === 'pt' || input.lang === 'es') && kind !== 'cert' && input.mint !== false) await pivot.start(kind, adjudicationState(kind, raw, locale), raw);
   let vector: number[];
   let queryModel = embedModel;
   if (input.vectors?.query) vector = input.vectors.query;
-  else {
+  else if (input.planeQuery) {
+    vector = input.planeQuery.values;
+    queryModel = input.planeQuery.model;
+  } else {
     const embedding = await embedTexts(deps.inference, [raw], { role: 'query', now, log: deps.log });
     calls.push(embedding.call);
     if (!embedding.ok) return result({ decision: 'unmatched', ...none });
