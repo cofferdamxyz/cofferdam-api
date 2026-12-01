@@ -15,17 +15,21 @@
  *   switch says later.
  *
  * - `slot → identity, time`: an order's place among the identity's
- *   `ONRAMP_DAILY_ORDERS`, for `ONRAMP_DAY_MS` and no longer.
+ *   `ONRAMP_DAILY_ORDERS`. It counts for `ONRAMP_DAY_MS` and goes at the daily
+ *   sweep after that, 48 hours at most.
  *
  * **The daily limit** (the founder, 2026-11-30: 3 orders a day per person). A
- * day is the 24 hours before the request, not a calendar day, so no midnight
- * gives six. A place is taken before anything is asked of Coinbase, in one
- * transaction, so concurrent orders never pass the limit. It is given back when
- * the order's link never left the plane (Coinbase refused it, or its total was
- * over the cap, or it failed), since nobody can pay without the link; an order
- * whose link left counts, paid or not. A place that could not be given back
- * counts too. Nothing else frees one: not the sweep of a reference or an order,
- * and not a deletion of the person's records, if one is ever built.
+ * day is the 24 hours before the request ("rolling 24 hours, count only
+ * accepted orders", the founder, 2026-12-01), so no midnight gives six. A place
+ * is taken before anything is asked of Coinbase, in one transaction, so
+ * concurrent orders never pass the limit, and given back when there is surely
+ * no order: the destination was not proven, or Coinbase refused it
+ * (`noOrderMade`). It is kept when Coinbase may have made one (no answer, a
+ * 5xx), when it made one we refused (over the cap, a failed check), and for an
+ * order never paid, or when it could not be given back. Nothing else frees one:
+ * not the sweep of a reference or an order, and not a deletion of the person's
+ * records, if one is ever built. A new `ONRAMP_IDENTITY_KEY` restarts every
+ * count, since it changes every identity here.
  *
  * Never the destination address, an amount, the payment link, a transaction
  * hash, an IP or `userAuthToken`. The identity is a keyed hash of the account
@@ -82,7 +86,7 @@ export function refOf(sql: OnrampSql, identity: string, now: number, random: () 
 
 export type OnrampPlace = { slot: string } | { retryAt: number };
 
-/** A place among the identity's orders of the day, or when the next one is free. Run in a transaction. */
+/** A place among the identity's orders of the day, or when the next is free at the latest. Run in a transaction. */
 export function takeSlot(sql: OnrampSql, identity: string, now: number, random: () => string = () => crypto.randomUUID()): OnrampPlace {
   if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
   const taken = sql.exec('SELECT taken_at FROM onramp_slots WHERE identity = ? AND taken_at > ? ORDER BY taken_at DESC LIMIT ?', identity, now - ONRAMP_DAY_MS, ONRAMP_DAILY_ORDERS).toArray();
@@ -92,7 +96,7 @@ export function takeSlot(sql: OnrampSql, identity: string, now: number, random: 
   return { slot };
 }
 
-/** Gives a place back: its order's link never left. */
+/** Gives a place back: there is surely no order. */
 export function freeSlot(sql: OnrampSql, slot: string): void {
   sql.exec('DELETE FROM onramp_slots WHERE slot = ?', slot);
 }

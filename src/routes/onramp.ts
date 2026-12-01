@@ -30,13 +30,13 @@
  */
 
 import { Hono, type Context } from 'hono';
-import { getAddress, isAddress, zeroAddress } from 'viem';
+import { getAddress, isAddress, zeroAddress, type Address } from 'viem';
 
 import type { Env } from '../env.js';
 import { verifyCdpSignature } from '../services/activityStore.js';
 import { checkOnChainAuthority } from '../services/authorityCheck.js';
 import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
-import { createOnrampClient, isTestRef, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, onrampCapCents, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
+import { createOnrampClient, isTestRef, noOrderMade, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, onrampCapCents, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
 import { onrampEnabled, onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../services/onramp/config.js';
 import { isCanonicalTest, rampPersonOf, rampVerifierOf, type RampClaim, type RampVerifier } from '../services/ramp/verifier.js';
 import type { SessionTier } from '../services/sessionAttestation.js';
@@ -58,6 +58,18 @@ export const defaultOnrampRouteDeps: OnrampRouteDeps = {
 };
 
 type OnrampContext = Context<{ Bindings: Env }>;
+
+/** The work's own answer, the Worker kept alive for it when there is a context (Hono throws without one, as in the tests). */
+function finished(c: OnrampContext, work: Promise<Response>): Promise<Response> {
+  let ctx: { waitUntil(p: Promise<unknown>): void } | null = null;
+  try {
+    ctx = c.executionCtx;
+  } catch {
+    // No context to keep.
+  }
+  ctx?.waitUntil(work.then(() => undefined, () => undefined));
+  return work;
+}
 
 export const ONRAMP_MAX_BODY = 8 * 1024;
 export const ONRAMP_MAX_WEBHOOK = 64 * 1024;
@@ -138,7 +150,22 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     const destination = getAddress(to);
     if (destination === zeroAddress) return c.json({ ok: false, error: 'bad_destination' }, 400);
 
+    // Kept running past a caller who drops, so what follows a place taken always ends it.
+    return finished(c, openOrder(c, a, { destination, proof, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, locale: locale as string | undefined }));
+  });
+
+  interface Asked {
+    destination: Address;
+    proof: unknown;
+    cents: number;
+    paymentMethod: OnrampPaymentMethod;
+    locale: string | undefined;
+  }
+
+  async function openOrder(c: OnrampContext, a: Admitted, { destination, proof, cents, paymentMethod, locale }: Asked): Promise<Response> {
+    /** The place to give back: none while nothing is held, or once Coinbase may have made the order. */
     let held: string | null = null;
+    let asked = false;
     try {
       const verifier = await deps.destination(c.env);
       if (!verifier) {
@@ -162,14 +189,16 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
         log({ op: 'create', refused: 'destination_not_proven', detail: verdict.reason });
         return verdict.reason === 'unbuilt' ? c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503) : c.json({ ok: false, error: 'destination_not_proven', detail: verdict.reason }, 403);
       }
-      const order = await deps.client(a.config).create({ partnerUserRef: ref, destination, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, ...(locale === undefined ? {} : { locale: locale as string }) });
+      const client = deps.client(a.config);
+      asked = true;
+      const order = await client.create({ partnerUserRef: ref, destination, cents, paymentMethod, ...(locale === undefined ? {} : { locale }) });
+      held = null;
       // First the row, then the link: nothing can be paid before it is tracked.
       await a.store.record(order.orderId, a.identity, ref, order.status);
-      // The link leaves: from here the order counts.
-      held = null;
       log({ op: 'create', status: order.status, test: isTestRef(ref) });
       return c.json({ ok: true, orderId: order.orderId, status: order.status, test: isTestRef(ref), paymentLink: order.paymentLink, purchaseAmount: order.purchaseAmount, paymentTotal: order.paymentTotal });
     } catch (err) {
+      if (asked && !noOrderMade(err)) held = null;
       if (err instanceof OnrampRefusal) {
         log({ op: 'create', refused: err.code, ...(err.detail ? { detail: err.detail } : {}) });
         return c.json({ ok: false, error: err.code, ...(err.detail ? { detail: err.detail } : {}) }, 422);
@@ -179,7 +208,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       // A place not given back counts, which is the safe side.
       if (held !== null) await a.store.free(held).catch((err: unknown) => log({ op: 'free', error: errorName(err) }));
     }
-  });
+  }
 
   /** The plane's half of the statement the phone signs: the rest is the phone's own address and handle. Nothing is kept but the reference. */
   routes.post('/link', async (c) => {

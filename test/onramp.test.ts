@@ -23,7 +23,7 @@ import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { CdpApiError } from '../src/services/cdp/client.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_TEST_CAP_CENTS, onrampCapCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
+import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_TEST_CAP_CENTS, noOrderMade, OnrampRefusal, onrampCapCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
 import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
 import { followOrder, freeSlot, migrateOnrampTables, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, takeSlot, type OnrampSql } from '../src/services/onramp/store.js';
@@ -199,7 +199,7 @@ function harness(opts: { env?: Partial<Env>; authority?: AuthorityCheck; verifie
     CDP_ONRAMP_WEBHOOK_SECRET: `old, ${SECRET}`,
     ...opts.env,
   } as Env;
-  async function send(path: string, body: unknown, o: { token?: string | null; method?: string; headers?: Record<string, string> } = {}) {
+  async function send(path: string, body: unknown, o: { token?: string | null; method?: string; headers?: Record<string, string>; ctx?: ExecutionContext } = {}) {
     const url = `${v2.origin}/v1/onramp${path}`;
     const token = o.token === undefined ? fx.slow : o.token;
     const method = o.method ?? 'POST';
@@ -208,7 +208,7 @@ function harness(opts: { env?: Partial<Env>; authority?: AuthorityCheck; verifie
       headers.authorization = `DPoP ${token}`;
       headers.dpop = signProof(method, url, token);
     }
-    const res = await app.request(url, { method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) }, env);
+    const res = await app.request(url, { method, headers, ...(method === 'GET' || method === 'HEAD' ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }) }, env, o.ctx);
     const raw = await res.text();
     return { status: res.status, body: (raw ? JSON.parse(raw) : {}) as Record<string, unknown>, headers: res.headers };
   }
@@ -640,34 +640,65 @@ describe('the orders of a day', () => {
     expect(() => takeSlot(sql, '0xabc', 1000)).toThrow();
   });
 
-  it('do not count when the link never left, and count when it did, whatever becomes of the order', async () => {
+  it('do not count what Coinbase refused, and count what it made or may have made, whatever becomes of it', async () => {
     const t = unique(harness());
-    const none: [string, () => void][] = [
-      ['refused by Coinbase', () => (t.cdp.state.reply = () => new Response(JSON.stringify({ errorType: 'guest_region_forbidden' }), { status: 400 }))],
-      ['over the cap', () => (t.cdp.state.order = { paymentTotal: '25.01' })],
-      ['another order than asked', () => (t.cdp.state.order = { destinationNetwork: 'ethereum' })],
-      ['no answer', () => (t.cdp.state.reply = () => { throw new TypeError('network'); })],
-      ['a 5xx', () => (t.cdp.state.reply = () => new Response('{}', { status: 500 }))],
-      ['not recorded', () => void vi.spyOn(t.store, 'record').mockRejectedValueOnce(new Error('full'))],
+    const reply = (status: number, errorType = 'x') => () => (t.cdp.state.reply = () => new Response(JSON.stringify({ errorType }), { status }));
+    const cases: [string, 0 | 1, () => void][] = [
+      ['refused', 0, reply(400, 'guest_region_forbidden')],
+      ['refused by the person limit', 0, reply(429, 'guest_transaction_limit')],
+      ['rate limited', 0, reply(429, 'rate_limit_exceeded')],
+      ['a bad key', 0, reply(401)],
+      ['refused, 499', 0, reply(499)],
+      ['timed out', 1, reply(408)],
+      ['no answer', 1, () => (t.cdp.state.reply = () => { throw new TypeError('network'); })],
+      ['a 5xx', 1, reply(500)],
+      ['a redirect', 1, reply(307)],
+      ['over the cap', 1, () => (t.cdp.state.order = { paymentTotal: '25.01' })],
+      ['another order than asked', 1, () => (t.cdp.state.order = { destinationNetwork: 'ethereum' })],
+      ['no order in the answer', 1, reply(200)],
+      ['not recorded', 1, () => void vi.spyOn(t.store, 'record').mockRejectedValueOnce(new Error('full'))],
     ];
-    for (const [name, set] of none) {
-      for (let i = 0; i < 4; i++) {
-        set();
-        const { status } = await t.order();
-        expect([name, status !== 200 && status !== 429]).toEqual([name, true]);
-        Object.assign(t.cdp.state, { reply: null, order: {} });
-      }
-      expect([name, counted(t)]).toEqual([name, 0]);
+    for (const [name, n, set] of cases) {
+      set();
+      expect([name, (await t.order()).body.ok, counted(t)]).toEqual([name, false, n]);
+      Object.assign(t.cdp.state, { reply: null, order: {} });
+      t.store.db.exec('DELETE FROM onramp_slots');
     }
+    // Refused before it was asked.
+    expect([noOrderMade(new OnrampRefusal('over_cap')), noOrderMade(new OnrampRefusal('over_cap', undefined, true)), noOrderMade(new Error('x'))]).toEqual([true, false, false]);
     for (const verifier of [() => Promise.resolve(false), () => Promise.reject(new Error('down'))]) {
       const no = harness({ verifier });
       for (let i = 0; i < 4; i++) expect((await no.order()).status).not.toBe(429);
       expect(counted(no)).toBe(0);
     }
+    const unmade = harness({ deps: { client: () => { throw new Error('no key'); } } });
+    expect([(await unmade.order()).status, counted(unmade)]).toEqual([503, 0]);
     // A card declined, a link left unpaid: counted.
     for (let i = 0; i < 3; i++) expect((await t.order()).status).toBe(200);
     t.store.db.prepare(`UPDATE onramp_orders SET status = 'failed'`).run();
     expect((await t.order()).status).toBe(429);
+  });
+
+  it('are ended past a caller who drops, and before the answer', async () => {
+    const t = unique(harness({ verifier: () => Promise.resolve(false) }));
+    const free = t.store.free.bind(t.store);
+    vi.spyOn(t.store, 'free').mockImplementation(async (slot) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return free(slot);
+    });
+    const kept: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void kept.push(p), passThroughOnException: () => undefined } as unknown as ExecutionContext;
+    expect((await t.order({}, { ctx })).status).toBe(403);
+    expect([counted(t), kept.length]).toEqual([0, 1]);
+    expect(await kept[0]).toBeUndefined();
+  });
+
+  it('say when the next place is free at the latest', async () => {
+    for (const [inMs, said] of [[90_500, '91'], [1, '1'], [-5_000, '1']] as const) {
+      const t = harness();
+      vi.spyOn(t.store, 'take').mockResolvedValue({ retryAt: NOW + inMs });
+      expect((await t.order()).headers.get('retry-after')).toBe(said);
+    }
   });
 
   it('count when the place cannot be given back, and refuse when it cannot be taken', async () => {

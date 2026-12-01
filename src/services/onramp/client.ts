@@ -99,6 +99,8 @@ export class OnrampRefusal extends Error {
   constructor(
     readonly code: 'over_cap' | 'provider_refused',
     readonly detail?: string,
+    /** Whether Coinbase had made the order when we refused it. */
+    readonly made = false,
   ) {
     super(code);
     this.name = 'OnrampRefusal';
@@ -221,7 +223,7 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
       const bought = micros(order.purchaseAmount);
       const total = micros(order.paymentTotal);
       if (bought === null || total === null || bought !== input.cents * 10_000) throw new OnrampAnswerError('an order of another amount');
-      if (total > capCents * 10_000) throw new OnrampRefusal('over_cap');
+      if (total > capCents * 10_000) throw new OnrampRefusal('over_cap', undefined, true);
 
       const link = isRecord(answer.parsed) ? answer.parsed.paymentLink : undefined;
       if (!isRecord(link) || link.paymentLinkType !== 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' || typeof link.url !== 'string') throw new OnrampAnswerError('no embedded-order link');
@@ -248,6 +250,16 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
       return { orderId, status: order.status };
     },
   };
+}
+
+/**
+ * Whether a failed create certainly made no order: refused before it was sent,
+ * or by Coinbase with a 4xx. A timeout (a 408 too), a lost answer, a redirect,
+ * a 5xx, and an order made and then refused here are all no.
+ */
+export function noOrderMade(err: unknown): boolean {
+  if (err instanceof OnrampRefusal) return !err.made;
+  return err instanceof CdpApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
 }
 
 /** A failure's name for a log line: ours, or CDP's status and type, never a message or a value. */
