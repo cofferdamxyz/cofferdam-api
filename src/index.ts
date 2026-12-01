@@ -37,6 +37,7 @@ import { attesterRoutes } from './routes/attester.js';
 import { ceremonyRoutes } from './routes/ceremony.js';
 import { enterpriseRoutes } from './routes/enterprise.js';
 import { healthRoutes } from './routes/health.js';
+import { pepperRoutes } from './routes/pepper.js';
 import { privacyRoutes } from './routes/privacy.js';
 import { localeRoutes } from './routes/locale.js';
 import { aaRoutes } from './routes/aa.js';
@@ -179,6 +180,8 @@ app.route('/v1/testnet', testnetRoutes);
 app.route('/v1/kyc', kycRoutes);
 // The same, on INTEGRITY_ENABLED and its settings (workspace decision 0080, build order step 2).
 app.route('/v1/integrity', integrityRoutes);
+// The same, on PEPPER_ENABLED (build order step 3).
+app.route('/v1/pepper', pepperRoutes);
 // The same, on ONRAMP_ENABLED.
 app.route('/v1/onramp', onrampRoutes);
 app.route('/v1/handles', handlesRoutes);
@@ -191,7 +194,7 @@ app.notFound((c) => c.json({ ok: false, error: 'not_found' }, 404));
 
 // ── 500 ────────────────────────────────────────────────────────────
 /** Identity routes, whose unhandled errors are logged under the identity log policy (`services/identityLog.ts`). */
-const IDENTITY_ROUTE = /^\/v1\/(self|aa|attester)(\/|$)/;
+const IDENTITY_ROUTE = /^\/v1\/(self|aa|attester|integrity|pepper)(\/|$)/;
 
 app.onError((err, c) => {
   if (IDENTITY_ROUTE.test(c.req.path)) {

@@ -24,6 +24,7 @@
 import { decodeFunctionData, getAddress, isAddress, keccak256, serializeTransaction, toBytes, type Address, type Hex } from 'viem';
 
 import { mainnetEnabled, type ChainEnv } from '../chain/chains.js';
+import { BASE_MAINNET_CHAIN_ID, DEPLOYMENTS_BY_CHAIN, type ChainDeployments, type PlaneChainId } from '../chain/deployments.js';
 import { DEFAULT_USER_OP_POLICY, ENTRY_POINT_V07, UserOpRequestError, unpackGasFees, unpackGasLimits, type PackedUserOperationWire } from './userOp.js';
 
 /** The vars the test relay reads (a subset of `Env`). */
@@ -60,6 +61,27 @@ function testDeployments(raw: string | undefined): { factory: Address; registry:
   const factory = entry('CofferdamAccountFactory4337');
   const registry = entry('CofferdamIdentityRegistry');
   return factory && registry ? { factory, registry } : null;
+}
+
+/**
+ * The deployments a local plane reads a fork's accounts by (the pepper route's
+ * checks of an account), in development alone and behind the test relay's own
+ * switches; undefined, the plane's defaults, everywhere else.
+ */
+export function forkTables(env: TestRelayEnv & { ENVIRONMENT?: string }): Readonly<Record<PlaneChainId, ChainDeployments>> | undefined {
+  if (env.ENVIRONMENT !== 'development' || !mainnetEnabled(env) || env.AA_MAINNET_TEST_RELAY !== 'true') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(env.BASE_MAINNET_TEST_DEPLOYMENTS ?? '');
+  } catch {
+    return undefined;
+  }
+  const v = (parsed as Record<string, unknown> | null)?.WebAuthnPasskeyAuthority;
+  const address = v && typeof v === 'object' ? (v as { address?: unknown }).address : v;
+  if (typeof address !== 'string' || !isAddress(address)) return undefined;
+  const test = testDeployments(env.BASE_MAINNET_TEST_DEPLOYMENTS);
+  if (!test) return undefined;
+  return { ...DEPLOYMENTS_BY_CHAIN, [BASE_MAINNET_CHAIN_ID]: { WebAuthnPasskeyAuthority: { address: getAddress(address) }, CofferdamAccountFactory4337: { address: test.factory } } };
 }
 
 /** The test relay's configuration, or null while any switch is off or any address is missing. */

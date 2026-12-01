@@ -60,6 +60,9 @@ export type AuthorityCheck =
  */
 export type AuthorityChains = string | ChainEnv;
 
+/** How many authorities of one account are read, the revoked ones included. */
+export const MAX_AUTHORITIES_READ = 256n;
+
 /** Read the account's authority registry and confirm the attesting passkey is active on it. */
 export async function checkOnChainAuthority(
   att: PasskeySession,
@@ -90,7 +93,8 @@ export async function checkOnChainAuthority(
       functionName: 'authorityCount',
     });
 
-    for (let id = 0n; id < count; id++) {
+    // A contract that is not ours may claim any number: no account of ours comes near the cap.
+    for (let id = 0n; id < count && id < MAX_AUTHORITIES_READ; id++) {
       const [authorityModule, tier, active, config] = await client.readContract({
         address,
         abi: COFFERDAM_ACCOUNT_AUTHORITY_ABI,

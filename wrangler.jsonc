@@ -85,6 +85,9 @@
     // INTEGRITY_KEY are the founder's to set; INTEGRITY_ANDROID_SIGNERS drops
     // React Native's public debug certificate outside development and staging.
     "INTEGRITY_ENABLED": "false",
+    // The pepper route (decision 0080 step 3; src/routes/pepper.ts): off, and
+    // refused without App Integrity set. PEPPER_DAILY_CAP stays unset.
+    "PEPPER_ENABLED": "false",
     // CDP Headless Onramp (workspace decision 0103 rule 9; src/routes/onramp.ts):
     // off. CDP_ONRAMP_LIVE stays unset: it lets a production plane charge a card.
     "ONRAMP_ENABLED": "false",
@@ -358,7 +361,11 @@
     { "name": "ONRAMP_WEBHOOK_RL", "namespace_id": "1140", "simple": { "limit": 600, "period": 60 } },
     // /v1/integrity: all callers together, then per IP (an enrolment is two calls).
     { "name": "INTEGRITY_GLOBAL_RL", "namespace_id": "1141", "simple": { "limit": 300, "period": 60 } },
-    { "name": "INTEGRITY_IP_RL", "namespace_id": "1142", "simple": { "limit": 20, "period": 60 } }
+    { "name": "INTEGRITY_IP_RL", "namespace_id": "1142", "simple": { "limit": 20, "period": 60 } },
+    // /v1/pepper: all callers, then per IP, then per account after the gate.
+    { "name": "PEPPER_GLOBAL_RL", "namespace_id": "1143", "simple": { "limit": 120, "period": 60 } },
+    { "name": "PEPPER_IP_RL", "namespace_id": "1144", "simple": { "limit": 10, "period": 60 } },
+    { "name": "PEPPER_RL", "namespace_id": "1145", "simple": { "limit": 4, "period": 60 } }
   ],
 
   // ─────────────────────────────────────────────────────────────────

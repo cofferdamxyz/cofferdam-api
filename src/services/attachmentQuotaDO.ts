@@ -4,7 +4,7 @@
 /**
  * `AttachmentQuotaDO` — one SQLite-backed Durable Object per account (`account:<address>`) and one plane-wide
  * (`plane:attachments`) behind `DurableQuotaStore` (`attachments/quotaStore.ts`): class bytes granted per UTC day,
- * nothing else. The SQL lives in `quotaStore.ts` so the tests can run it.
+ * nothing else. The pepper's quota counts in objects of its own here too (`pepper/quota.ts`: an evaluation is one). The SQL lives in `quotaStore.ts` so the tests can run it.
  */
 
 import { DurableObject } from 'cloudflare:workers';

@@ -28,6 +28,7 @@ vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint
 vi.mock('../src/services/sessionGate.js', () => ({
   checkSession: () => Promise.resolve({ session: { accountAddress: ACCOUNT, chainId: 8453 }, tier: 'slow' }),
   isRefusal: () => false,
+  sessionToken: () => null,
 }));
 
 let key: TestKey;

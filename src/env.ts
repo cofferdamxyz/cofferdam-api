@@ -114,6 +114,16 @@ export interface Env {
   CDP_API_KEY_SECRET?: string;
   CDP_WALLET_SECRET?: string;
 
+  // ── The pepper (workspace decision 0080 build order step 3; routes/pepper.ts, services/pepper/) ──
+  /** `/v1/pepper/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. It needs App Integrity set too. */
+  PEPPER_ENABLED?: string;
+  /** The whole plane's evaluations a UTC day, an emergency brake; unset or empty is none, malformed refuses. */
+  PEPPER_DAILY_CAP?: string;
+  /** `/v1/pepper`: the global brake, the per-IP ceiling, and per account after the gate. */
+  PEPPER_GLOBAL_RL?: RateLimit;
+  PEPPER_IP_RL?: RateLimit;
+  PEPPER_RL?: RateLimit;
+
   // ── App Integrity (workspace decisions 0078 and 0080 step 2; routes/integrity.ts, services/integrity/) ──
   /** `/v1/integrity/*` is a 404 unless this is exactly `"true"` and the rest is set; `"false"` in `wrangler.jsonc`. */
   INTEGRITY_ENABLED?: string;

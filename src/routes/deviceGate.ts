@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The gate `/v1/kyc` and `/v1/onramp` share: routes that hand a person to a
- * provider. In order: the family's global brake, its per-IP ceiling, the body
+ * The gate `/v1/kyc`, `/v1/onramp` and `/v1/pepper` share: routes that hand a
+ * person to a provider, or evaluate the pepper. In order: the family's global brake, its per-IP ceiling, the body
  * (capped, strict keys), a device-bound session pinned to the body's `account`
  * (never the path, so no request line names it) and to the chain the
  * environment serves, the on-chain High check (live on a slow route, the
@@ -24,7 +24,7 @@ import { TIER } from '../services/ceremony.js';
 import type { AuthorityMemo } from '../services/chat/authorityMemo.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import type { PasskeySession, SessionTier } from '../services/sessionAttestation.js';
-import { checkSession, isRefusal } from '../services/sessionGate.js';
+import { checkSession, isRefusal, sessionToken } from '../services/sessionGate.js';
 
 type GateContext = Context<{ Bindings: Env }>;
 
@@ -49,6 +49,8 @@ export interface DeviceGateOptions {
   tier: SessionTier | ((body: Record<string, unknown>) => SessionTier);
   /** Keys refused by name, so a client that sends a person's data learns it at once. */
   refused?: readonly string[];
+  /** The chains a session may be for, in place of the one the environment serves. */
+  chains?: readonly number[];
 }
 
 export interface AdmittedDevice {
@@ -56,6 +58,10 @@ export interface AdmittedDevice {
   body: Record<string, unknown>;
   /** The end user's IP as the edge saw it. */
   ip: string | undefined;
+  /** The body as it came, the session, and the token that carried it. */
+  text: string;
+  session: PasskeySession;
+  token: string;
 }
 
 /** Base mainnet, unless the environment is development or staging: a testnet key never opens a production record. */
@@ -140,11 +146,11 @@ export async function admitDevice(c: GateContext, deps: DeviceGateDeps, opts: De
   );
   if (isRefusal(result)) return c.json(result.body, result.status);
   if (result.tier === 'legacy') return c.json({ ok: false, error: 'attestation_rejected', message: 'a device-bound session is required' }, 401);
-  if (result.session.chainId !== sessionChain(c.env)) return c.json({ ok: false, error: 'attestation_rejected', reason: 'chain' }, 401);
+  if (!(opts.chains ?? [sessionChain(c.env)]).includes(result.session.chainId)) return c.json({ ok: false, error: 'attestation_rejected', reason: 'chain' }, 401);
   const check = await authority(deps, c.env, result.session, tier === 'slow');
   if (check.status === 'check_failed') return c.json({ ok: false, error: 'authority_check_unavailable' }, 503);
   if (check.status !== 'active' || check.tier !== TIER.High) return c.json({ ok: false, error: 'attestation_rejected', reason: 'authority' }, 401);
 
   if (await overLimit(opts.accountLimit, `${opts.accountKey}:${account.toLowerCase()}`)) return rateLimited(c);
-  return { account, body, ip };
+  return { account, body, ip, text, session: result.session, token: sessionToken(c.req.header('authorization')) ?? '' };
 }

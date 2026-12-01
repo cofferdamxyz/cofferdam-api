@@ -93,6 +93,11 @@ export async function openCertificate(secret: string, text: unknown, now: number
   return { platform: v.p, point, app: v.a, level: v.l, expiresAt: v.x };
 }
 
+/** A keyed hash of `data` under a domain of the caller's own, in base64url (144 bits): a name that reveals nothing without the secret. */
+export async function keyedName(secret: string, domain: string, data: Uint8Array): Promise<string> {
+  return toBase64Url((await mac(secret, domain, data)).slice(0, 18));
+}
+
 /**
  * The attested key's name on the plane, for the replay store and a rate limit:
  * a keyed hash of it, never the key. A phone can attest as many keys as it
@@ -100,5 +105,5 @@ export async function openCertificate(secret: string, text: unknown, now: number
  * passkey do.
  */
 export async function anchorOf(secret: string, point: Bytes): Promise<string> {
-  return toBase64Url((await mac(secret, ANCHOR, point)).slice(0, 18));
+  return keyedName(secret, ANCHOR, point);
 }

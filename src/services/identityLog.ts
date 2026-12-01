@@ -17,7 +17,8 @@
  *
  * The identity routes: `/v1/self/*` (until Self retires), the relay
  * `/v1/aa/user-operation` (a bind is an op of the account's own) and
- * `/v1/attester/*`. `test/identityLogs.test.ts` drives them with a recorded
+ * `/v1/attester/*`, and `/v1/integrity/*` and `/v1/pepper/*`, whose own lines
+ * name no account at all. `test/identityLogs.test.ts` drives them with a recorded
  * console and fails on any line that holds one of these keys or values.
  */
 
