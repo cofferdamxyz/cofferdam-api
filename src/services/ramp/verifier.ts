@@ -9,13 +9,21 @@
  *
  * **The statement** (`link.ts`), for a self-derived one-time address. What the
  * plane checks: the handle is the session account's identity's, active and on
- * chain, and the anchor's record is the same owner and serial, not frozen and
- * with no change pending; the meta-address is the record's current one; the
- * address is P = S + h·G's account under the configured factory; both keys
- * signed, over the plane's own account, person, provider, reference and chain;
- * it expires within ten minutes and its nonce is taken once. What it cannot
- * check: that h is the hash of r·V, and that the address is at the next unused
- * index. Neither lets anyone but the owner of the spending key move the money.
+ * chain; the anchor's record is the row's, not frozen and with no change
+ * pending; the meta-address is the record's current one, and no identity had
+ * its spending key first; the address is P = S + h·G's account under the
+ * configured factory; both keys signed, over the plane's own role, account,
+ * anchor, person, provider, reference, mode and chains; it expires within ten
+ * minutes and its nonce is taken once.
+ *
+ * **So it proves an address under the handle's published meta-address, and not
+ * that the caller can spend from it.** No one ever proves the spending key (a
+ * claim signs a meta-address, not S), so a person could publish a key they do
+ * not hold, their own or a stranger's, and have a ramp pay it: the money is
+ * then whoever holds that key's, or no one's. `RegisterAddress` has the same
+ * gap; proving S once per meta-address closes both, and is 0086's to rule. Nor
+ * does it check that h is the hash of r·V or the index unused: the SDK's signer
+ * checks the first.
  *
  * **It is shut today**, in every environment: the handle registry is Base
  * Sepolia's while a ramp pays on Base, no one-time factory is configured (the
@@ -29,18 +37,17 @@
  * account's address, so only test accounts belong in it.
  */
 
-import type { Address, Hex } from 'viem';
+import { zeroAddress, type Address, type Hex } from 'viem';
 
 import type { Env } from '../../env.js';
-import type { AnchorRecord } from '../handles/anchor.js';
+import { anchorRecordReader, CHANGE_KIND, type AnchorRecord } from '../handles/anchor.js';
 import { anchorAddressOf, HANDLES_CHAIN_ID, REQUEST_MAX_AHEAD_S, skipsGate } from '../handles/config.js';
-import { CHANGE_KIND, rpcAnchorChain } from '../handles/anchor.js';
-import { mapKeysOf } from '../handles/mapKey.js';
+import { mapKeysOf, type MapKeys } from '../handles/mapKey.js';
 import { D1HandleRegistry } from '../handles/registry.js';
-import { FIXTURE_ONE_TIME_FACTORY, isRegistrationOf, oneTimeFactoryOf, type OneTimeFactory } from '../handles/stealth.js';
+import { FIXTURE_ONE_TIME_FACTORY, isRegistrationOf, oneTimeFactoryOf, splitMetaAddress, type OneTimeFactory } from '../handles/stealth.js';
 import type { HandleRow } from '../handles/store.js';
 import { pseudonymKey, workPseudonym } from '../work/pseudonym.js';
-import { compressedKeyAddress, rampLinkSigner, rampPerson, readRampProof, type RampLinkMessage } from './link.js';
+import { compressedKeyAddress, RAMP_ROLE, rampLinkSigner, rampPerson, readRampProof, type RampLinkMessage } from './link.js';
 
 export interface RampClaim {
   provider: string;
@@ -63,6 +70,8 @@ export type RampRefusal =
   | 'no_proof'
   | 'expired'
   | 'no_handle'
+  /** The plane's row is behind the anchor: the handle's routes follow it, then the phone signs again. */
+  | 'handle_behind'
   | 'handle_changing'
   | 'not_derived'
   | 'bad_signature'
@@ -79,11 +88,29 @@ export interface RampVerifier {
 /**
  * Where a proven address is written: decision 0083 R10's map, with role
  * `funding` and source `ramp`. Unbuilt: `watched_addresses` (migration 0002 of
- * the handles) has no role, and its source is `own` or `pay`.
+ * the handles) has no role, and its source is `own` or `pay`. Whoever builds it:
+ * - keeps the identity and the handle as these tags only, and the secrets
+ *   sealed, as `watched_addresses` does (the review of 2026-11-19, M3);
+ * - is handed no provider, reference, person or order, and keeps none, so it
+ *   and the ramp's orders stay unjoinable;
+ * - refuses an address it holds under another role or source, or as anyone's
+ *   account: the first writer keeps it, and only the same identity again is true;
+ * - says nothing of income: an address's class comes from what settles there.
  */
 export interface RampAddressMap {
-  /** Whether the address is this identity's from now on; false when another's. Throws when it cannot be written. */
-  link(input: { identity: string; handleId: Hex; address: Address; message: RampLinkMessage; chainId: number }): Promise<boolean>;
+  /** Whether the address is this identity's funding address from now on; false when it is anything else's. Throws when it cannot be written. */
+  link(input: RampAddress): Promise<boolean>;
+}
+
+export interface RampAddress {
+  /** `MapKeys.tag('watch-identity', …)` and `('watch-handle', …)`, never the values. */
+  identityTag: string;
+  handleTag: string;
+  address: Address;
+  chainId: number;
+  ephemeralPublicKey: Hex;
+  sharedSecretHash: Hex;
+  metaAddress: Hex;
 }
 
 export function rampAddressMapOf(_env: Env): RampAddressMap | null {
@@ -93,13 +120,19 @@ export function rampAddressMapOf(_env: Env): RampAddressMap | null {
 export interface RampLinkDeps {
   /** The chain the handle registry and its anchor are on. */
   handlesChainId: number;
+  anchor: Address | null;
   factory: OneTimeFactory | null;
   /** 0082's install proof, which a handle-scoped request needs, is waived (Sepolia staging only). */
   installProofWaived: boolean;
   identityOf(account: Address): Promise<string | null>;
   rowsOf(identity: string): Promise<HandleRow[]>;
   record(handleId: Hex): Promise<AnchorRecord>;
-  personOf(account: Address): Promise<Hex>;
+  /** Whether a registrar's advance of the record is queued or sent. */
+  advancePending(handleId: Hex): Promise<boolean>;
+  /** Whether another identity published this spending key before this one. */
+  spendingKeyTaken(identity: string, spendingKey: Hex): Promise<boolean>;
+  personOf(account: Address, provider: string): Promise<Hex>;
+  tag: MapKeys['tag'];
   takeNonce(nonce: string, expiresAtMs: number): Promise<boolean>;
   map: RampAddressMap | null;
 }
@@ -111,8 +144,8 @@ const same = (a: string | null | undefined, b: string | null | undefined) => !!a
 export function statementVerifier(deps: RampLinkDeps): RampVerifier {
   return {
     async verify(claim) {
-      const { factory, map } = deps;
-      if (claim.chainId !== deps.handlesChainId || !factory || same(factory.address, FIXTURE_ONE_TIME_FACTORY.address) || !deps.installProofWaived || !map) return no('unbuilt');
+      const { factory, map, anchor } = deps;
+      if (claim.chainId !== deps.handlesChainId || !anchor || !factory || same(factory.address, FIXTURE_ONE_TIME_FACTORY.address) || !deps.installProofWaived || !map) return no('unbuilt');
       const proof = readRampProof(claim.proof);
       if (!proof) return no('no_proof');
       const nowS = Math.floor(claim.now / 1000);
@@ -124,20 +157,45 @@ export function statementVerifier(deps: RampLinkDeps): RampVerifier {
       const row = identity ? (await deps.rowsOf(identity)).find((r) => same(r.handleId, proof.handleId)) : undefined;
       if (!identity || !row || row.identity !== identity || row.state !== 'active' || !row.onchain || row.serial !== proof.serial || !row.owner) return no('no_handle');
       const record = await deps.record(proof.handleId);
-      if (!same(record.owner, row.owner) || record.serial !== proof.serial) return no('no_handle');
-      if (record.pendingKind !== CHANGE_KIND.None || record.frozenUntil > nowS) return no('handle_changing');
+      // Another holding of the label is another handle; the same one, moved on chain, is a row that has not followed.
+      if (record.serial !== proof.serial || same(record.owner, zeroAddress)) return no('no_handle');
+      if (!same(record.owner, row.owner) || !same(record.metaAddress, row.metaAddress)) return no('handle_behind');
+      if (record.pendingKind !== CHANGE_KIND.None || record.frozenUntil > nowS || (await deps.advancePending(proof.handleId))) return no('handle_changing');
       if (!same(record.metaAddress, proof.metaAddress)) return no('not_derived');
+      const meta = splitMetaAddress(proof.metaAddress);
+      if (!meta || (await deps.spendingKeyTaken(identity, meta.spending))) return no('not_derived');
       if (!isRegistrationOf(claim.destination, proof.metaAddress, proof.sharedSecretHash, factory)) return no('not_derived');
 
       const { handleSignature, ephemeralSignature, ...signed } = proof;
-      const message: RampLinkMessage = { ...signed, account: claim.destination, person: await deps.personOf(claim.account), provider: claim.provider, providerRef: claim.providerRef };
+      const message: RampLinkMessage = {
+        ...signed,
+        role: RAMP_ROLE,
+        account: claim.destination,
+        handleChainId: deps.handlesChainId,
+        anchor,
+        person: await deps.personOf(claim.account, claim.provider),
+        provider: claim.provider,
+        providerRef: claim.providerRef,
+        test: claim.test,
+      };
       const ephemeral = compressedKeyAddress(proof.ephemeralPublicKey);
+      // One key is not two.
+      if (same(ephemeral, record.owner)) return no('bad_signature');
       if (!same(await rampLinkSigner(claim.chainId, message, handleSignature), record.owner) || !ephemeral || !same(await rampLinkSigner(claim.chainId, message, ephemeralSignature), ephemeral)) {
         return no('bad_signature');
       }
       // Taken once, and only by a statement that holds, so a stranger spends nobody's.
       if (!(await deps.takeNonce(proof.nonce, proof.expiresAt * 1000))) return no('replayed');
-      return (await map.link({ identity, handleId: proof.handleId, address: claim.destination, message, chainId: claim.chainId })) === true ? { proven: true } : no('not_derived');
+      const linked = await map.link({
+        identityTag: await deps.tag('watch-identity', identity),
+        handleTag: await deps.tag('watch-handle', proof.handleId),
+        address: claim.destination,
+        chainId: claim.chainId,
+        ephemeralPublicKey: proof.ephemeralPublicKey,
+        sharedSecretHash: proof.sharedSecretHash,
+        metaAddress: proof.metaAddress,
+      });
+      return linked === true ? { proven: true } : no('not_derived');
     },
   };
 }
@@ -152,36 +210,40 @@ export function isCanonicalTest(env: Pick<Env, 'ENVIRONMENT' | 'RAMP_CANONICAL_T
   return canonicalTestLane(env) && claim.test && same(claim.destination, claim.account) && claim.proof === undefined;
 }
 
-/** The account's commitment in the statement, or null without `WORK_PSEUDONYM_KEY`. */
-export async function rampPersonOf(env: Pick<Env, 'WORK_PSEUDONYM_KEY'>, account: string): Promise<Hex | null> {
+/** The account's commitment in a provider's statement, or null without `WORK_PSEUDONYM_KEY`. */
+export async function rampPersonOf(env: Pick<Env, 'WORK_PSEUDONYM_KEY'>, account: string, provider: string): Promise<Hex | null> {
   const key = pseudonymKey(env.WORK_PSEUDONYM_KEY);
-  return key ? rampPerson(await workPseudonym(key, account)) : null;
+  return key ? rampPerson(key, provider, await workPseudonym(key, account)) : null;
 }
 
 /** The statement's verifier from the env, or null while a part of it is missing. */
-async function statementVerifierOf(env: Env): Promise<RampVerifier | null> {
-  const map = rampAddressMapOf(env);
+export async function statementVerifierOf(env: Env, map: RampAddressMap | null = rampAddressMapOf(env)): Promise<RampVerifier | null> {
   const keys = await mapKeysOf(env.HANDLES_MAP_KEY);
   const db = env.HANDLES_DB;
   if (!map || !keys || !db || !pseudonymKey(env.WORK_PSEUDONYM_KEY)) return null;
   const registry = new D1HandleRegistry(db);
+  const anchor = anchorAddressOf(env);
+  const reader = anchorRecordReader(env, anchor);
   return statementVerifier({
     handlesChainId: HANDLES_CHAIN_ID,
+    anchor,
     factory: oneTimeFactoryOf(env),
     installProofWaived: skipsGate(env, 'install-proof'),
     identityOf: async (account) => registry.identityOf(await keys.tag('account', account)),
     rowsOf: (identity) => registry.rowsOf(identity),
     record: async (handleId) => {
-      const chain = rpcAnchorChain(env, anchorAddressOf(env));
-      if (!chain) throw new Error('anchor unconfigured');
-      return chain.record(handleId);
+      if (!reader) throw new Error('anchor unconfigured');
+      return reader(handleId);
     },
-    personOf: async (account) => {
-      const person = await rampPersonOf(env, account);
+    advancePending: (handleId) => registry.advancePending(handleId),
+    spendingKeyTaken: (identity, spendingKey) => registry.spendingKeyTaken(identity, spendingKey),
+    personOf: async (account, provider) => {
+      const person = await rampPersonOf(env, account, provider);
       if (!person) throw new Error('pseudonym key unprovisioned');
       return person;
     },
     takeNonce: (nonce, expiresAtMs) => registry.takeNonce(nonce, expiresAtMs),
+    tag: (domain, value) => keys.tag(domain, value),
     map,
   });
 }

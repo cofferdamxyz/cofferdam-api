@@ -25,7 +25,7 @@ export class OnrampDO extends DurableObject<Env> implements OnrampStore {
   }
 
   async ref(identity: string): Promise<string> {
-    const ref = this.ctx.storage.transactionSync(() => refOf(this.ctx.storage.sql, identity));
+    const ref = this.ctx.storage.transactionSync(() => refOf(this.ctx.storage.sql, identity, Date.now()));
     await this.#armSweep();
     return ref;
   }

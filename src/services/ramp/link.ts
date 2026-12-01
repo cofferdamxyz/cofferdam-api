@@ -10,7 +10,9 @@
  *
  * One EIP-712 type in a domain of its own, on the chain the money lands on.
  * Two keys sign it, the handle key and the address's ephemeral key (0083 rule 3
- * as 0086 amends it for a self-derived address).
+ * as 0086 amends it for a self-derived address). Neither is the spending key,
+ * and the ephemeral one ties nothing to the address by itself (the SDK's
+ * `rampLink.ts` says why).
  */
 
 import { secp256k1 } from '@noble/curves/secp256k1';
@@ -20,23 +22,30 @@ import { publicKeyToAddress } from 'viem/accounts';
 export const RAMP_LINK_DOMAIN_NAME = 'CofferdamRampLink';
 export const RAMP_LINK_DOMAIN_VERSION = '1';
 
+/** What the address is for: the one role there is. */
+export const RAMP_ROLE = 'funding';
+
 export const RAMP_LINK_TYPES = {
   RampLink: [
+    { name: 'role', type: 'string' },
     { name: 'account', type: 'address' },
     { name: 'ephemeralPublicKey', type: 'bytes' },
     { name: 'sharedSecretHash', type: 'bytes32' },
     { name: 'metaAddress', type: 'bytes' },
+    { name: 'handleChainId', type: 'uint64' },
+    { name: 'anchor', type: 'address' },
     { name: 'handleId', type: 'bytes32' },
     { name: 'serial', type: 'uint64' },
     { name: 'person', type: 'bytes32' },
     { name: 'provider', type: 'string' },
     { name: 'providerRef', type: 'string' },
+    { name: 'test', type: 'bool' },
     { name: 'nonce', type: 'bytes32' },
     { name: 'expiresAt', type: 'uint64' },
   ],
 } as const;
 
-/** What of the statement the phone sends; the rest is the plane's own (the account, the person, the provider and its reference, the chain). */
+/** What of the statement the phone sends; the rest is the plane's own (the role, the account, the anchor, the person, the provider, its reference, the mode, the chains). */
 export interface RampProof {
   ephemeralPublicKey: Hex;
   sharedSecretHash: Hex;
@@ -50,10 +59,14 @@ export interface RampProof {
 }
 
 export interface RampLinkMessage extends Omit<RampProof, 'handleSignature' | 'ephemeralSignature'> {
+  role: typeof RAMP_ROLE;
   account: Address;
+  handleChainId: number;
+  anchor: Address;
   person: Hex;
   provider: string;
   providerRef: string;
+  test: boolean;
 }
 
 const HEX32 = /^0x[0-9a-f]{64}$/;
@@ -95,7 +108,7 @@ export async function rampLinkSigner(chainId: number, message: RampLinkMessage, 
       domain: { name: RAMP_LINK_DOMAIN_NAME, version: RAMP_LINK_DOMAIN_VERSION, chainId },
       types: RAMP_LINK_TYPES,
       primaryType: 'RampLink',
-      message: { ...message, serial: BigInt(message.serial), expiresAt: BigInt(message.expiresAt) },
+      message: { ...message, handleChainId: BigInt(message.handleChainId), serial: BigInt(message.serial), expiresAt: BigInt(message.expiresAt) },
       signature,
     });
   } catch {
@@ -115,12 +128,17 @@ export function compressedKeyAddress(key: Hex): Address | null {
 
 const enc = new TextEncoder();
 
+/** Domain separation, versioned: the pseudonym's key, for another use of it (`work/pseudonym.ts` has its own). */
+const PERSON_DOMAIN = 'cofferdam-ramp-person-v1';
+
 /**
- * The commitment to an account's Work pseudonym that the statement carries in
- * its place: the pseudonym is a plane-only HMAC, answered to nobody, and this
- * joins to no listing without it.
+ * What the statement carries in place of an account's Work pseudonym: HMAC of
+ * it for one provider, under the pseudonym's own key. The plane answers it to
+ * its own account (`/v1/onramp/link`) and keeps the pseudonym. It joins to no
+ * listing, and two providers' do not join.
  */
-export async function rampPerson(pseudonym: string): Promise<Hex> {
-  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`cofferdam-ramp-link-v1\u0000person\u0000${pseudonym}`)));
-  return `0x${Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+export async function rampPerson(key: string, provider: string, pseudonym: string): Promise<Hex> {
+  const hmac = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${PERSON_DOMAIN}\u0000${provider}\u0000${pseudonym}`)));
+  return `0x${Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 }

@@ -5,9 +5,10 @@
  * What the plane keeps of the card ramp, and nothing else, as SQL for
  * `OnrampDO` (run on `node:sqlite` in the tests):
  *
- * - `identity → ref`: the random part of `partnerUserRef`, made once per
- *   identity and dropped with its last order. Never an account, a handle or a
- *   nullifier.
+ * - `identity → ref, asked`: the random part of `partnerUserRef`, made when the
+ *   phone first asks for it or orders, and kept while the identity has an order
+ *   and for a day after it was last asked for, so a statement signed over it
+ *   still holds. Never an account, a handle or a nullifier.
  * - `orderId → identity, sent reference, status, created, updated`: so a status
  *   read answers the order's owner alone and a webhook finds its row. The
  *   reference as sent says whether it was a test order, whatever the plane's
@@ -32,12 +33,14 @@ export interface OnrampSql {
 }
 
 export const ONRAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** How long a reference no order uses is kept after it was last asked for; a statement lasts ten minutes. */
+export const ONRAMP_REF_KEEP_MS = 24 * 60 * 60 * 1000;
 
 const RANK: Readonly<Record<OnrampStatus, number>> = { verification: 0, payment: 1, processing: 2, completed: 3, failed: 3 };
 const IDENTITY = /^[0-9a-f]{64}$/;
 
 export function migrateOnrampTables(sql: OnrampSql): void {
-  sql.exec('CREATE TABLE IF NOT EXISTS onramp_refs (identity TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE)');
+  sql.exec('CREATE TABLE IF NOT EXISTS onramp_refs (identity TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE, asked_at INTEGER NOT NULL)');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS onramp_orders (
        order_id TEXT PRIMARY KEY,
@@ -52,10 +55,10 @@ export function migrateOnrampTables(sql: OnrampSql): void {
   sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_identity ON onramp_orders (identity)');
 }
 
-/** The identity's reference, made on its first order: 128 random bits, with nothing of the identity in them. */
-export function refOf(sql: OnrampSql, identity: string, random: () => string = () => crypto.randomUUID()): string {
+/** The identity's reference, made the first time it is asked for: random, with nothing of the identity in it. */
+export function refOf(sql: OnrampSql, identity: string, now: number, random: () => string = () => crypto.randomUUID()): string {
   if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
-  sql.exec('INSERT INTO onramp_refs (identity, ref) VALUES (?, ?) ON CONFLICT(identity) DO NOTHING', identity, random());
+  sql.exec('INSERT INTO onramp_refs (identity, ref, asked_at) VALUES (?, ?, ?) ON CONFLICT(identity) DO UPDATE SET asked_at = excluded.asked_at', identity, random(), now);
   return String(sql.exec('SELECT ref FROM onramp_refs WHERE identity = ?', identity).toArray()[0]!.ref);
 }
 
@@ -88,6 +91,6 @@ export function followOrder(sql: OnrampSql, orderId: string, status: OnrampStatu
 /** Drops what is past its time; whether any row is left. */
 export function sweepOrders(sql: OnrampSql, now: number): boolean {
   sql.exec('DELETE FROM onramp_orders WHERE updated_at <= ?', now - ONRAMP_KEEP_MS);
-  sql.exec('DELETE FROM onramp_refs WHERE identity NOT IN (SELECT identity FROM onramp_orders)');
-  return sql.exec('SELECT 1 FROM onramp_orders LIMIT 1').toArray().length > 0;
+  sql.exec('DELETE FROM onramp_refs WHERE asked_at <= ? AND identity NOT IN (SELECT identity FROM onramp_orders)', now - ONRAMP_REF_KEEP_MS);
+  return sql.exec('SELECT 1 FROM onramp_orders UNION ALL SELECT 1 FROM onramp_refs LIMIT 1').toArray().length > 0;
 }

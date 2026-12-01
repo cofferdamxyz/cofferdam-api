@@ -26,7 +26,7 @@ import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import { createOnrampClient, ONRAMP_CAP_CENTS, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
 import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
-import { followOrder, migrateOnrampTables, ONRAMP_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, type OnrampSql } from '../src/services/onramp/store.js';
+import { followOrder, migrateOnrampTables, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, type OnrampSql } from '../src/services/onramp/store.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import { signedDelivery, testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
@@ -101,7 +101,7 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
   const { sql, db } = sqlite();
   return {
     db,
-    ref: (identity) => Promise.resolve(refOf(sql, identity)),
+    ref: (identity) => Promise.resolve(refOf(sql, identity, NOW)),
     record: async (orderId, identity, ref, status) => recordOrder(sql, orderId, identity, ref, status, NOW),
     row: (orderId) => Promise.resolve(rowOf(sql, orderId)),
     follow: (orderId, status) => Promise.resolve(followOrder(sql, orderId, status, NOW)),
@@ -361,7 +361,7 @@ describe('the plane half of the statement', () => {
   it('is the reference as sent, the chain and a commitment, for the session account', async () => {
     const t = harness({ env: { WORK_PSEUDONYM_KEY: 'w'.repeat(40) } });
     const r = await t.send('/link', { account: ACCOUNT }, { token: fx.fast });
-    expect(r.body).toEqual({ ok: true, provider: 'cdp-onramp', providerRef: expect.stringMatching(/^sandbox-[0-9a-f-]{36}$/) as unknown, person: expect.stringMatching(/^0x[0-9a-f]{64}$/) as unknown, chainId: 8453 });
+    expect(r.body).toEqual({ ok: true, provider: 'cdp-onramp', providerRef: expect.stringMatching(/^sandbox-[0-9a-f-]{36}$/) as unknown, person: expect.stringMatching(/^0x[0-9a-f]{64}$/) as unknown, test: true, chainId: 8453 });
     await t.order();
     expect(t.cdp.seen[0]!.body!.partnerUserRef).toBe(r.body.providerRef);
     const { workPseudonym } = await import('../src/services/work/pseudonym.js');
@@ -581,7 +581,7 @@ describe('what is kept', () => {
     const tables = t.store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[];
     expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs']);
     const columns = (n: string) => (t.store.db.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name);
-    expect([columns('onramp_refs'), columns('onramp_orders')]).toEqual([['identity', 'ref'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
+    expect([columns('onramp_refs'), columns('onramp_orders')]).toEqual([['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
     const rows = JSON.stringify(tables.map((x) => t.store.db.prepare(`SELECT * FROM ${x.name}`).all()));
     for (const text of [rows, lines.join('\n')]) {
       for (const v of [TO, '10.50', 'pay.coinbase', 'sessionToken', 'auth-token', IP, ACCOUNT.slice(2), '0xabc']) expect(text.toLowerCase()).not.toContain(v.toLowerCase());
@@ -593,10 +593,10 @@ describe('what is kept', () => {
 
   it('moves forward only, and goes after its time with a reference nothing uses', () => {
     const { sql, db } = sqlite();
-    const ref = refOf(sql, ALICE);
-    expect(refOf(sql, ALICE)).toBe(ref);
-    expect(refOf(sql, BOB)).not.toBe(ref);
-    expect(() => refOf(sql, '0xabc')).toThrow();
+    const ref = refOf(sql, ALICE, 1000);
+    expect(refOf(sql, ALICE, 1000)).toBe(ref);
+    expect(refOf(sql, BOB, 1000)).not.toBe(ref);
+    expect(() => refOf(sql, '0xabc', 1000)).toThrow();
     recordOrder(sql, ORDER, ALICE, `sandbox-${ref}`, 'verification', 1000);
     expect(() => recordOrder(sql, ORDER, BOB, 'sandbox-x', 'verification', 1000)).toThrow();
     const walk: [OnrampStatus, OnrampStatus][] = [['payment', 'payment'], ['verification', 'payment'], ['processing', 'processing'], ['completed', 'completed'], ['failed', 'completed'], ['processing', 'completed']];
@@ -609,6 +609,19 @@ describe('what is kept', () => {
     expect(db.prepare('SELECT identity FROM onramp_refs').all()).toEqual([{ identity: ALICE }]);
     expect(sweepOrders(sql, 2000 + ONRAMP_KEEP_MS)).toBe(false);
     expect(db.prepare('SELECT * FROM onramp_refs').all()).toEqual([]);
+  });
+
+  it('keeps a reference no order uses for a day after it was asked for, so a signed statement still names it', () => {
+    const { sql, db } = sqlite();
+    const ref = refOf(sql, ALICE, 1000);
+    // The daily sweep, between /link and /orders.
+    expect(sweepOrders(sql, 1000 + ONRAMP_REF_KEEP_MS - 1)).toBe(true);
+    expect(refOf(sql, ALICE, 1000 + ONRAMP_REF_KEEP_MS - 1)).toBe(ref);
+    expect(sweepOrders(sql, 1000 + ONRAMP_REF_KEEP_MS)).toBe(true);
+    expect(refOf(sql, ALICE, 5000)).toBe(ref);
+    expect(sweepOrders(sql, 5000 + ONRAMP_REF_KEEP_MS)).toBe(false);
+    expect(db.prepare('SELECT * FROM onramp_refs').all()).toEqual([]);
+    expect(refOf(sql, ALICE, 6000)).not.toBe(ref);
   });
 
   it('hashes the account under a key and a domain of its own', async () => {
@@ -646,6 +659,11 @@ describe('OnrampDO', () => {
     await object.alarm();
     expect(alarm).not.toBeNull();
     db.prepare('UPDATE onramp_orders SET updated_at = 0').run();
+    alarm = null;
+    await object.alarm();
+    // The order is gone and its reference was asked for today.
+    expect([alarm !== null, db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()]).toEqual([true, { n: 0 }]);
+    db.prepare('UPDATE onramp_refs SET asked_at = 0').run();
     alarm = null;
     await object.alarm();
     expect([alarm, db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()]).toEqual([null, { n: 0 }]);

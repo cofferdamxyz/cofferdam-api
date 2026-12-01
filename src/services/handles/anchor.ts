@@ -21,7 +21,7 @@
  * relay and the tests share it; `rpcAnchorChain` is the deployed one.
  */
 
-import { BaseError, ContractFunctionRevertedError, createPublicClient, encodeFunctionData, http, type Address, type Hex, type TypedDataDefinition } from 'viem';
+import { BaseError, ContractFunctionRevertedError, createPublicClient, encodeFunctionData, http, type Address, type Hex, type PublicClient, type TypedDataDefinition } from 'viem';
 import { privateKeyToAccount, type PrivateKeyAccount } from 'viem/accounts';
 import { baseSepolia } from 'viem/chains';
 
@@ -282,12 +282,39 @@ export function anchorTransaction(anchor: Address, call: AnchorCall): { to: Addr
   return { to: anchor, data };
 }
 
+async function readRecord(client: PublicClient, anchor: Address, handleId: Hex): Promise<AnchorRecord> {
+  const r = await client.readContract({ address: anchor, abi: HANDLE_ANCHOR_ABI, functionName: 'recordOf', args: [handleId] });
+  return {
+    owner: r.owner,
+    serial: Number(r.serial),
+    nonce: r.nonce,
+    frozenUntil: Number(r.frozenUntil),
+    releasedAt: Number(r.releasedAt),
+    pendingReadyAt: Number(r.pendingReadyAt),
+    pendingKind: Number(r.pendingKind),
+    pendingNonce: r.pendingNonce,
+    pendingOwner: r.pendingOwner,
+    metaAddress: r.metaAddress,
+  };
+}
+
+/** Reads the anchor's records with no registrar key, from a node that says it serves the handles' chain; null while the anchor is unset. */
+export function anchorRecordReader(env: Env, anchor: Address | null): ((handleId: Hex) => Promise<AnchorRecord>) | null {
+  const rpcUrl = chainRpcUrl(env, HANDLES_CHAIN_ID);
+  if (!anchor || !rpcUrl) return null;
+  const client = createPublicClient({ chain: baseSepolia, transport: http(rpcUrl) }) as PublicClient;
+  return async (handleId) => {
+    if ((await client.getChainId()) !== HANDLES_CHAIN_ID) throw new Error('anchor: the node serves another chain');
+    return readRecord(client, anchor, handleId);
+  };
+}
+
 /** The deployed anchor through JSON-RPC (`BASE_SEPOLIA_RPC_URL`), or null while the anchor or the key is missing. */
 export function rpcAnchorChain(env: Env, anchor: Address | null): AnchorChain | null {
   const spec = registrarOf(env);
   const rpcUrl = chainRpcUrl(env, HANDLES_CHAIN_ID);
   if (!anchor || !spec || !rpcUrl) return null;
-  const publicClient = createPublicClient({ chain: baseSepolia, transport: http(rpcUrl) });
+  const publicClient = createPublicClient({ chain: baseSepolia, transport: http(rpcUrl) }) as PublicClient;
   const registrar = hotSigner(spec, {
     chain: baseSepolia,
     rpcUrl,
@@ -304,21 +331,7 @@ export function rpcAnchorChain(env: Env, anchor: Address | null): AnchorChain | 
     chainId: HANDLES_CHAIN_ID,
     anchor,
     registrar,
-    async record(handleId) {
-      const r = await publicClient.readContract({ address: anchor, abi: HANDLE_ANCHOR_ABI, functionName: 'recordOf', args: [handleId] });
-      return {
-        owner: r.owner,
-        serial: Number(r.serial),
-        nonce: r.nonce,
-        frozenUntil: Number(r.frozenUntil),
-        releasedAt: Number(r.releasedAt),
-        pendingReadyAt: Number(r.pendingReadyAt),
-        pendingKind: Number(r.pendingKind),
-        pendingNonce: r.pendingNonce,
-        pendingOwner: r.pendingOwner,
-        metaAddress: r.metaAddress,
-      };
-    },
+    record: (handleId) => readRecord(publicClient, anchor, handleId),
     async send(call) {
       try {
         await publicClient.simulateContract({ address: anchor, abi: HANDLE_ANCHOR_ABI, account: registrar.address, ...call } as never);

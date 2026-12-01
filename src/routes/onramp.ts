@@ -16,7 +16,7 @@
  * The gate is `deviceGate.ts`. Coinbase collects the phone, the email, the
  * codes and the identity step on its own pages: a body that carries one is
  * refused by name. `destination` counts for nothing until `proof` shows it is
- * the caller's (`ramp/verifier.ts`, the ramp-link statement of decision 0100
+ * an address under the caller's handle (`ramp/verifier.ts`, the ramp-link statement of decision 0100
  * rule 5). That lane is shut today, so an order answers
  * `503 destination_proof_unbuilt` before any call to Coinbase, except a test
  * order to the session's own account on a staging plane with
@@ -171,11 +171,11 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     const a = await admit(c, 'fast', []);
     if (a instanceof Response) return a;
     try {
-      const person = await rampPersonOf(c.env, a.account);
+      const person = await rampPersonOf(c.env, a.account, ONRAMP_PROVIDER);
       if (!person) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
       const providerRef = partnerRef(a.config, await a.store.ref(a.identity));
       log({ op: 'link' });
-      return c.json({ ok: true, provider: ONRAMP_PROVIDER, providerRef, person, chainId: ONRAMP_CHAIN_ID });
+      return c.json({ ok: true, provider: ONRAMP_PROVIDER, providerRef, person, test: isTestRef(providerRef), chainId: ONRAMP_CHAIN_ID });
     } catch (err) {
       return unavailable(c, 'link', err);
     }
