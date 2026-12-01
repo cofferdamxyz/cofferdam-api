@@ -296,6 +296,15 @@ describe('the settings', () => {
     expect(of('development')).toContain('development');
     for (const e of ['production', undefined, 'Staging', 'preview']) expect(of(e)).toEqual(['production']);
   });
+  it("never take React Native's public debug certificate in production", () => {
+    const debug = 'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c';
+    const of = (ENVIRONMENT: string | undefined, signers = debug) => integrityConfigOf({ ...ENV, ENVIRONMENT, INTEGRITY_ANDROID_SIGNERS: signers })!;
+    for (const e of ['development', 'staging']) expect(of(e).androidSigners).toEqual([debug]);
+    for (const e of ['production', undefined, 'preview']) {
+      expect(of(e).androidPackage).toBeNull();
+      expect(of(e, `${debug},${SIGNER}`).androidSigners).toEqual([SIGNER]);
+    }
+  });
   it('drop a malformed app, and take Android only with a signer', () => {
     const c = integrityConfigOf({ ...ENV, INTEGRITY_IOS_APP_IDS: `bad, ${APP_ID} ,x.y`, INTEGRITY_ANDROID_SIGNERS: 'AB' })!;
     expect(c.iosAppIds).toEqual([APP_ID]);

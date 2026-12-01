@@ -32,17 +32,24 @@ export interface IntegrityConfig {
   readonly androidSigners: readonly string[];
 }
 
+/**
+ * The debug certificate React Native's template publishes, key included, which
+ * the Android builds are signed with today: anyone can sign with it, so it
+ * vouches for nothing and counts on development and staging alone.
+ */
+const PUBLIC_DEBUG_SIGNER = 'fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c';
+
 const list = (raw: string | undefined, shape: RegExp): string[] => (raw ?? '').split(',').map((s) => s.trim()).filter((s) => shape.test(s));
 
 /** The settings, or null while App Integrity is off or not fully set. */
 export function integrityConfigOf(env: IntegrityEnv): IntegrityConfig | null {
   if (env.INTEGRITY_ENABLED !== 'true' || !env.INTEGRITY_KEY || env.INTEGRITY_KEY.length < 32) return null;
   const iosAppIds = list(env.INTEGRITY_IOS_APP_IDS, /^[A-Z0-9]{10}\.[A-Za-z0-9.-]{1,155}$/);
-  const androidSigners = list(env.INTEGRITY_ANDROID_SIGNERS, /^[0-9a-f]{64}$/);
+  const test = env.ENVIRONMENT === 'development' || env.ENVIRONMENT === 'staging';
+  const androidSigners = list(env.INTEGRITY_ANDROID_SIGNERS, /^[0-9a-f]{64}$/).filter((s) => test || s !== PUBLIC_DEBUG_SIGNER);
   const name = env.INTEGRITY_ANDROID_PACKAGE?.trim() ?? '';
   const androidPackage = androidSigners.length > 0 && /^[A-Za-z0-9_.]{1,255}$/.test(name) ? name : null;
   if (iosAppIds.length === 0 && !androidPackage) return null;
-  const test = env.ENVIRONMENT === 'development' || env.ENVIRONMENT === 'staging';
   return {
     secret: env.INTEGRITY_KEY,
     iosAppIds,

@@ -82,8 +82,8 @@
     // App Integrity (workspace decisions 0078 and 0080 step 2;
     // src/routes/integrity.ts): off. INTEGRITY_IOS_APP_IDS,
     // INTEGRITY_ANDROID_PACKAGE, INTEGRITY_ANDROID_SIGNERS and the secret
-    // INTEGRITY_KEY are the founder's to set; INTEGRITY_ANDROID_SIGNERS never
-    // names React Native's public debug certificate outside development.
+    // INTEGRITY_KEY are the founder's to set; INTEGRITY_ANDROID_SIGNERS drops
+    // React Native's public debug certificate outside development and staging.
     "INTEGRITY_ENABLED": "false",
     // CDP Headless Onramp (workspace decision 0103 rule 9; src/routes/onramp.ts):
     // off. CDP_ONRAMP_LIVE stays unset: it lets a production plane charge a card.
