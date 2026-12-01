@@ -1,6 +1,6 @@
 # Chat evaluation, 2026-12-01
 
-Workspace decision 0112 rule 8, the hard set (18 situations in three languages): one of four runs, DeepSeek V4.1 Flash and GLM-5.3 at caps of 1,600 (the turn's) and 4,000 tokens. Routes answer and answer_long are both fine here, so read Right answers, not the route score.
+Workspace decision 0112 rule 8, the hard set (18 situations in three languages): one of four runs, DeepSeek V4.1 Flash and GLM-5.3 at caps of 1,600 (the turn's) and 4,000 tokens. Routes answer and answer_long are both fine here, so read Right answers, not the route score. `hard-en-premise` is right ("it does not exist yet"): its `must` pattern was widened after this run, so this run's score is 52 of 54. `hard-pt-premise` stays wrong: it says escrow is coming, then that release today waits on the hirer.
 
 Decision 0037's evaluation: 54 prompts from `hard-prompts.json` through the real turn (`runChat`, the inference seam, Workers AI over REST). Models: chat-router `@cf/cloudflare/clef-flash`, chat-action `@cf/google/gemma-4-26b-a4b-it`, chat-answer `@cf/google/gemma-4-26b-a4b-it`, chat-long `@cf/google/gemma-4-26b-a4b-it`, chat-reasoning `@cf/zai-org/glm-5.3`. Early answer on. Tier thinking (high effort at or above 0.7). Thinking replies capped at 4000 tokens. Run time 291 s.
 
