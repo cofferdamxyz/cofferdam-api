@@ -155,7 +155,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     const destination = getAddress(to);
     if (destination === zeroAddress) return c.json({ ok: false, error: 'bad_destination' }, 400);
 
-    // Kept running past a caller who drops, so what follows a place taken always ends it.
+    // Kept running past a caller who drops, for as long as the platform allows: a place it does not end in time counts, the safe side.
     return finished(c, openOrder(c, a, { destination, proof, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, locale: locale as string | undefined }));
   });
 

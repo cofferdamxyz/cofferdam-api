@@ -1122,6 +1122,25 @@ describe('the orders of a day', () => {
     expect((await answer).status).toBe(422);
   });
 
+  it('answer a withheld order only once its dollars are off, in work the Worker is kept alive for', async () => {
+    const t = unique(harness());
+    t.cdp.state.order = { paymentTotal: '25.01' };
+    const withhold = t.store.withhold.bind(t.store);
+    let release = () => undefined as void;
+    const gate = new Promise<void>((r) => (release = r));
+    vi.spyOn(t.store, 'withhold').mockImplementation(async (slot) => (await gate, withhold(slot)));
+    const kept: Promise<unknown>[] = [];
+    let ended = false;
+    const answer = t.order({}, { ctx: { waitUntil: (p: Promise<unknown>) => void kept.push(p), passThroughOnException: () => undefined } as unknown as ExecutionContext });
+    await vi.waitFor(() => expect(kept).toHaveLength(1));
+    void kept[0]!.then(() => (ended = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect([ended, held(t)]).toEqual([false, [1000]]);
+    release();
+    await kept[0];
+    expect([(await answer).status, held(t)]).toEqual([422, [0]]);
+  });
+
   it('say when there is room, in whole seconds and never under one', async () => {
     for (const [inMs, said] of [[90_500, '91'], [1, '1'], [-5_000, '1']] as const) {
       const t = harness();
