@@ -26,7 +26,7 @@ import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_LIVE_DAY_CENTS, ONRAMP_TEST_CAP_CENTS, ONRAMP_TEST_DAY_CENTS, noOrderMade, OnrampRefusal, onrampCapCents, onrampDayCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
 import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
-import { followOrder, freeSlot, migrateOnrampTables, noRoom, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, settleSlot, sweepOrders, takeSlot, withholdSlot, type OnrampSql } from '../src/services/onramp/store.js';
+import { followOrder, freeSlot, migrateOnrampTables, noRoom, ONRAMP_DAILY_ORDERS, ONRAMP_DAILY_QUOTES, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, settleSlot, sweepOrders, takeQuote, takeSlot, withholdSlot, type OnrampSql } from '../src/services/onramp/store.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import { signedDelivery, testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
@@ -103,6 +103,7 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
     db,
     ref: (identity) => Promise.resolve(refOf(sql, identity, NOW)),
     noRoom: async (identity, cents, dayCents) => noRoom(sql, identity, cents, dayCents, NOW),
+    takeQuote: async (identity) => takeQuote(sql, identity, NOW),
     take: async (identity, cents, dayCents) => takeSlot(sql, identity, cents, dayCents, NOW),
     settle: async (slot, totalCents, dayCents) => settleSlot(sql, slot, totalCents, dayCents, NOW),
     withhold: async (slot) => withholdSlot(sql, slot),
@@ -676,9 +677,127 @@ describe('the quote before an order (the founder, 2026-12-01)', () => {
     expect(take.mock.lastCall![1]).toBe(2000);
   });
 
-  it('is bounded by the limiter of the route alone: refusals cost no place', async () => {
+  it('is bounded by the limiter of the route too', async () => {
     const t = harness({ env: { ONRAMP_WRITE_RL: limiter(() => false) } });
     expect([(await t.order()).status, t.cdp.all.length]).toEqual([429, 0]);
+  });
+});
+
+describe('the quotes of a day (the founder, 2026-12-01: 30 an account)', () => {
+  const N = ONRAMP_DAILY_QUOTES;
+  const quoted = (t: ReturnType<typeof harness>) => (t.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_quotes').get() as { n: number }).n;
+  const ask = (sql: OnrampSql, who: string, times: number[]) => times.map((at) => takeQuote(sql, who, at));
+
+  it('are thirty whatever Coinbase answers, and the thirty-first asks nothing of it or of the proof', async () => {
+    expect(N).toBe(30);
+    const t = harness();
+    const replies: (() => Response)[] = [
+      () => new Response('{"errorType":"guest_region_forbidden"}', { status: 400 }),
+      () => new Response('', { status: 500 }),
+      () => { throw new TypeError('network'); },
+      () => new Response('{}', { status: 201 }),
+      () => new Response(JSON.stringify({ order: { paymentTotal: '26', paymentCurrency: 'USD', purchaseAmount: '10', purchaseCurrency: 'USDC' } }), { status: 201 }),
+    ];
+    for (let i = 0; i < N; i++) {
+      t.cdp.state.quoteReply = replies[i % replies.length]!;
+      expect([i, [422, 503].includes((await t.order()).status)]).toEqual([i, true]);
+    }
+    expect([t.cdp.all.length, t.claims.length, quoted(t)]).toEqual([N, N, N]);
+    t.cdp.state.quoteReply = null;
+    const r = await t.order();
+    expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([429, { ok: false, error: 'daily_limit', detail: 'quotes' }, '86400']);
+    expect([t.cdp.all.length, t.claims.length, quoted(t), t.store.db.prepare('SELECT * FROM onramp_slots').all()]).toEqual([N, N, N, []]);
+    expect(JSON.parse(lines.at(-1)!)).toEqual({ kind: 'onramp', op: 'create', refused: 'daily_limit', detail: 'quotes' });
+    // A read is no quote: an unknown order still answers as one.
+    expect((await t.status()).status).toBe(404);
+  });
+
+  it('count one for each order too, and none for a request refused before Coinbase is asked', async () => {
+    const t = harness();
+    expect((await t.order()).status).toBe(200);
+    expect(quoted(t)).toBe(1);
+    const no = harness({ verifier: () => Promise.resolve(false) });
+    await no.order();
+    await no.order({ purchaseAmount: '26' });
+    await no.order({ destination: ACCOUNT });
+    expect(quoted(no)).toBe(0);
+  });
+
+  it('take the thirtieth once, however many ask at once', async () => {
+    const t = harness();
+    const id = (await onrampIdentityOf(t.env, ACCOUNT))!;
+    for (let i = 0; i < N - 1; i++) t.store.db.prepare('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)').run(id, NOW - 60_000);
+    t.cdp.state.quote = { paymentTotal: '26' };
+    const real = t.store.takeQuote.bind(t.store);
+    let release = () => undefined as void;
+    const gate = new Promise<void>((r) => (release = r));
+    const take = vi.spyOn(t.store, 'takeQuote').mockImplementation(async (...a) => (await gate, real(...a)));
+    const all = Promise.all(Array.from({ length: 4 }, () => t.order()));
+    // All four looked and saw room.
+    await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(4));
+    expect(t.cdp.all).toHaveLength(0);
+    release();
+    const said = (await all).map((r) => [r.status, r.body.detail, r.headers.get('retry-after')]).sort();
+    expect(said).toEqual([[422, 'quote', null], ...Array(3).fill([429, 'quotes', '86340'])]);
+    expect([t.cdp.quotes.length, t.cdp.seen.length, quoted(t)]).toEqual([1, 0, N]);
+  });
+
+  it('are refused, not asked, when they cannot be counted', async () => {
+    const t = harness();
+    vi.spyOn(t.store, 'takeQuote').mockRejectedValue(new Error('down'));
+    expect([(await t.order()).status, t.cdp.all.length]).toEqual([503, 0]);
+  });
+
+  it('are of the 24 hours before, to the millisecond, per identity, and say when there is one again', () => {
+    const { sql, db } = sqlite();
+    expect(ask(sql, ALICE, Array.from({ length: N }, (_, i) => 1000 + i))).toEqual(Array(N).fill(null));
+    expect(takeQuote(sql, ALICE, 5000)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(takeQuote(sql, BOB, 5000)).toBeNull();
+    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toBeNull();
+    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: 1001 + ONRAMP_DAY_MS });
+    // A clock set back frees none.
+    expect(takeQuote(sql, ALICE, 500)).toHaveProperty('retryAt');
+    expect(() => takeQuote(sql, '0xabc', 1000)).toThrow();
+    // More than thirty, from a clock set back: room only when thirty are gone past.
+    db.prepare('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)').run(ALICE, 1000 + ONRAMP_DAY_MS);
+    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: 1002 + ONRAMP_DAY_MS });
+  });
+
+  it('are named last of the limits, and a retry waits for all of them', () => {
+    const { sql } = sqlite();
+    const DAY = 75_000;
+    ask(sql, ALICE, Array.from({ length: N }, () => 2000));
+    expect(noRoom(sql, ALICE, 100, DAY, 3000)).toEqual({ over: 'quotes', retryAt: 2000 + ONRAMP_DAY_MS });
+    // The thirtieth quote still takes its place: only the next one is refused.
+    const p = takeSlot(sql, ALICE, 25_000, DAY, 1000) as { slot: string };
+    expect(p).toHaveProperty('slot');
+    expect(noRoom(sql, ALICE, 50_001, DAY, 3000)).toEqual({ over: 'amount', retryAt: 2000 + ONRAMP_DAY_MS });
+    expect(takeSlot(sql, ALICE, 50_001, DAY, 3000)).toEqual({ over: 'amount', retryAt: 2000 + ONRAMP_DAY_MS });
+    takeSlot(sql, ALICE, 45_000, DAY, 1500);
+    const q = takeSlot(sql, ALICE, 4_000, DAY, 1600) as { slot: string };
+    expect(settleSlot(sql, q.slot, 5_001, DAY, 3000)).toEqual({ retryAt: 2000 + ONRAMP_DAY_MS });
+    // With a quote to spare the places alone say it.
+    const { sql: other } = sqlite();
+    takeSlot(other, ALICE, 50_000, DAY, 1000);
+    ask(other, ALICE, Array.from({ length: N - 1 }, () => 2000));
+    expect(noRoom(other, ALICE, 50_001, DAY, 3000)).toEqual({ over: 'amount', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(noRoom(other, ALICE, 100, DAY, 3000)).toBeNull();
+    // And after the quotes, the places still do.
+    const { sql: late } = sqlite();
+    ask(late, ALICE, Array.from({ length: N }, () => 1000));
+    takeSlot(late, ALICE, 50_000, DAY, 2000);
+    expect(noRoom(late, ALICE, 50_001, DAY, 3000)).toEqual({ over: 'amount', retryAt: 2000 + ONRAMP_DAY_MS });
+  });
+
+  it('outlive the reference, the rows and the places, and go at the sweep after their day', () => {
+    const { sql, db } = sqlite();
+    ask(sql, ALICE, Array.from({ length: N }, () => 1000));
+    db.exec('DELETE FROM onramp_refs; DELETE FROM onramp_orders; DELETE FROM onramp_slots');
+    expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS - 1)).toBe(true);
+    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
+    expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS)).toBe(false);
+    expect(db.prepare('SELECT * FROM onramp_quotes').all()).toEqual([]);
   });
 });
 
@@ -689,7 +808,7 @@ describe('a withheld order (the founder, 2026-12-01)', () => {
 
   for (const over of ['total', 'cap'] as const) {
     it(`over the ${over === 'cap' ? 'cap' : 'day'} keeps its place and counts no money, and no path gives its link`, async () => {
-      const t = harness();
+      const t = harness({ env: { WORK_PSEUDONYM_KEY: 'w'.repeat(40) } });
       const prior = over === 'total' ? 6_500 : 0;
       if (prior) t.store.db.prepare('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)').run('old', (await onrampIdentityOf(t.env, ACCOUNT))!, prior, NOW - 1000);
       const before = prior ? [prior] : [];
@@ -707,7 +826,9 @@ describe('a withheld order (the founder, 2026-12-01)', () => {
       const told = await t.deliver({ orderId: WITHHELD, eventType: 'onramp.transaction.updated', paymentLink: { url: SECRET_LINK } });
       answers.push(told.body);
       expect([told.body, t.cdp.all.length]).toEqual([{ ok: true, applied: false }, asked]);
-      answers.push((await t.send('/link', { account: ACCOUNT }, { token: fx.fast })).body);
+      const half = await t.send('/link', { account: ACCOUNT }, { token: fx.fast });
+      expect(half.status).toBe(200);
+      answers.push(half.body);
       // Asked again, under the same reference, it is quoted and made anew with a place of its own; its dollars are free for it.
       Object.assign(t.cdp.state, { id: () => ORDER, order: {}, link: {} });
       t.cdp.state.order = { paymentTotal: '10' };
@@ -1205,7 +1326,8 @@ describe('what is kept', () => {
     const r = await t.order();
     await t.status();
     const tables = t.store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[];
-    expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs', 'onramp_slots']);
+    expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_quotes', 'onramp_refs', 'onramp_slots']);
+    expect((t.store.db.prepare('PRAGMA table_info(onramp_quotes)').all() as { name: string }[]).map((c) => c.name)).toEqual(['identity', 'asked_at']);
     const columns = (n: string) => (t.store.db.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name);
     expect([columns('onramp_slots'), columns('onramp_refs'), columns('onramp_orders')]).toEqual([['slot', 'identity', 'cents', 'taken_at', 'open'], ['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
     const rows = JSON.stringify(tables.map((x) => t.store.db.prepare(`SELECT * FROM ${x.name}`).all()));
@@ -1293,6 +1415,15 @@ describe('OnrampDO', () => {
     // The order is gone and its reference was asked for today.
     expect([alarm !== null, db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()]).toEqual([true, { n: 0 }]);
     db.prepare('UPDATE onramp_refs SET asked_at = 0').run();
+    // The day's quotes, through the object: counted, and swept.
+    alarm = null;
+    const asked = await Promise.all(Array.from({ length: 32 }, () => store.takeQuote(BOB)));
+    expect([alarm !== null, asked.filter((q) => q === null).length, asked.filter((q) => q !== null && q.retryAt > Date.now()).length]).toEqual([true, 30, 2]);
+    expect(await store.noRoom(BOB, 100, 75_000)).toMatchObject({ over: 'quotes' });
+    db.prepare('UPDATE onramp_quotes SET asked_at = 0').run();
+    alarm = null;
+    await object.alarm();
+    expect([alarm, db.prepare('SELECT * FROM onramp_quotes').all()]).toEqual([null, []]);
     // The day's places, through the object: taken at once, six and no more, settled and given back.
     alarm = null;
     const places = await Promise.all(Array.from({ length: 8 }, () => store.take(BOB, 10_000, 75_000)));

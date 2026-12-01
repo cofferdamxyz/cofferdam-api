@@ -27,8 +27,9 @@
  * `ONRAMP_DAILY_ORDERS` in 24 hours, and the cards pay at most `onrampDayCents`
  * across them (`429 daily_limit`, its `detail` `orders` or `amount`, or
  * `total` for an order Coinbase made whose link is withheld: its place is
- * spent and its dollars are not). Each order is quoted first (`isQuote`), and a
- * quote over the cap (`422 over_cap`, `quote`) or the day costs nothing. An
+ * spent and its dollars are not). Each order is quoted first (`isQuote`), at
+ * most `ONRAMP_DAILY_QUOTES` times in 24 hours (`quotes`), and a quote over the
+ * cap (`422 over_cap`, `quote`) or the day costs a quote and nothing else. An
  * order is counted at its card total and recorded before its link is
  * answered. A log line carries the operation and a code,
  * never an account, an address, an amount, an order or a link.
@@ -168,7 +169,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
   }
 
   /** The day's limit, and when there is room as the places stand now for what was asked (before the quote, the purchase without its fees). */
-  function dailyLimit(c: OnrampContext, detail: 'orders' | 'amount' | 'total', retryAt: number): Response {
+  function dailyLimit(c: OnrampContext, detail: 'orders' | 'amount' | 'quotes' | 'total', retryAt: number): Response {
     log({ op: 'create', refused: 'daily_limit', detail });
     c.header('retry-after', String(Math.max(1, Math.ceil((retryAt - deps.now()) / 1000))));
     return c.json({ ok: false, error: 'daily_limit', detail }, 429);
@@ -200,7 +201,10 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       }
       const client = deps.client(a.config);
       const asking = { partnerUserRef: ref, destination, cents, paymentMethod, ...(locale === undefined ? {} : { locale }) };
-      // The card's total with fees, before there is an order: a refusal here, or none to read, has cost nothing.
+      // Counted before Coinbase is asked, whatever it answers.
+      const spent = await a.store.takeQuote(a.identity);
+      if (spent) return dailyLimit(c, 'quotes', spent.retryAt);
+      // The card's total with fees, before there is an order: a refusal here, or none to read, has cost a quote and no more.
       const quote = await client.quote(asking);
       // The day's room is looked at again and taken in one step, at that total, so two quoted at once pass on no same dollar.
       const place = await a.store.take(a.identity, Math.max(cents, quote.totalCents), dayCents);

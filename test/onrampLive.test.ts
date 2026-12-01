@@ -62,6 +62,7 @@ function plane(env: Partial<Env>, total = '10.5', settles = Infinity, quoted?: s
     store: () => ({
       ref: () => Promise.resolve('r-1'),
       noRoom: () => Promise.resolve(null),
+      takeQuote: () => Promise.resolve(null),
       take: (_identity, cents, dayCents) => (days.push([cents, dayCents]), Promise.resolve({ slot: 's' })),
       settle: (_slot, totalCents, dayCents) => (days.push([totalCents, dayCents]), Promise.resolve(totalCents > settles ? { retryAt: Date.now() } : { settled: true })),
       withhold: (slot) => (withheld.push(slot), Promise.resolve()),

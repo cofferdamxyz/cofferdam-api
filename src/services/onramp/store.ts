@@ -19,6 +19,14 @@
  *   given back, which happens once. It counts for `ONRAMP_DAY_MS` and goes at the daily
  *   sweep after that, 48 hours at most.
  *
+ * - `identity, time` for each quote asked of Coinbase, and nothing else of it;
+ *   it goes as a place does.
+ *
+ * **The quotes of a day** (the founder, 2026-12-01): at most
+ * `ONRAMP_DAILY_QUOTES` in 24 hours, in every mode, each taken in one step
+ * before Coinbase is asked (`takeQuote`) and never given back, whatever it
+ * answers. Refused quotes cost no place, so nothing else bounds them in a day.
+ *
  * **The daily limit** (the founder, 2026-12-01): at most `ONRAMP_DAILY_ORDERS`
  * opened orders and, across them, `onrampDayCents` of what the card pays, fees
  * included. A day is the 24 hours before the request ("rolling 24 hours, count
@@ -43,7 +51,7 @@
  *   it. An order of unknown fate, or one whose answer failed a check, keeps the
  *   quoted total, the safe side.
  *
- * Nothing else frees a place: not an order's status (Coinbase documents
+ * Nothing else frees a place, and nothing at all a quote: not an order's status (Coinbase documents
  * no end for an abandoned one), not the sweep of a reference or an
  * order, and not a deletion of the person's records, if one is ever built. A
  * new `ONRAMP_IDENTITY_KEY` restarts every count, since it changes every
@@ -72,6 +80,8 @@ export interface OnrampSql {
 export const ONRAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Orders a person may open within a day, and that day. The dollars are the mode's (`onrampDayCents`). */
 export const ONRAMP_DAILY_ORDERS = 6;
+/** Quotes asked of Coinbase for a person within the same day. */
+export const ONRAMP_DAILY_QUOTES = 30;
 export const ONRAMP_DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a reference no order uses is kept after it was last asked for; a statement lasts ten minutes. */
 export const ONRAMP_REF_KEEP_MS = 24 * 60 * 60 * 1000;
@@ -92,6 +102,8 @@ export function migrateOnrampTables(sql: OnrampSql): void {
      )`,
   );
   sql.exec('CREATE TABLE IF NOT EXISTS onramp_slots (slot TEXT PRIMARY KEY, identity TEXT NOT NULL, cents INTEGER NOT NULL, taken_at INTEGER NOT NULL, open INTEGER NOT NULL DEFAULT 1)');
+  sql.exec('CREATE TABLE IF NOT EXISTS onramp_quotes (identity TEXT NOT NULL, asked_at INTEGER NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS onramp_quotes_identity ON onramp_quotes (identity, asked_at)');
   sql.exec('CREATE INDEX IF NOT EXISTS onramp_slots_identity ON onramp_slots (identity, taken_at)');
   sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_updated ON onramp_orders (updated_at)');
   sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_identity ON onramp_orders (identity)');
@@ -105,7 +117,7 @@ export function refOf(sql: OnrampSql, identity: string, now: number, random: () 
 }
 
 /** Which of the day's limits an order passes. */
-export type OnrampOver = 'orders' | 'amount';
+export type OnrampOver = 'orders' | 'amount' | 'quotes';
 /** When a place is refused, its amount fits at `retryAt` as the places stand now: one still being opened, or opened later, moves it. */
 export interface OnrampNoRoom {
   over: OnrampOver;
@@ -136,23 +148,48 @@ function roomAt(places: readonly Place[], cents: number, dayCents: number): numb
   return (places[i - 1]?.takenAt ?? 0) + ONRAMP_DAY_MS;
 }
 
+/** When the day's quotes leave room for one more, or null when they do now. */
+function quotesFullUntil(sql: OnrampSql, identity: string, now: number): number | null {
+  const asked = sql.exec('SELECT asked_at FROM onramp_quotes WHERE identity = ? AND asked_at > ? ORDER BY asked_at', identity, now - ONRAMP_DAY_MS).toArray();
+  return asked.length < ONRAMP_DAILY_QUOTES ? null : Number(asked[asked.length - ONRAMP_DAILY_QUOTES]!.asked_at) + ONRAMP_DAY_MS;
+}
+
+/** One of the day's quotes, counted before Coinbase is asked; or when there is one again. Run in a transaction. */
+export function takeQuote(sql: OnrampSql, identity: string, now: number): { retryAt: number } | null {
+  if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
+  const retryAt = quotesFullUntil(sql, identity, now);
+  if (retryAt !== null) return { retryAt };
+  sql.exec('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)', identity, now);
+  return null;
+}
+
 /** Whole cents that the day's dollars could ever hold: anything else would compare as fitting, or never fit. */
 function checkCents(cents: number, dayCents: number): void {
   if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(dayCents) || cents < 0 || cents > dayCents) throw new Error('onramp: cents must be whole and within the day');
 }
 
-/** Which of the day's limits one more order of these cents passes now, or null. It holds nothing: only `takeSlot` does, and it looks again. */
+/** Which of the day's limits one more order of these cents passes now, its quote included, or null. It holds nothing: only `takeQuote` and `takeSlot` do, and they look again. */
 export function noRoom(sql: OnrampSql, identity: string, cents: number, dayCents: number, now: number): OnrampNoRoom | null {
+  const full = placesFull(sql, identity, cents, dayCents, now);
+  if (full) return full;
+  const retryAt = quotesFullUntil(sql, identity, now);
+  return retryAt === null ? null : { over: 'quotes', retryAt };
+}
+
+/** When there is room again, which also needs a quote. */
+const orQuotes = (sql: OnrampSql, identity: string, now: number, retryAt: number) => Math.max(retryAt, quotesFullUntil(sql, identity, now) ?? 0);
+
+function placesFull(sql: OnrampSql, identity: string, cents: number, dayCents: number, now: number): OnrampNoRoom | null {
   if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
   checkCents(cents, dayCents);
   const places = placesAfter(sql, identity, now - ONRAMP_DAY_MS);
   const over: OnrampOver | null = places.length >= ONRAMP_DAILY_ORDERS ? 'orders' : sum(places) + cents > dayCents ? 'amount' : null;
-  return over && { over, retryAt: roomAt(places, cents, dayCents) };
+  return over && { over, retryAt: orQuotes(sql, identity, now, roomAt(places, cents, dayCents)) };
 }
 
 /** A place among the identity's orders of the day with its quoted total reserved, or which limit it passes. Run in a transaction. */
 export function takeSlot(sql: OnrampSql, identity: string, cents: number, dayCents: number, now: number, random: () => string = () => crypto.randomUUID()): OnrampPlace {
-  const full = noRoom(sql, identity, cents, dayCents, now);
+  const full = placesFull(sql, identity, cents, dayCents, now);
   if (full) return full;
   const slot = random();
   sql.exec('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)', slot, identity, cents, now);
@@ -177,7 +214,7 @@ export function settleSlot(sql: OnrampSql, slot: string, totalCents: number, day
   const identity = String(own.identity);
   if (sum(placesAfter(sql, identity, at - ONRAMP_DAY_MS)) - reserved + cents > dayCents) {
     withholdSlot(sql, slot);
-    return { retryAt: roomAt(placesAfter(sql, identity, at - ONRAMP_DAY_MS), cents, dayCents) };
+    return { retryAt: orQuotes(sql, identity, at, roomAt(placesAfter(sql, identity, at - ONRAMP_DAY_MS), cents, dayCents)) };
   }
   sql.exec('UPDATE onramp_slots SET cents = ?, taken_at = ?, open = 0 WHERE slot = ?', cents, at, slot);
   return { settled: true };
@@ -223,6 +260,7 @@ export function followOrder(sql: OnrampSql, orderId: string, status: OnrampStatu
 export function sweepOrders(sql: OnrampSql, now: number): boolean {
   sql.exec('DELETE FROM onramp_orders WHERE updated_at <= ?', now - ONRAMP_KEEP_MS);
   sql.exec('DELETE FROM onramp_slots WHERE taken_at <= ?', now - ONRAMP_DAY_MS);
+  sql.exec('DELETE FROM onramp_quotes WHERE asked_at <= ?', now - ONRAMP_DAY_MS);
   sql.exec('DELETE FROM onramp_refs WHERE asked_at <= ? AND identity NOT IN (SELECT identity FROM onramp_orders)', now - ONRAMP_REF_KEEP_MS);
-  return sql.exec('SELECT 1 FROM onramp_orders UNION ALL SELECT 1 FROM onramp_refs UNION ALL SELECT 1 FROM onramp_slots LIMIT 1').toArray().length > 0;
+  return sql.exec('SELECT 1 FROM onramp_orders UNION ALL SELECT 1 FROM onramp_refs UNION ALL SELECT 1 FROM onramp_slots UNION ALL SELECT 1 FROM onramp_quotes LIMIT 1').toArray().length > 0;
 }
