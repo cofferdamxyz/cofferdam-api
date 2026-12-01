@@ -154,15 +154,6 @@ function quotesFullUntil(sql: OnrampSql, identity: string, now: number): number 
   return asked.length < ONRAMP_DAILY_QUOTES ? null : Number(asked[asked.length - ONRAMP_DAILY_QUOTES]!.asked_at) + ONRAMP_DAY_MS;
 }
 
-/** One of the day's quotes, counted before Coinbase is asked; or when there is one again. Run in a transaction. */
-export function takeQuote(sql: OnrampSql, identity: string, now: number): { retryAt: number } | null {
-  if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
-  const retryAt = quotesFullUntil(sql, identity, now);
-  if (retryAt !== null) return { retryAt };
-  sql.exec('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)', identity, now);
-  return null;
-}
-
 /** Whole cents that the day's dollars could ever hold: anything else would compare as fitting, or never fit. */
 function checkCents(cents: number, dayCents: number): void {
   if (!Number.isSafeInteger(cents) || !Number.isSafeInteger(dayCents) || cents < 0 || cents > dayCents) throw new Error('onramp: cents must be whole and within the day');
@@ -185,6 +176,14 @@ function placesFull(sql: OnrampSql, identity: string, cents: number, dayCents: n
   const places = placesAfter(sql, identity, now - ONRAMP_DAY_MS);
   const over: OnrampOver | null = places.length >= ONRAMP_DAILY_ORDERS ? 'orders' : sum(places) + cents > dayCents ? 'amount' : null;
   return over && { over, retryAt: orQuotes(sql, identity, now, roomAt(places, cents, dayCents)) };
+}
+
+/** One of the day's quotes, counted before Coinbase is asked, or which limit an order of these cents passes now: none is spent on a day already full. Run in a transaction. */
+export function takeQuote(sql: OnrampSql, identity: string, cents: number, dayCents: number, now: number): OnrampNoRoom | null {
+  const full = noRoom(sql, identity, cents, dayCents, now);
+  if (full) return full;
+  sql.exec('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)', identity, now);
+  return null;
 }
 
 /** A place among the identity's orders of the day with its quoted total reserved, or which limit it passes. Run in a transaction. */

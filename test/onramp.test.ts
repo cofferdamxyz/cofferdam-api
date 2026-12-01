@@ -103,7 +103,7 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
     db,
     ref: (identity) => Promise.resolve(refOf(sql, identity, NOW)),
     noRoom: async (identity, cents, dayCents) => noRoom(sql, identity, cents, dayCents, NOW),
-    takeQuote: async (identity) => takeQuote(sql, identity, NOW),
+    takeQuote: async (identity, cents, dayCents) => takeQuote(sql, identity, cents, dayCents, NOW),
     take: async (identity, cents, dayCents) => takeSlot(sql, identity, cents, dayCents, NOW),
     settle: async (slot, totalCents, dayCents) => settleSlot(sql, slot, totalCents, dayCents, NOW),
     withhold: async (slot) => withholdSlot(sql, slot),
@@ -686,7 +686,8 @@ describe('the quote before an order (the founder, 2026-12-01)', () => {
 describe('the quotes of a day (the founder, 2026-12-01: 30 an account)', () => {
   const N = ONRAMP_DAILY_QUOTES;
   const quoted = (t: ReturnType<typeof harness>) => (t.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_quotes').get() as { n: number }).n;
-  const ask = (sql: OnrampSql, who: string, times: number[]) => times.map((at) => takeQuote(sql, who, at));
+  const one = (sql: OnrampSql, who: string, at: number) => takeQuote(sql, who, 0, 75_000, at);
+  const ask = (sql: OnrampSql, who: string, times: number[]) => times.map((at) => one(sql, who, at));
 
   it('are thirty whatever Coinbase answers, and the thirty-first asks nothing of it or of the proof', async () => {
     expect(N).toBe(30);
@@ -742,6 +743,31 @@ describe('the quotes of a day (the founder, 2026-12-01: 30 an account)', () => {
     expect([t.cdp.quotes.length, t.cdp.seen.length, quoted(t)]).toEqual([1, 0, N]);
   });
 
+  it('are not spent on a day that filled meanwhile, which says its own limit and when all have room', async () => {
+    const at = async (quotes: number, places: number, cents: number) => {
+      const t = harness();
+      t.cdp.state.id = () => crypto.randomUUID();
+      const id = (await onrampIdentityOf(t.env, ACCOUNT))!;
+      for (let i = 0; i < quotes; i++) t.store.db.prepare('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)').run(id, NOW - 23 * 3_600_000);
+      for (let i = 0; i < places; i++) t.store.db.prepare('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)').run(`p${i}`, id, cents, NOW - 3_600_000);
+      const real = t.store.takeQuote.bind(t.store);
+      let release = () => undefined as void;
+      const gate = new Promise<void>((r) => (release = r));
+      const take = vi.spyOn(t.store, 'takeQuote').mockImplementation(async (...a) => (await gate, real(...a)));
+      const slow = t.order();
+      await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(1));
+      take.mockImplementation(real);
+      const first = await t.order();
+      release();
+      const r = await slow;
+      return [first.status, r.status, r.body.detail, r.headers.get('retry-after'), t.cdp.quotes.length, quoted(t) - quotes];
+    };
+    expect(await at(N - 1, 5, 0)).toEqual([200, 429, 'orders', '82800', 1, 1]);
+    expect(await at(0, 5, 0)).toEqual([200, 429, 'orders', '82800', 1, 1]);
+    expect(await at(0, 1, 5_500)).toEqual([200, 429, 'amount', '82800', 1, 1]);
+    expect(await at(N - 1, 1, 0)).toEqual([200, 429, 'quotes', '3600', 1, 1]);
+  });
+
   it('are refused, not asked, when they cannot be counted', async () => {
     const t = harness();
     vi.spyOn(t.store, 'takeQuote').mockRejectedValue(new Error('down'));
@@ -751,17 +777,18 @@ describe('the quotes of a day (the founder, 2026-12-01: 30 an account)', () => {
   it('are of the 24 hours before, to the millisecond, per identity, and say when there is one again', () => {
     const { sql, db } = sqlite();
     expect(ask(sql, ALICE, Array.from({ length: N }, (_, i) => 1000 + i))).toEqual(Array(N).fill(null));
-    expect(takeQuote(sql, ALICE, 5000)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
-    expect(takeQuote(sql, BOB, 5000)).toBeNull();
-    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
-    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toBeNull();
-    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: 1001 + ONRAMP_DAY_MS });
+    expect(one(sql, ALICE, 5000)).toEqual({ over: 'quotes', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(one(sql, BOB, 5000)).toBeNull();
+    expect(one(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toEqual({ over: 'quotes', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(one(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toBeNull();
+    expect(one(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toEqual({ over: 'quotes', retryAt: 1001 + ONRAMP_DAY_MS });
     // A clock set back frees none.
-    expect(takeQuote(sql, ALICE, 500)).toHaveProperty('retryAt');
-    expect(() => takeQuote(sql, '0xabc', 1000)).toThrow();
+    expect(one(sql, ALICE, 500)).toHaveProperty('retryAt');
+    expect(() => one(sql, '0xabc', 1000)).toThrow();
+    expect(() => takeQuote(sql, ALICE, NaN, 75_000, 1000)).toThrow(/whole/);
     // More than thirty, from a clock set back: room only when thirty are gone past.
     db.prepare('INSERT INTO onramp_quotes (identity, asked_at) VALUES (?, ?)').run(ALICE, 1000 + ONRAMP_DAY_MS);
-    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: 1002 + ONRAMP_DAY_MS });
+    expect(one(sql, ALICE, 1000 + ONRAMP_DAY_MS)).toEqual({ over: 'quotes', retryAt: 1002 + ONRAMP_DAY_MS });
   });
 
   it('are named last of the limits, and a retry waits for all of them', () => {
@@ -795,7 +822,7 @@ describe('the quotes of a day (the founder, 2026-12-01: 30 an account)', () => {
     ask(sql, ALICE, Array.from({ length: N }, () => 1000));
     db.exec('DELETE FROM onramp_refs; DELETE FROM onramp_orders; DELETE FROM onramp_slots');
     expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS - 1)).toBe(true);
-    expect(takeQuote(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
+    expect(one(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
     expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS)).toBe(false);
     expect(db.prepare('SELECT * FROM onramp_quotes').all()).toEqual([]);
   });
@@ -1417,7 +1444,7 @@ describe('OnrampDO', () => {
     db.prepare('UPDATE onramp_refs SET asked_at = 0').run();
     // The day's quotes, through the object: counted, and swept.
     alarm = null;
-    const asked = await Promise.all(Array.from({ length: 32 }, () => store.takeQuote(BOB)));
+    const asked = await Promise.all(Array.from({ length: 32 }, () => store.takeQuote(BOB, 100, 75_000)));
     expect([alarm !== null, asked.filter((q) => q === null).length, asked.filter((q) => q !== null && q.retryAt > Date.now()).length]).toEqual([true, 30, 2]);
     expect(await store.noRoom(BOB, 100, 75_000)).toMatchObject({ over: 'quotes' });
     db.prepare('UPDATE onramp_quotes SET asked_at = 0').run();

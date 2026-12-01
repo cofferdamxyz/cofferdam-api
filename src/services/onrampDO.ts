@@ -34,8 +34,8 @@ export class OnrampDO extends DurableObject<Env> implements OnrampStore {
     return noRoom(this.ctx.storage.sql, identity, cents, dayCents, Date.now());
   }
 
-  async takeQuote(identity: string): Promise<{ retryAt: number } | null> {
-    const full = this.ctx.storage.transactionSync(() => takeQuote(this.ctx.storage.sql, identity, Date.now()));
+  async takeQuote(identity: string, cents: number, dayCents: number): Promise<OnrampNoRoom | null> {
+    const full = this.ctx.storage.transactionSync(() => takeQuote(this.ctx.storage.sql, identity, cents, dayCents, Date.now()));
     await this.#armSweep();
     return full;
   }

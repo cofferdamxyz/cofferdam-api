@@ -36,8 +36,8 @@ export interface OnrampStore {
   ref(identity: string): Promise<string>;
   /** Which of the day's limits an order of these cents passes now, its quote included, or null. Holds nothing. */
   noRoom(identity: string, cents: number, dayCents: number): Promise<OnrampNoRoom | null>;
-  /** One of the day's quotes, counted before Coinbase is asked and never given back; or when there is one again. */
-  takeQuote(identity: string): Promise<{ retryAt: number } | null>;
+  /** One of the day's quotes, counted before Coinbase is asked and never given back; or which limit an order of these cents passes now. */
+  takeQuote(identity: string, cents: number, dayCents: number): Promise<OnrampNoRoom | null>;
   /** A place among the identity's orders of the day, its quoted total reserved, or which limit it passes. */
   take(identity: string, cents: number, dayCents: number): Promise<OnrampPlace>;
   /** The place's dollars become the card's total, never under the quote, and its day starts now; or the link is withheld and they are none. */
@@ -59,7 +59,7 @@ export function onrampStoreOf(env: Pick<Env, 'ONRAMP_DO' | 'ENVIRONMENT'>): Onra
   return {
     ref: (identity) => stub().ref(identity),
     noRoom: (identity, cents, dayCents) => stub().noRoom(identity, cents, dayCents),
-    takeQuote: (identity) => stub().takeQuote(identity),
+    takeQuote: (identity, cents, dayCents) => stub().takeQuote(identity, cents, dayCents),
     take: (identity, cents, dayCents) => stub().take(identity, cents, dayCents),
     settle: (slot, totalCents, dayCents) => stub().settle(slot, totalCents, dayCents),
     withhold: (slot) => stub().withhold(slot),
