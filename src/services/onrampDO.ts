@@ -37,7 +37,7 @@ export class OnrampDO extends DurableObject<Env> implements OnrampStore {
   }
 
   async settle(slot: string, totalCents: number, dayCents: number): Promise<OnrampSettled> {
-    return this.ctx.storage.transactionSync(() => settleSlot(this.ctx.storage.sql, slot, totalCents, dayCents));
+    return this.ctx.storage.transactionSync(() => settleSlot(this.ctx.storage.sql, slot, totalCents, dayCents, Date.now()));
   }
 
   async free(slot: string): Promise<void> {

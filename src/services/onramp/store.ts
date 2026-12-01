@@ -15,8 +15,8 @@
  *   switch says later.
  *
  * - `slot → identity, cents, time`: an order's place in the identity's day, and
- *   the dollars it counts. It names no order. It counts for `ONRAMP_DAY_MS` and
- *   goes at the daily sweep an hour or more after that, 49 hours at most.
+ *   the dollars it counts. It counts for `ONRAMP_DAY_MS` and goes at the daily
+ *   sweep after that, 48 hours at most.
  *
  * **The daily limit** (the founder, 2026-12-01): at most `ONRAMP_DAILY_ORDERS`
  * opened orders and, across them, `onrampDayCents` of what the card pays, fees
@@ -33,21 +33,23 @@
  *   when it could not be given back.
  * - **The dollars** are the purchase amount when the place is taken, since the
  *   card's total is known only from Coinbase's answer. `settleSlot` then sets
- *   them to that total, rounded up to a cent, before the link leaves; a total
- *   that does not fit beside the rest leaves the link withheld. So the places
- *   never add up to more than the limit, and neither do the totals of the
- *   links handed out in any 24 hours. An order with no link handed out
- *   (unknown, refused by us, withheld) keeps the purchase amount: nobody can
- *   pay it.
+ *   them to that total, rounded up to a cent and never under the purchase, and
+ *   counts the place from that moment, before the link leaves. A total that
+ *   does not fit beside the rest leaves the link withheld. So in one mode the
+ *   links handed out in any 24 hours never total more than its limit. An order
+ *   never settled (unknown, refused by us, withheld) keeps the purchase amount,
+ *   the safe side: its link never left, so nobody can pay it.
  *
- * Nothing else frees a place: not an order's status (Coinbase leaves an
- * abandoned one in processing indefinitely), not the sweep of a reference or an
+ * Nothing else frees a place: not an order's status (Coinbase never
+ * ends an abandoned one), not the sweep of a reference or an
  * order, and not a deletion of the person's records, if one is ever built. A
  * new `ONRAMP_IDENTITY_KEY` restarts every count, since it changes every
  * identity here.
  *
- * Never the destination address, an order's amount beside it, the payment link,
- * a transaction hash, an IP or `userAuthToken`. The identity is a keyed hash of
+ * Never the destination address, the payment link, a transaction hash, an IP or
+ * `userAuthToken`. A place names no order, but it and the order's row share an
+ * identity and nearly a time, so an order's amount, and with it perhaps its
+ * transfer, can be inferred while the place is kept. The identity is a keyed hash of
  * the account under a key of the ramp's own. It joins an identity to a person's
  * purchases at Coinbase, so it is SOC 2 critical data (decision 0100 rule 3).
  *
@@ -68,8 +70,6 @@ export const ONRAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 /** Orders a person may open within a day, and that day. The dollars are the mode's (`onrampDayCents`). */
 export const ONRAMP_DAILY_ORDERS = 6;
 export const ONRAMP_DAY_MS = 24 * 60 * 60 * 1000;
-/** Places outlive their day by an hour, so a sweep takes none from under an order not settled yet. */
-export const ONRAMP_SLOT_KEEP_MS = ONRAMP_DAY_MS + 60 * 60 * 1000;
 /** How long a reference no order uses is kept after it was last asked for; a statement lasts ten minutes. */
 export const ONRAMP_REF_KEEP_MS = 24 * 60 * 60 * 1000;
 
@@ -103,7 +103,7 @@ export function refOf(sql: OnrampSql, identity: string, now: number, random: () 
 
 /** Which of the day's limits an order passes. */
 export type OnrampOver = 'orders' | 'amount';
-/** When a place is refused, the order would fit at `retryAt` at the latest. */
+/** When a place is refused, its purchase amount fits at `retryAt` at the latest; the card's total, with fees, may still not. */
 export type OnrampPlace = { slot: string } | { over: OnrampOver; retryAt: number };
 export type OnrampSettled = { settled: true } | { retryAt: number };
 
@@ -147,17 +147,22 @@ export function takeSlot(sql: OnrampSql, identity: string, cents: number, dayCen
 }
 
 /**
- * The place's dollars become what the card pays, if that fits with the others
- * of its day; else they stay as reserved and the link must not leave. Its day
- * is counted from when it was taken, as the others' are. Run in a transaction.
+ * The place's dollars become what the card pays, never under the purchase, and
+ * its day starts now, as the link leaves, if that fits with the others of the
+ * day; else it stays as reserved and the link must not leave. Run in a
+ * transaction.
  */
-export function settleSlot(sql: OnrampSql, slot: string, totalCents: number, dayCents: number): OnrampSettled {
+export function settleSlot(sql: OnrampSql, slot: string, totalCents: number, dayCents: number, now: number): OnrampSettled {
   checkCents(totalCents, dayCents);
   const own = sql.exec('SELECT identity, cents, taken_at FROM onramp_slots WHERE slot = ?', slot).toArray()[0];
   if (!own) throw new Error('onramp: no such place');
-  const places = placesAfter(sql, String(own.identity), Number(own.taken_at) - ONRAMP_DAY_MS);
-  if (sum(places) - Number(own.cents) + totalCents > dayCents) return { retryAt: roomAt(places, totalCents, dayCents) };
-  sql.exec('UPDATE onramp_slots SET cents = ? WHERE slot = ?', totalCents, slot);
+  // Never back, when the clock is.
+  const at = Math.max(Number(own.taken_at), now);
+  const reserved = Number(own.cents);
+  const cents = Math.max(reserved, totalCents);
+  const places = placesAfter(sql, String(own.identity), at - ONRAMP_DAY_MS);
+  if (sum(places) - reserved + cents > dayCents) return { retryAt: roomAt(places, cents, dayCents) };
+  sql.exec('UPDATE onramp_slots SET cents = ?, taken_at = ? WHERE slot = ?', cents, at, slot);
   return { settled: true };
 }
 
@@ -195,7 +200,7 @@ export function followOrder(sql: OnrampSql, orderId: string, status: OnrampStatu
 /** Drops what is past its time; whether any row is left. */
 export function sweepOrders(sql: OnrampSql, now: number): boolean {
   sql.exec('DELETE FROM onramp_orders WHERE updated_at <= ?', now - ONRAMP_KEEP_MS);
-  sql.exec('DELETE FROM onramp_slots WHERE taken_at <= ?', now - ONRAMP_SLOT_KEEP_MS);
+  sql.exec('DELETE FROM onramp_slots WHERE taken_at <= ?', now - ONRAMP_DAY_MS);
   sql.exec('DELETE FROM onramp_refs WHERE asked_at <= ? AND identity NOT IN (SELECT identity FROM onramp_orders)', now - ONRAMP_REF_KEEP_MS);
   return sql.exec('SELECT 1 FROM onramp_orders UNION ALL SELECT 1 FROM onramp_refs UNION ALL SELECT 1 FROM onramp_slots LIMIT 1').toArray().length > 0;
 }

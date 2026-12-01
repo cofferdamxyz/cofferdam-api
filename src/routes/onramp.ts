@@ -25,8 +25,10 @@
  * Outside a production plane with `CDP_ONRAMP_LIVE` every order is a test one,
  * which charges no card, and says so (`test: true`). A person opens at most
  * `ONRAMP_DAILY_ORDERS` in 24 hours, and the cards pay at most `onrampDayCents`
- * across them (`429 daily_limit`, its `detail` `orders` or `amount`). An order
- * is counted at its card total and recorded before its link is answered. A log line carries the operation and a code,
+ * across them (`429 daily_limit`, its `detail` `orders` or `amount`, or
+ * `total` for an order Coinbase made whose link is withheld: its place is
+ * spent). An order is counted at its card total and recorded before its link is
+ * answered. A log line carries the operation and a code,
  * never an account, an address, an amount, an order or a link.
  */
 
@@ -39,7 +41,6 @@ import { checkOnChainAuthority } from '../services/authorityCheck.js';
 import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
 import { createOnrampClient, isTestRef, noOrderMade, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, onrampCapCents, onrampDayCents, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
 import { onrampEnabled, onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../services/onramp/config.js';
-import type { OnrampOver } from '../services/onramp/store.js';
 import { isCanonicalTest, rampPersonOf, rampVerifierOf, type RampClaim, type RampVerifier } from '../services/ramp/verifier.js';
 import type { SessionTier } from '../services/sessionAttestation.js';
 import { admitDevice, cappedText, isLocale, overLimit, rateLimited, type AdmittedDevice, type DeviceGateDeps } from './deviceGate.js';
@@ -164,9 +165,9 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     locale: string | undefined;
   }
 
-  /** The day's limit, and when this order would fit at the latest. */
-  function dailyLimit(c: OnrampContext, detail: OnrampOver, retryAt: number, made: boolean): Response {
-    log({ op: 'create', refused: 'daily_limit', detail, made });
+  /** The day's limit, and when there is room at the latest; fees may still not fit under `amount`. */
+  function dailyLimit(c: OnrampContext, detail: 'orders' | 'amount' | 'total', retryAt: number): Response {
+    log({ op: 'create', refused: 'daily_limit', detail });
     c.header('retry-after', String(Math.max(1, Math.ceil((retryAt - deps.now()) / 1000))));
     return c.json({ ok: false, error: 'daily_limit', detail }, 429);
   }
@@ -188,7 +189,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       // Before the proof, so an order past the limit spends no statement.
       const dayCents = onrampDayCents(a.config);
       const place = await a.store.take(a.identity, cents, dayCents);
-      if (!('slot' in place)) return dailyLimit(c, place.over, place.retryAt, false);
+      if (!('slot' in place)) return dailyLimit(c, place.over, place.retryAt);
       held = place.slot;
       const verdict = await verifier.verify(claim);
       if (verdict.proven !== true) {
@@ -201,7 +202,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       held = null;
       // The card's total is known only now. Over the day's dollars, the link stays here, so nobody can pay.
       const settled = await a.store.settle(place.slot, order.totalCents, dayCents);
-      if (!('settled' in settled)) return dailyLimit(c, 'amount', settled.retryAt, true);
+      if (!('settled' in settled)) return dailyLimit(c, 'total', settled.retryAt);
       // First the row, then the link: nothing can be paid before it is tracked.
       await a.store.record(order.orderId, a.identity, ref, order.status);
       log({ op: 'create', status: order.status, test: isTestRef(ref) });

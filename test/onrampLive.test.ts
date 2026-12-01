@@ -102,7 +102,7 @@ describe('a production plane', () => {
       expect(await t.order()).toMatchObject({ ok: true });
       expect(t.days).toEqual([[1000, day], [1051, day]]);
       const withheld = plane(env, '10.5', 1049);
-      expect(await withheld.order()).toEqual({ ok: false, error: 'daily_limit', detail: 'amount' });
+      expect(await withheld.order()).toEqual({ ok: false, error: 'daily_limit', detail: 'total' });
       expect(withheld.rows.size).toBe(0);
     }
   });
