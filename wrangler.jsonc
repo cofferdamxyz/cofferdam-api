@@ -99,7 +99,9 @@
     // fallback: "cdp" without them answers 503. Sepolia's relayer under "cdp"
     // also needs the Sepolia paymaster's setRelayer (decision 0071).
     "RELAYER_SIGNER": "key",
-    "HANDLE_REGISTRAR_SIGNER": "key",
+    // E6's window (2026-12-01): the registrar on its CDP account. Never on main.
+    "HANDLE_REGISTRAR_SIGNER": "cdp",
+    "HANDLE_REGISTRAR_CDP_ADDRESS": "0xDE3787c7239112E18e926ddc3282B16F8C5dE4ff",
     // The hot keys' daily budgets (decision 0090 item 11; src/services/keyBudgetStore.ts),
     // JSON by role: calls and gasWei alert, hardCalls and hardGasWei refuse, the
     // hard stop well above normal use. Base Sepolia's figures (the founder, 2026-12-01);
