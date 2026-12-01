@@ -238,6 +238,13 @@ describe('the record of rule 2', () => {
     const deps = { ...u.deps, router: kycRouter([taking]) };
     await startKyc(deps, ALICE, input, CTX);
     await expect(startKyc(deps, BOB, input, CTX)).rejects.toMatchObject({ code: 'tax_id_in_use' });
+    // A start that fails after the claim leaves a tag and no record; forgetting frees it.
+    const failing: KycAdapter = { ...taking, start: async (_req, _ctx, hooks) => (await hooks?.beforeSend?.('456'), Promise.reject(new Error('provider down'))) };
+    await expect(startKyc({ ...deps, router: kycRouter([failing]) }, BOB, input, CTX)).rejects.toBeTruthy();
+    const tags = () => (u.db.prepare('SELECT COUNT(*) AS n FROM kyc_tax_id_tags WHERE identity = ?').get(BOB) as { n: number }).n;
+    expect(tags()).toBe(1);
+    expect(await forgetKyc(deps, BOB)).toBe(false);
+    expect(tags()).toBe(0);
   });
 
   it('finds again the profile the same identity already holds', async () => {

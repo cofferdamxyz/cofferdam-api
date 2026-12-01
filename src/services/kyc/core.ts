@@ -300,7 +300,9 @@ export async function resetKyc(deps: KycDeps, identity: string, ctx: KycRequestC
 export async function forgetKyc(deps: KycDeps, identity: string): Promise<boolean> {
   checkIdentity(identity);
   const current = await deps.store.get(identity);
-  if (!current || current.status === 'blocked') return false;
+  // A start that failed after claiming its tax id left a tag and no record: the tag goes.
+  if (!current) return deps.store.remove(identity);
+  if (current.status === 'blocked') return false;
   const fresh = await freshBeforeDelete(deps, identity, current);
   if (fresh.status === 'blocked') return false;
   await deps.router.byId(current.adapter)?.remove?.(current.profileId);
