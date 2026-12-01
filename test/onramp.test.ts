@@ -1475,6 +1475,12 @@ describe('OnrampDO', () => {
     expect(await store.noRoom(BOB, 30_000, 75_000)).toBeNull();
     expect(cents()).toHaveLength(5);
     expect(await store.take(BOB, 30_000, 75_000)).toHaveProperty('slot');
+    // A quote looks at the dollars asked for, through the object too, and one refused is not counted.
+    await store.take(ALICE, 50_000, 75_000);
+    expect(await store.takeQuote(ALICE, 25_001, 75_000)).toMatchObject({ over: 'amount' });
+    expect(db.prepare('SELECT * FROM onramp_quotes').all()).toEqual([]);
+    expect(await store.takeQuote(ALICE, 25_000, 75_000)).toBeNull();
+    db.prepare('UPDATE onramp_quotes SET asked_at = 0').run();
     db.prepare('UPDATE onramp_slots SET taken_at = 0').run();
     alarm = null;
     await object.alarm();
