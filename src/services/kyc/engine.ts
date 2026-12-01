@@ -12,9 +12,11 @@
  * one. A failure carries a code, field names or an error's name.
  *
  * The form passes through this object's memory and is never stored. A start
- * whose answer never came keeps its idempotency key in memory, so the next
- * try is the same request to the provider; only an object restart between the
- * two can leave a profile no record names, which holds no identity data.
+ * is the same request to the provider each time it is tried (its key comes
+ * from the identity), so a lost answer, a hang-up, an eviction or a failed
+ * write leaves one profile that the next try finds. What is left: a start
+ * lost and not tried again within the provider's idempotency window, which at
+ * CDP leaves a customer with nothing in it, not even an IP.
  */
 
 import { CdpKeyError } from '../cdp/auth.js';
@@ -54,11 +56,16 @@ export interface KycAnswer {
 
 export type KycReply = { ok: true; answer: KycAnswer } | KycFailure;
 
+export interface KycStartInput extends Omit<StartInput, 'input'> {
+  form?: string;
+}
+
 export type Checkpoint = 'funding' | 'award';
 
 /** The engine as the Worker reaches it, through the Durable Object or directly in the tests. */
 export interface KycPort {
-  start(identity: string, input: StartInput, ctx: KycRequestContext): Promise<KycReply>;
+  /** `form`, when the provider needs one to start, is JSON text as in `submit`. */
+  start(identity: string, input: KycStartInput, ctx: KycRequestContext): Promise<KycReply>;
   /** `form` is the person's form as JSON text, parsed inside and dropped. */
   submit(identity: string, form: string, ctx: KycRequestContext): Promise<KycReply>;
   status(identity: string): Promise<KycReply>;
@@ -89,6 +96,15 @@ export function kycFailureOf(err: unknown): KycFailure {
   if (err instanceof KycConfigError || err instanceof CdpKeyError) return { ok: false, error: 'unconfigured', name: err.message };
   if (err instanceof CdpApiError) return { ok: false, error: 'unavailable', name: `cdp_${err.status}_${code(err.errorType) ?? 'error'}` };
   return { ok: false, error: 'unavailable', name: err instanceof Error ? err.name : typeof err };
+}
+
+function parseForm(form: string): unknown {
+  try {
+    return JSON.parse(form);
+  } catch {
+    // Never the parser's own message: it quotes the text.
+    throw new KycInputError('bad_body');
+  }
 }
 
 class Busy extends Error {
@@ -129,48 +145,16 @@ export function createKycEngine(deps: () => Promise<KycDeps>): KycPort {
     }
   }
 
-  /** The idempotency key of a start whose answer never came, by identity and country. */
-  const openStarts = new Map<string, { country: string; key: string }>();
-
   return {
     start(identity, input, ctx) {
-      return outcome(identity, async (d) => {
-        const open = openStarts.get(identity);
-        const reused = open?.country === input.taxIdCountry;
-        const attempt = async (key: string): Promise<KycOutcome> => {
-          openStarts.set(identity, { country: input.taxIdCountry, key });
-          try {
-            const out = await startKyc(d, identity, input, { ...ctx, idempotencyKey: key });
-            openStarts.delete(identity);
-            return out;
-          } catch (err) {
-            // Only an unanswered call may have opened a profile we cannot name; a refusal opened none.
-            if (!(err instanceof CdpApiError && err.retryable)) openStarts.delete(identity);
-            throw err;
-          }
-        };
-        if (!reused) return attempt(crypto.randomUUID());
-        try {
-          return await attempt(open.key);
-        } catch (err) {
-          // The key no longer fits the request (the person's IP changed, or the provider's window passed): a new one.
-          if (err instanceof KycInputError && err.code === 'provider_refused') return attempt(crypto.randomUUID());
-          throw err;
-        }
+      return outcome(identity, (d) => {
+        const { subject, taxIdCountry, form } = input;
+        return startKyc(d, identity, { subject, taxIdCountry, ...(form === undefined ? {} : { input: parseForm(form) }) }, ctx);
       });
     },
 
     submit(identity, form, ctx) {
-      return outcome(identity, (d) => {
-        let input: unknown;
-        try {
-          input = JSON.parse(form);
-        } catch {
-          // Never the parser's own message: it quotes the text.
-          throw new KycInputError('bad_body');
-        }
-        return submitKyc(d, identity, input, ctx);
-      });
+      return outcome(identity, (d) => submitKyc(d, identity, parseForm(form), ctx));
     },
 
     status: (identity) => outcome(identity, (d) => refreshKyc(d, identity)),

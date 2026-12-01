@@ -76,7 +76,9 @@ function rowToRecord(row: Record<string, unknown> | undefined): KycRecord | null
   if (!row) return null;
   const adapter = String(row.adapter) as KycAdapterId;
   const status = String(row.status) as KycStatus;
-  if (!KYC_ADAPTER_IDS.includes(adapter) || !KYC_STATUSES.includes(status)) return null;
+  if (!KYC_STATUSES.includes(status)) return null;
+  // A blocked row stays one under an adapter id this build no longer knows.
+  if (!KYC_ADAPTER_IDS.includes(adapter) && status !== 'blocked') return null;
   return {
     adapter,
     profileId: String(row.profile_id),

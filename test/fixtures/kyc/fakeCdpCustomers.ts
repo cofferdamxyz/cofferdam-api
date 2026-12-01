@@ -13,7 +13,10 @@
  *   capability `inactive` for good, with `requirements: null`;
  * - a change of name or SSN without a W-9 in the same request voids it;
  * - the capability is `active` once nothing is outstanding;
- * - a deleted customer answers 404.
+ * - a deleted customer answers 404;
+ * - a create under a used idempotency key answers the first one's customer,
+ *   also once it is deleted, or 422 when the body differs (the Sandbox,
+ *   2026-11-30).
  *
  * It checks the bearer JWT under the key's Ed25519 public key on every call
  * and records every path, so a test fails on any call outside `/v2/customers`.
@@ -153,6 +156,8 @@ export interface FakeCdp {
   problems: string[];
   customers: Map<string, FakeCustomer>;
   failNext(count: number, response: () => Response): void;
+  /** The next create is made, and its answer lost. */
+  loseNextCreate(answer: () => Response): void;
   /** Mark a customer blocked from outside, as Coinbase's monitoring would. */
   block(id: string): void;
 }
@@ -162,6 +167,8 @@ export function fakeCdpCustomers(opts: FakeCdpOptions): FakeCdp {
   const seen: SeenRequest[] = [];
   const problems: string[] = [];
   const customers = new Map<string, FakeCustomer>();
+  const creates = new Map<string, { body: string; answer: unknown }>();
+  let lost: (() => Response) | null = null;
   let failures: { count: number; response: () => Response } | null = opts.failNext ?? null;
 
   async function checkJwt(method: string, url: URL, authorization: string | undefined) {
@@ -220,6 +227,9 @@ export function fakeCdpCustomers(opts: FakeCdpOptions): FakeCdp {
     }
 
     const id = url.pathname.split('/')[4];
+    const key = headers['x-idempotency-key'];
+    const used = method === 'POST' && key ? creates.get(key) : undefined;
+    if (used) return used.body === init?.body ? json(used.answer, 201) : error(422, 'idempotency_error', 'Idempotency key already used.');
     if (method === 'POST' && !id) {
       if (!body || body.type !== 'individual') return error(400, 'invalid_request', 'Invalid customer creation request.');
       const ip = (body.compliance as Record<string, unknown> | undefined)?.requesterIpAddress;
@@ -237,7 +247,14 @@ export function fakeCdpCustomers(opts: FakeCdpOptions): FakeCdp {
       const refused = apply(c, body);
       if (refused) return refused;
       customers.set(c.id, c);
-      return json(customerJson(c), 201);
+      const answer = customerJson(c);
+      if (key && typeof init?.body === 'string') creates.set(key, { body: init.body, answer });
+      if (lost) {
+        const r = lost();
+        lost = null;
+        return r;
+      }
+      return json(answer, 201);
     }
     const c = id ? customers.get(id) : undefined;
     if (!c || c.deleted) return error(404, 'not_found', 'Customer not found.');
@@ -263,6 +280,9 @@ export function fakeCdpCustomers(opts: FakeCdpOptions): FakeCdp {
     customers,
     failNext(count, response) {
       failures = { count, response };
+    },
+    loseNextCreate(answer) {
+      lost = answer;
     },
     block(id) {
       const c = customers.get(id);

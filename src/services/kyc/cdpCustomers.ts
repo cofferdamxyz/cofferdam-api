@@ -29,8 +29,13 @@
  * them once and drops them; Coinbase never returns the SSN, birth date or
  * address. No value enters an error or a log: an error names the field.
  *
+ * **A start** is an empty create under a key derived from the identity, the
+ * same bytes every time, then the capability and the IP on the customer it
+ * answers. A lost answer is tried again as the same request and finds the same
+ * customer (the Sandbox, 2026-11-30: one key, one customer, concurrently too).
+ *
  * **The end user's IP** goes on `compliance.requesterIpAddress` with every
- * create and update, from the live request; the plane keeps no copy (ask C4).
+ * update, from the live request; the plane keeps no copy (ask C4).
  *
  * **Statuses.** `active` → approved; `inactive` → blocked (final, no reason
  * shown); `pending` with a requirement `rejected` → retry; any other
@@ -75,6 +80,9 @@ export const CDP_CUSTOMERS_LIVE_BASE = 'https://api.cdp.coinbase.com/platform';
 export const CDP_KYC_CAPABILITY = 'transferStablecoin';
 
 export const CDP_CUSTOMERS_TIMEOUT_MS = 15_000;
+
+/** Derived keys tried on a start (each forget within CDP's 24 hours uses one up), then a random one. */
+const START_KEYS = 5;
 
 /** The only paths this adapter may call. */
 const CUSTOMER_PATH = /^\/v2\/customers(?:\/customer_[0-9a-f-]{36})?$/;
@@ -535,22 +543,29 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
 
   return {
     id: 'cdp-customers',
+    subject: 'individual',
     dedupesTaxId: false,
 
-    covers(subject, taxIdCountry) {
-      return subject === 'individual' && taxIdCountry === 'US';
+    covers(taxIdCountry) {
+      return taxIdCountry === 'US';
     },
 
-    async start(ctx) {
+    async start(req, ctx) {
+      if (req.input !== undefined) throw new KycInputError('bad_fields', ['form']);
       const ip = requesterIp(ctx);
-      const { status, parsed } = await request('POST', '/v2/customers', {
-        type: 'individual',
-        individual: {},
-        capabilities: capabilities(),
-        compliance: { requesterIpAddress: ip },
-      }, ctx.idempotencyKey).catch(refusal);
-      if (status === 404) throw new KycProviderError('CDP answered 404 to a customer create');
-      return viewOfCustomer(parsed);
+      for (let n = 0; n <= START_KEYS; n++) {
+        // The create is the same bytes every time and carries nothing of the person, so a kept key always fits it and
+        // answers the customer an earlier try made; the capability and the IP follow on that customer.
+        const key = n < START_KEYS ? await req.idempotencyKey(n) : crypto.randomUUID();
+        const made = await request('POST', '/v2/customers', { type: 'individual', individual: {} }, key);
+        const id = stringField(made.parsed, 'customerId');
+        if (made.status === 404 || !id || !CUSTOMER_ID.test(id)) throw new KycProviderError('CDP answered a create without a customer');
+        const asked = await request('PUT', `/v2/customers/${id}`, { capabilities: capabilities(), compliance: { requesterIpAddress: ip } }).catch(refusal);
+        // A key answers a since-deleted customer for CDP's idempotency window: the next one.
+        if (asked.status === 404) continue;
+        return sameCustomer(id, viewOfCustomer(asked.parsed));
+      }
+      throw new KycProviderError('CDP opened no customer');
     },
 
     async submit(profileId: string, input: unknown, ctx: KycRequestContext, hooks?: KycSubmitHooks) {

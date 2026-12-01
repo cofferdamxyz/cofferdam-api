@@ -63,7 +63,8 @@ function stubAdapter(id: 'pods-hosted' | 'avenia-mxn', country: string) {
   const adapter: KycAdapter = {
     id,
     dedupesTaxId: true,
-    covers: (subject, c) => subject === 'individual' && c === country,
+    subject: 'individual',
+    covers: (c) => c === country,
     start: () => {
       const profileId = `${id}-${++n}`;
       statuses.set(profileId, 'pending');
@@ -174,6 +175,37 @@ describe('the record of rule 2', () => {
     w.cdp.customers.get(first.record.profileId)!.deleted = true;
     const again = await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'US' }, CTX);
     expect(again.record.profileId).not.toBe(first.record.profileId);
+  });
+
+  it('refuses, and leaves alone, a profile another identity holds', async () => {
+    const w = world();
+    const a = await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'BR' }, CTX);
+    w.pods.set(a.record.profileId, 'approved');
+    // A provider that reuses profiles by tax id answers Alice's to Bob.
+    w.pods.adapter.start = () => Promise.resolve({ profileId: a.record.profileId, status: 'approved', next: { kind: 'none' } });
+    await expect(startKyc(w.deps, BOB, { subject: 'individual', taxIdCountry: 'BR' }, CTX)).rejects.toMatchObject({ code: 'tax_id_in_use' });
+    expect(w.pods.removed).toEqual([]);
+    expect(await w.deps.store.get(BOB)).toBeNull();
+    expect(await checkAward(w.deps, ALICE)).toMatchObject({ ok: true });
+  });
+
+  it('gives a start what the person sent with it, for a provider that needs it, and keeps nothing', async () => {
+    const w = world();
+    const seen: unknown[] = [];
+    const start = w.pods.adapter.start.bind(w.pods.adapter);
+    w.pods.adapter.start = async (req, ctx) => {
+      seen.push(req.input, req.taxIdCountry, await req.idempotencyKey(0), await req.idempotencyKey(0), await req.idempotencyKey(1));
+      return start(req, ctx);
+    };
+    await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'br', input: { taxId: 'magic' } }, CTX);
+    const [input, country, k0, again, k1] = seen;
+    expect([input, country]).toEqual([{ taxId: 'magic' }, 'BR']);
+    expect(k0).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(again).toBe(k0);
+    expect(k1).not.toBe(k0);
+    await startKyc(w.deps, BOB, { subject: 'individual', taxIdCountry: 'BR' }, CTX);
+    expect(seen[7]).not.toBe(k0);
+    expect(JSON.stringify(w.db.prepare('SELECT * FROM kyc_records').all())).not.toContain('magic');
   });
 
   it('replaces a pending profile at another provider, deleting it there, but never an approved one', async () => {
@@ -307,6 +339,9 @@ describe('a block the record has not seen yet', () => {
     await w.deps.store.put(ALICE, { adapter: 'cdp-customers', profileId: 'customer_x', status: 'approved', taxIdCountry: 'US', updatedAt: 2 });
     expect(await w.deps.store.remove(ALICE)).toBe(false);
     expect(w.db.prepare('SELECT status, adapter FROM kyc_records WHERE identity = ?').get(ALICE)).toEqual({ status: 'blocked', adapter: 'retired-adapter' });
+    expect((await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'US' }, CTX)).record.status).toBe('blocked');
+    expect(await checkAward(w.deps, ALICE)).toEqual({ ok: false, reason: 'blocked' });
+    expect(w.cdp.seen).toHaveLength(0);
   });
 });
 

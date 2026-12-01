@@ -68,7 +68,7 @@ export function kycRouter(adapters: readonly KycAdapter[]): KycRouter {
     adapterFor(subject, taxIdCountry) {
       const country = normalizeCountry(taxIdCountry);
       if (!country) return null;
-      return adapters.find((a) => a.covers(subject, country)) ?? null;
+      return adapters.find((a) => a.subject === subject && a.covers(country)) ?? null;
     },
     byId(id) {
       return adapters.find((a) => a.id === id) ?? null;
@@ -164,6 +164,22 @@ async function freshBeforeDelete(deps: KycDeps, identity: string, current: KycRe
 export interface StartInput {
   subject: KycSubject;
   taxIdCountry: string;
+  /** For an adapter whose provider needs something of the person to start; validated, sent and dropped there. */
+  input?: unknown;
+}
+
+/**
+ * A UUID v4 from the adapter, the country, the identity's keyed hash and n: a
+ * start whose answer was lost, the object's memory with it, is the same
+ * request to the provider when it is tried again, and nothing is stored for
+ * it. The provider sees a hash of a keyed hash.
+ */
+async function startKey(adapter: KycAdapterId, country: string, identity: string, n: number): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`cofferdam-kyc-start-v1\u0000${adapter}\u0000${country}\u0000${identity}\u0000${n}`)));
+  d[6] = (d[6]! & 0x0f) | 0x40;
+  d[8] = (d[8]! & 0x3f) | 0x80;
+  const h = hex(d.slice(0, 16).buffer);
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
 /**
@@ -196,19 +212,11 @@ export async function startKyc(deps: KycDeps, identity: string, input: StartInpu
     // Best effort: the abandoned profile holds the person's data at its provider.
     await old?.remove?.(current.profileId).catch(() => undefined);
   }
-  const view = await adapter.start(ctx);
-  let saved: KycOutcome;
-  try {
-    saved = await save(deps, identity, adapter.id, country, view);
-  } catch (err) {
-    // No record points at the profile just opened: it goes, best effort, rather than stay orphaned.
-    await adapter.remove?.(view.profileId).catch(() => undefined);
-    throw err;
-  }
-  if (saved.record.profileId !== view.profileId || (saved.record.status === 'blocked' && view.status !== 'blocked')) {
-    await adapter.remove?.(view.profileId).catch(() => undefined);
-  }
-  return saved;
+  const view = await adapter.start({ taxIdCountry: country, input: input.input, idempotencyKey: (n) => startKey(adapter.id, country, identity, n) }, ctx);
+  // A provider that reuses a profile by tax id answers the one another identity holds: refused, and left alone.
+  const holder = await deps.store.identityOf(adapter.id, view.profileId);
+  if (holder && holder !== identity) throw new KycInputError('tax_id_in_use');
+  return save(deps, identity, adapter.id, country, view);
 }
 
 /**

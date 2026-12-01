@@ -8,7 +8,7 @@
  * opens a hosted page, shows our form, or does nothing. The whole surface is a
  * 404 unless `KYC_ENABLED` is exactly `"true"` (off in `wrangler.jsonc`).
  *
- *   POST /v1/kyc/start    fast   { account, taxIdCountry, subject?, locale? }
+ *   POST /v1/kyc/start    fast   { account, taxIdCountry, subject?, locale?, form? }   slow with a form, for a provider that needs one to start
  *   POST /v1/kyc/status   fast   { account }
  *   POST /v1/kyc/reset    fast   { account, locale? }
  *   POST /v1/kyc/submit   slow   { account, form }       the form passes through and is never kept
@@ -18,7 +18,8 @@
  *   Authorization: DPoP csa1:…  + DPoP: <proof>     device-bound (v2) only: no v1 bearer token
  *
  * Order: the flag, the global brake, the per-IP ceiling, the body, the session
- * pinned to the body's account (never the path, so no request line names it),
+ * pinned to the body's account (never the path, so no request line names it)
+ * and to the chain the environment serves,
  * the on-chain High check (live on a slow route, remembered five minutes on a
  * fast one), the per-account bucket (account addresses are public), then
  * `KycDO`. The end user's IP is `CF-Connecting-IP`, passed to the provider
@@ -34,6 +35,7 @@ import { Hono, type Context } from 'hono';
 import { getAddress, isAddress, type Address } from 'viem';
 
 import type { Env } from '../env.js';
+import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
@@ -67,6 +69,12 @@ type KycContext = Context<{ Bindings: Env }>;
 export const KYC_MAX_BODY = 8 * 1024;
 export const KYC_MAX_WEBHOOK = 64 * 1024;
 
+/** Base mainnet, unless the environment is one the Sandbox is allowed in: a testnet key never opens a production record. */
+const sessionChain = (env: Env) => (env.ENVIRONMENT === 'development' || env.ENVIRONMENT === 'staging' ? BASE_SEPOLIA_CHAIN_ID : 8453);
+
+/** Our own faults, not the request's. */
+const SERVER_FAULTS = new Set(['unknown_adapter', 'bad_identity', 'bad_profile']);
+
 const log = (fields: Record<string, unknown>) => console.log(JSON.stringify({ kind: 'kyc', ...fields }));
 const errorName = (err: unknown) => (err instanceof Error ? err.name : typeof err);
 
@@ -78,6 +86,8 @@ async function overLimit(rl: RateLimit | undefined, key: string): Promise<boolea
     return false;
   }
 }
+
+const isForm = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
 const rateLimited = (c: KycContext) => c.json({ ok: false, error: 'rate_limited', retryAfterSeconds: 60 }, 429);
 
@@ -146,7 +156,7 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     return check;
   }
 
-  async function admit(c: KycContext, tier: SessionTier, keys: readonly string[], write: boolean): Promise<Admitted | Response> {
+  async function admit(c: KycContext, tierOf: SessionTier | ((body: Record<string, unknown>) => SessionTier), keys: readonly string[], write: boolean): Promise<Admitted | Response> {
     if (await overLimit(c.env.KYC_GLOBAL_RL, 'kyc:global')) return rateLimited(c);
     const ip = c.req.header('cf-connecting-ip');
     if (ip && (await overLimit(c.env.KYC_IP_RL, `kyc-ip:${ip}`))) return rateLimited(c);
@@ -164,6 +174,7 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
       return c.json({ ok: false, error: 'bad_request' }, 400);
     }
     const account: Address = getAddress(body.account);
+    const tier = typeof tierOf === 'function' ? tierOf(body) : tierOf;
 
     const result = await checkSession(
       { env: c.env, authorization: c.req.header('authorization'), proof: c.req.header('dpop'), method: c.req.method, url: c.req.url },
@@ -172,6 +183,7 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     if (isRefusal(result)) return c.json(result.body, result.status);
     // No client predates device-bound sessions here, and a form carries an SSN: a bearer token never opens it.
     if (result.tier === 'legacy') return c.json({ ok: false, error: 'attestation_rejected', message: 'a device-bound session is required' }, 401);
+    if (result.session.chainId !== sessionChain(c.env)) return c.json({ ok: false, error: 'attestation_rejected', reason: 'chain' }, 401);
     const check = await authority(c.env, result.session, tier === 'slow');
     if (check.status === 'check_failed') return c.json({ ok: false, error: 'authority_check_unavailable' }, 503);
     if (check.status !== 'active' || check.tier !== TIER.High) return c.json({ ok: false, error: 'attestation_rejected', reason: 'authority' }, 401);
@@ -188,7 +200,8 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     return { identity, port, body, ctx: { ...(ip ? { requesterIp: ip } : {}), ...(typeof body.locale === 'string' ? { locale: body.locale } : {}) } };
   }
 
-  function failure(c: KycContext, op: string, f: KycFailure): Response {
+  function failure(c: KycContext, op: string, failed: KycFailure): Response {
+    const f: KycFailure = failed.error === 'input' && SERVER_FAULTS.has(failed.code) ? { ok: false, error: 'unavailable', name: failed.code } : failed;
     if (f.error === 'input') {
       log({ op, refused: f.code, ...(f.detail ? { detail: f.detail } : {}) });
       return c.json({ ok: false, error: f.code, ...(f.fields.length ? { fields: f.fields } : {}), ...(f.detail ? { detail: f.detail } : {}) }, INPUT_STATUS[f.code] ?? 400);
@@ -203,7 +216,7 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     return c.json({ ok: true, ...r.answer });
   }
 
-  /** The object's answer, finished even if the phone hangs up, so a started profile is always recorded. */
+  /** The object's answer, given the Worker's time to finish if the phone hangs up (a start cut short is found again by the next). */
   async function call<T>(c: KycContext, op: string, p: Promise<T>): Promise<T | KycFailure> {
     const settled = p.catch((err: unknown) => {
       // The object did not answer (an RPC error): its name only.
@@ -219,11 +232,14 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
   }
 
   routes.post('/start', async (c) => {
-    const a = await admit(c, 'fast', ['taxIdCountry', 'subject', 'locale'], true);
+    // A form carries what a submit does, so it steps up as a submit does.
+    const a = await admit(c, (body) => (body.form === undefined ? 'fast' : 'slow'), ['taxIdCountry', 'subject', 'locale', 'form'], true);
     if (a instanceof Response) return a;
-    const { taxIdCountry, subject = 'individual' } = a.body;
-    if (typeof taxIdCountry !== 'string' || (subject !== 'individual' && subject !== 'company')) return c.json({ ok: false, error: 'bad_request' }, 400);
-    return reply(c, 'start', await call(c, 'start', a.port.start(a.identity, { subject, taxIdCountry }, a.ctx)));
+    const { taxIdCountry, subject = 'individual', form } = a.body;
+    if (typeof taxIdCountry !== 'string' || (subject !== 'individual' && subject !== 'company') || (form !== undefined && !isForm(form))) {
+      return c.json({ ok: false, error: 'bad_request' }, 400);
+    }
+    return reply(c, 'start', await call(c, 'start', a.port.start(a.identity, { subject, taxIdCountry, ...(form === undefined ? {} : { form: JSON.stringify(form) }) }, a.ctx)));
   });
 
   routes.post('/status', async (c) => {
@@ -242,7 +258,7 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     const a = await admit(c, 'slow', ['form', 'locale'], true);
     if (a instanceof Response) return a;
     const { form } = a.body;
-    if (!form || typeof form !== 'object' || Array.isArray(form)) return c.json({ ok: false, error: 'bad_request' }, 400);
+    if (!isForm(form)) return c.json({ ok: false, error: 'bad_request' }, 400);
     return reply(c, 'submit', await call(c, 'submit', a.port.submit(a.identity, JSON.stringify(form), a.ctx)));
   });
 
@@ -262,6 +278,10 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     const source = c.req.param('source');
     const id = Object.hasOwn(WEBHOOK_ADAPTERS, source) ? WEBHOOK_ADAPTERS[source] : undefined;
     if (!id) return c.json({ ok: false, error: 'not_found' }, 404);
+    // Buckets of their own, so a flood of deliveries takes nothing from the people's.
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip && (await overLimit(c.env.KYC_IP_RL, `kyc-webhook-ip:${ip}`))) return rateLimited(c);
+    if (await overLimit(c.env.KYC_GLOBAL_RL, 'kyc-webhook:global')) return rateLimited(c);
     const port = deps.port(c.env);
     let adapter: KycAdapter | undefined;
     try {

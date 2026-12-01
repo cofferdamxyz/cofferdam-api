@@ -3,8 +3,10 @@
 
 /**
  * KYC's switches, adapters and identity key, from the env (workspace decision
- * 0103 rules 2 and 9). A new provider is an adapter here, with its webhook's
- * name in `WEBHOOK_ADAPTERS` when it has one; no route and no column changes.
+ * 0103 rules 2 and 9). A new provider is an adapter here, with its id in
+ * `KYC_ADAPTER_IDS` and its webhook's name in `WEBHOOK_ADAPTERS` when it has
+ * one. No route or column changes for a hosted page, a provider that needs a
+ * tax id to start (`/start` takes a `form`), or an API form.
  */
 
 import type { Env } from '../../env.js';
@@ -37,10 +39,11 @@ export async function kycDepsOf(env: Env, store: KycStore): Promise<KycDeps> {
 }
 
 /** The one object that holds every record, or null while `KYC_DO` is unbound. */
-export function kycPortOf(env: Pick<Env, 'KYC_DO'>): KycPort | null {
+export function kycPortOf(env: Pick<Env, 'KYC_DO' | 'ENVIRONMENT'>): KycPort | null {
   const ns = env.KYC_DO;
   if (!ns) return null;
-  const stub = () => ns.get(ns.idFromName('kyc'));
+  // Named by environment, so no Sandbox row outlives the production cut.
+  const stub = () => ns.get(ns.idFromName(`kyc:${env.ENVIRONMENT}`));
   return {
     start: (identity, input, ctx) => stub().start(identity, input, ctx),
     submit: (identity, form, ctx) => stub().submit(identity, form, ctx),

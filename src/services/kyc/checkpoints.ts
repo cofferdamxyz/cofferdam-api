@@ -16,6 +16,9 @@
  *   `docs/runbooks/escrow-clearance-build.md`, step 4), for a worker cleared
  *   by KYC. A bound passport is the signer's other ground and not this one.
  *
+ * `account` is the canonical account the caller's session was pinned to: never
+ * an escrow's one-time address (decision 0059), never one a client sent.
+ *
  * Never in the relay (`/v1/aa/user-operation`): it carries any op of any
  * account, and rule 2 asks for KYC nowhere else.
  */

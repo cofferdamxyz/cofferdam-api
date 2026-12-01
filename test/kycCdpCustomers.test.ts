@@ -49,11 +49,15 @@ function setup(overrides: Partial<CdpCustomersConfig> = {}) {
   return { cdp, adapter };
 }
 
+/** A start as the core makes it, under one identity's keys. */
+const start = (adapter: KycAdapter, ip = IP, input?: unknown) =>
+  adapter.start({ taxIdCountry: 'US', input, idempotencyKey: (n) => Promise.resolve(`00000000-0000-4000-8000-00000000000${n}`) }, { requesterIp: ip });
+
 const w9 = { isExemptBackupWithholding: false, edeliveryConsent: true, acceptedAt: ISO_NOW };
 const tos = [{ versionId: TOS_VERSION, language: 'en', acceptedAt: ISO_NOW }];
 
 async function approved(adapter: KycAdapter) {
-  const started = await adapter.start({ requesterIp: IP });
+  const started = await start(adapter);
   await adapter.submit!(started.profileId, { individual: magicIndividual('approve'), taxAttestation: w9 }, { requesterIp: IP });
   return adapter.submit!(started.profileId, { tosAcceptances: tos }, { requesterIp: IP });
 }
@@ -61,18 +65,14 @@ async function approved(adapter: KycAdapter) {
 describe('cdp-customers: the flow', () => {
   it('opens a customer asking for transferStablecoin alone, with the end user IP, and lists the form', async () => {
     const { cdp, adapter } = setup();
-    const view = await adapter.start({ requesterIp: IP });
+    const view = await start(adapter);
     expect(view.status).toBe('pending');
     expect(view.profileId).toMatch(/^customer_[0-9a-f-]{36}$/);
-    const create = cdp.seen[0]!;
-    expect(create.method).toBe('POST');
-    expect(create.body).toEqual({
-      type: 'individual',
-      individual: {},
-      capabilities: { transferStablecoin: { requested: true } },
-      compliance: { requesterIpAddress: IP },
-    });
-    expect(create.headers['x-idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
+    const [create, ask] = cdp.seen;
+    // The create carries nothing of the person, not even the IP, and the identity's own key.
+    expect([create!.method, create!.body]).toEqual(['POST', { type: 'individual', individual: {} }]);
+    expect(create!.headers['x-idempotency-key']).toBe('00000000-0000-4000-8000-000000000000');
+    expect([ask!.method, ask!.body]).toEqual(['PUT', { capabilities: { transferStablecoin: { requested: true } }, compliance: { requesterIpAddress: IP } }]);
     expect(view.next.kind).toBe('form');
     if (view.next.kind !== 'form') return;
     expect(view.next.fields.map((f) => f.key)).toContain('fullSsn');
@@ -84,7 +84,7 @@ describe('cdp-customers: the flow', () => {
 
   it('approves with the approve values, the W-9 and the ToS shown from its URL', async () => {
     const { cdp, adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const afterFields = await adapter.submit!(started.profileId, { individual: magicIndividual('approve'), taxAttestation: w9 }, { requesterIp: IP });
     expect(afterFields.status).toBe('pending');
     expect(afterFields.next).toEqual({ kind: 'form', fields: [], terms: [{ versionId: TOS_VERSION, languages: ['en'], url: TOS_URL }], taxForms: [] });
@@ -92,7 +92,7 @@ describe('cdp-customers: the flow', () => {
     expect(done).toEqual({ profileId: started.profileId, status: 'approved', next: { kind: 'none' } });
     expect(await adapter.status(started.profileId)).toEqual(done);
 
-    const put = cdp.seen.find((r) => r.method === 'PUT')!;
+    const put = cdp.seen.find((r) => r.method === 'PUT' && r.body?.individual)!;
     expect(put.body).toMatchObject({
       capabilities: { transferStablecoin: { requested: true } },
       individual: { fullSsn: '000-00-0000', address: { countryCode: 'US', state: 'MA' } },
@@ -105,7 +105,7 @@ describe('cdp-customers: the flow', () => {
 
   it('with the W-9 flag off, refuses an attestation and the capability stays pending on the W-9', async () => {
     const { adapter } = setup({ taxAttestation: false });
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     await expect(adapter.submit!(started.profileId, { individual: magicIndividual('approve'), taxAttestation: w9 }, { requesterIp: IP })).rejects.toMatchObject({
       code: 'tax_attestation_disabled',
     });
@@ -117,7 +117,7 @@ describe('cdp-customers: the flow', () => {
 
   it('a decline is retry with the rejected fields, and a passing SSN with a new W-9 approves', async () => {
     const { adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const declined = await adapter.submit!(
       started.profileId,
       { individual: { ...magicIndividual('approve'), fullSsn: '000-00-0001' }, taxAttestation: w9, tosAcceptances: tos },
@@ -134,7 +134,7 @@ describe('cdp-customers: the flow', () => {
 
   it('a block is blocked, final, and shows nothing to do', async () => {
     const { adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const view = await adapter.submit!(started.profileId, { individual: magicIndividual('block'), taxAttestation: w9 }, { requesterIp: IP });
     expect(view).toEqual({ profileId: started.profileId, status: 'blocked', next: { kind: 'none' } });
     const after = await adapter.submit!(started.profileId, { individual: { fullSsn: '000-00-0000' }, taxAttestation: w9 }, { requesterIp: IP });
@@ -237,17 +237,17 @@ describe('cdp-customers: the form', () => {
 
   it('refuses a submit without the end user IP before any request', async () => {
     const { cdp, adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const n = cdp.seen.length;
     await expect(adapter.submit!(started.profileId, { individual: { email: 'magic-approve@example.com' } }, {})).rejects.toMatchObject({ code: 'requester_ip_required' });
-    await expect(adapter.start({ requesterIp: '10.0.0.999' })).rejects.toMatchObject({ code: 'requester_ip_required' });
+    await expect(start(adapter, '10.0.0.999')).rejects.toMatchObject({ code: 'requester_ip_required' });
     expect(cdp.seen.length).toBe(n);
-    expect((await adapter.start({ requesterIp: '2001:db8::1' })).status).toBe('pending');
+    expect((await start(adapter, '2001:db8::1')).status).toBe('pending');
   });
 
   it('runs beforeSend after validation and before the request, and stops on its throw', async () => {
     const { cdp, adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const n = cdp.seen.length;
     const seen: (string | null)[] = [];
     await expect(
@@ -297,23 +297,62 @@ describe('cdp-customers: transport', () => {
   it('resends a 5xx once under the same idempotency key', async () => {
     const { cdp, adapter } = setup();
     cdp.failNext(1, () => new Response('{"errorType":"internal_server_error","errorMessage":"x"}', { status: 500 }));
-    const view = await adapter.start({ requesterIp: IP });
+    const view = await start(adapter);
     expect(view.status).toBe('pending');
     const posts = cdp.seen.filter((r) => r.method === 'POST');
     expect(posts).toHaveLength(2);
     expect(posts[0]!.headers['x-idempotency-key']).toBe(posts[1]!.headers['x-idempotency-key']);
   });
 
+  it('finds the customer of a start whose answer was lost, however it was lost, from any IP', async () => {
+    const answers: [string, () => Response][] = [
+      ['a 5xx', () => new Response('{}', { status: 503 })],
+      ['a 409 in progress', () => new Response('{"errorType":"x"}', { status: 409 })],
+      ['an unreadable success', () => new Response('<html>', { status: 201 })],
+      ['a 401', () => new Response('{}', { status: 401 })],
+    ];
+    for (const [name, answer] of answers) {
+      const { cdp, adapter } = setup();
+      cdp.loseNextCreate(answer);
+      await start(adapter).catch(() => undefined);
+      const view = await start(adapter, '203.0.113.99');
+      expect([name, cdp.customers.size, [...cdp.customers.keys()]]).toEqual([name, 1, [view.profileId]]);
+    }
+    // The same when the create was answered and the capability was not.
+    const { cdp, adapter } = setup();
+    const first = await start(adapter);
+    expect((await start(adapter)).profileId).toBe(first.profileId);
+    expect(cdp.customers.size).toBe(1);
+  });
+
+  it('opens a new customer once the old one is deleted, past the derived keys too', async () => {
+    const { cdp, adapter } = setup();
+    const ids = new Set<string>();
+    for (let n = 0; n < 8; n++) {
+      const { profileId } = await start(adapter);
+      ids.add(profileId);
+      await adapter.remove!(profileId);
+    }
+    expect(ids.size).toBe(8);
+    expect(cdp.problems).toEqual([]);
+  });
+
+  it('needs nothing of the person to start', async () => {
+    const { cdp, adapter } = setup();
+    await expect(start(adapter, IP, { fullSsn: '000-00-0000' })).rejects.toMatchObject({ code: 'bad_fields', fields: ['form'] });
+    expect(cdp.seen).toHaveLength(0);
+  });
+
   it('refuses a redirect rather than follow it with the form', async () => {
     const { cdp, adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     cdp.failNext(2, () => new Response(null, { status: 307, headers: { location: 'https://elsewhere.example/' } }));
     await expect(adapter.submit!(started.profileId, { individual: { email: 'magic-approve@example.com' } }, { requesterIp: IP })).rejects.toMatchObject({ errorType: 'redirect' });
   });
 
   it('turns a 400 into provider_refused with the error type only', async () => {
     const { adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const err = await adapter.submit!(started.profileId, { tosAcceptances: [{ versionId: TOS_VERSION, language: 'fr', acceptedAt: ISO_NOW }] }, { requesterIp: IP }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(KycInputError);
     expect(err).toMatchObject({ code: 'provider_refused', detail: 'unsupported_tos_language' });
@@ -323,7 +362,7 @@ describe('cdp-customers: transport', () => {
   it('an error from CDP names its status and type, never its message', async () => {
     const { cdp, adapter } = setup();
     cdp.failNext(2, () => new Response('{"errorType":"unauthorized","errorMessage":"key b414 is wrong"}', { status: 401 }));
-    const err = await adapter.start({ requesterIp: IP }).catch((e: unknown) => e);
+    const err = await start(adapter).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(CdpApiError);
     expect((err as CdpApiError).errorMessage).toBe(''); // not even on the non-enumerable property
     expect(inspect(err, { showHidden: true })).not.toContain('b414');
@@ -331,7 +370,7 @@ describe('cdp-customers: transport', () => {
 
   it('a 409 or 422 on a write is provider_refused too', async () => {
     const { cdp, adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     cdp.failNext(1, () => new Response('{"errorType":"idempotency_error","errorMessage":"000-00-0000"}', { status: 422 }));
     await expect(adapter.submit!(started.profileId, { individual: { email: 'magic-approve@example.com' } }, { requesterIp: IP })).rejects.toMatchObject({
       code: 'provider_refused',
@@ -341,10 +380,17 @@ describe('cdp-customers: transport', () => {
 
   it('refuses an answer about another customer than the one asked for', async () => {
     const { cdp, adapter } = setup();
-    const started = await adapter.start({ requesterIp: IP });
+    const started = await start(adapter);
     const other = { customerId: 'customer_00000000-0000-4000-8000-000000000000', capabilities: { transferStablecoin: { requested: true, status: 'active' } }, requirements: null };
     cdp.failNext(1, () => new Response(JSON.stringify(other), { status: 200 }));
     await expect(adapter.status(started.profileId)).rejects.toBeInstanceOf(KycProviderError);
+    // Nor on a start's second call: the create answers one customer, the update another.
+    const inner = cdp.fetchFn;
+    const swapped = cdpCustomersAdapter(
+      { apiKeyId: KEY_ID, apiKeySecret: key.apiKeySecret, baseUrl: CDP_CUSTOMERS_SANDBOX_BASE, webhookSecrets: [], taxAttestation: false, allowLive: false },
+      { now: () => NOW_MS, fetch: ((u: string, i: RequestInit) => (i.method === 'PUT' ? Promise.resolve(new Response(JSON.stringify(other))) : inner(u, i))) as typeof fetch },
+    );
+    await expect(start(swapped)).rejects.toBeInstanceOf(KycProviderError);
   });
 });
 
@@ -390,9 +436,9 @@ describe('cdp-customers: configuration', () => {
 
   it('covers US individuals only', () => {
     const { adapter } = setup();
-    expect(adapter.covers('individual', 'US')).toBe(true);
-    expect(adapter.covers('company', 'US')).toBe(false);
-    expect(adapter.covers('individual', 'BR')).toBe(false);
+    expect(adapter.subject).toBe('individual');
+    expect(adapter.covers('US')).toBe(true);
+    expect(adapter.covers('BR')).toBe(false);
     expect(adapter.dedupesTaxId).toBe(false);
   });
 });

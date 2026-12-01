@@ -50,10 +50,22 @@ export interface KycRequestContext {
   requesterIp?: string;
   /** BCP 47, for a hosted page or a document's translation. */
   locale?: string;
-  /** Where a hosted page sends the person back: the plane's choice, never the client's. */
-  returnUrl?: string;
-  /** Reused when a start whose answer never came is tried again, so the provider opens one profile, not two. */
-  idempotencyKey?: string;
+}
+
+export interface KycStartRequest {
+  taxIdCountry: string;
+  /**
+   * What the person gave with the start, for a provider that needs a tax id or
+   * an email to open its page (the route takes it on the slow tier). Validated,
+   * sent and dropped by the adapter; one that needs none refuses it.
+   */
+  input?: unknown;
+  /**
+   * The identity's n-th idempotency key with this adapter and country: the same
+   * on every try, whatever was lost in between, so the provider opens one
+   * profile. The next n is for a key whose profile was since deleted.
+   */
+  idempotencyKey(n: number): Promise<string>;
 }
 
 /** A Terms of Service document the person must read before accepting it (CDP: `requirements.tos.tosVersions[]`). */
@@ -110,10 +122,12 @@ export interface KycSubmitHooks {
 
 export interface KycAdapter {
   readonly id: KycAdapterId;
-  /** Whether this adapter checks a subject whose tax id is from this country. */
-  covers(subject: KycSubject, taxIdCountry: string): boolean;
-  /** Opens a profile at the provider and says what the person does next. */
-  start(ctx: KycRequestContext): Promise<KycView>;
+  /** The one subject it checks: the record names the adapter alone, so a person's and a company's check are two adapters. */
+  readonly subject: KycSubject;
+  /** Whether this adapter checks a tax id from this country. */
+  covers(taxIdCountry: string): boolean;
+  /** Opens the identity's profile at the provider, or finds the one an earlier try opened, and says what the person does next. */
+  start(req: KycStartRequest, ctx: KycRequestContext): Promise<KycView>;
   /**
    * Relays the person's fields to the provider (API-capture adapters only,
    * 0103 question 15). The input is validated, sent and dropped; nothing of it

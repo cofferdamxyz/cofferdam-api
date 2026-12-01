@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * `KycDO`: one SQLite-backed Durable Object, `kyc`, with every KYC record
+ * `KycDO`: one SQLite-backed Durable Object per environment, with every KYC record
  * (workspace decision 0103 rules 2 and 9). One object, not one per identity,
  * so a provider's profile and a uniqueness tag belong to one identity; calls
  * for one identity run one at a time (`kyc/engine.ts`). It stores
@@ -14,8 +14,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env.js';
 import { kycDepsOf } from './kyc/config.js';
-import type { CheckpointResult, StartInput } from './kyc/core.js';
-import { createKycEngine, type Checkpoint, type KycFailure, type KycPort, type KycReply } from './kyc/engine.js';
+import type { CheckpointResult } from './kyc/core.js';
+import { createKycEngine, type Checkpoint, type KycFailure, type KycPort, type KycReply, type KycStartInput } from './kyc/engine.js';
 import { migrateKycTables, sqlKycStore } from './kyc/store.js';
 import type { KycAdapterId, KycRequestContext } from './kyc/types.js';
 
@@ -30,7 +30,7 @@ export class KycDO extends DurableObject<Env> implements KycPort {
     this.#engine = createKycEngine(() => kycDepsOf(this.env, sqlKycStore(this.ctx.storage.sql)));
   }
 
-  async start(identity: string, input: StartInput, ctx: KycRequestContext): Promise<KycReply> {
+  async start(identity: string, input: KycStartInput, ctx: KycRequestContext): Promise<KycReply> {
     return this.#engine.start(identity, input, ctx);
   }
 

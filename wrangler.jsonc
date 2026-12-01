@@ -70,8 +70,13 @@
     "AA_MAINNET_TEST_RELAY": "false",
     // KYC (workspace decision 0103; src/routes/kyc.ts): both off. KYC_ENABLED
     // opens /v1/kyc/* for exactly "true"; KYC_ENFORCEMENT makes the funding and
-    // award checkpoints refuse (nothing calls them yet). KYC_CDP_TAX_ATTESTATION
-    // and KYC_UNIQUENESS_ENABLED stay unset: the founder's (0103 questions 15, 16).
+    // award checkpoints refuse (nothing calls them yet). The founder ruled
+    // KYC_CDP_TAX_ATTESTATION "true" for staging only (2026-11-30); he adds it
+    // with KYC_ENABLED, since the production cut changes ENVIRONMENT in this
+    // file and would inherit it: the cut deletes it, the code refuses it
+    // outside development and staging, and test/kycRoutes.test.ts fails on it
+    // here beside any other ENVIRONMENT. KYC_UNIQUENESS_ENABLED stays unset
+    // (0103 question 16).
     "KYC_ENABLED": "false",
     "KYC_ENFORCEMENT": "false",
     // Who signs the relay and the handle registrar (workspace decision 0090,

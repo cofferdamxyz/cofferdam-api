@@ -16,7 +16,9 @@
  * can also change its listings for at most five minutes. The Vault mirror
  * (`routes/vault.ts`, workspace decision 0081) uses it too: it moves sealed
  * bytes the plane cannot read, so a revoked device gains at most five minutes
- * over objects it already holds. Nothing else uses it: the bind-bundle pickup,
+ * over objects it already holds. So do the attachment tokens and KYC's fast
+ * routes (`routes/kyc.ts`: a status and which fields are due, never a form;
+ * its slow routes read Base live). Nothing else uses it: the bind-bundle pickup,
  * `verify-attestation` and anything that moves funds keep reading Base live.
  *
  * Two levels: this isolate's map, then the data centre's Cache API (shared by
