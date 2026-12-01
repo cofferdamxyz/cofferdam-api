@@ -25,7 +25,7 @@ import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import { createOnrampClient, ONRAMP_CAP_CENTS, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
-import { destinationVerifierOf, type DestinationClaim } from '../src/services/onramp/destination.js';
+import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
 import { followOrder, migrateOnrampTables, ONRAMP_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, type OnrampSql } from '../src/services/onramp/store.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
@@ -153,10 +153,10 @@ function fakeOnramp() {
   return { seen, state, fetchFn };
 }
 
-function harness(opts: { env?: Partial<Env>; authority?: AuthorityCheck; verifier?: 'none' | ((c: DestinationClaim) => Promise<boolean>); deps?: Partial<OnrampRouteDeps> } = {}) {
+function harness(opts: { env?: Partial<Env>; authority?: AuthorityCheck; verifier?: 'none' | ((c: RampClaim) => Promise<boolean>); deps?: Partial<OnrampRouteDeps> } = {}) {
   const cdp = fakeOnramp();
   const store = memoryStore();
-  const claims: DestinationClaim[] = [];
+  const claims: RampClaim[] = [];
   const seenProofs = new Set<string>();
   const replay: ReplayStore = {
     claim(jkt, k) {
@@ -174,14 +174,16 @@ function harness(opts: { env?: Partial<Env>; authority?: AuthorityCheck; verifie
     store: () => store,
     client: (config) => createOnrampClient(config, { fetch: cdp.fetchFn, now: () => NOW }),
     destination: () =>
-      verify === 'none'
-        ? null
-        : {
-            verify: (c) => {
-              claims.push(c);
-              return verify ? verify(c) : Promise.resolve(true);
+      Promise.resolve(
+        verify === 'none'
+          ? null
+          : {
+              verify: async (c) => {
+                claims.push(c);
+                return { proven: verify ? await verify(c) : true, reason: 'no_proof' } as RampVerdict;
+              },
             },
-          },
+      ),
     ...opts.deps,
   });
   const app = new Hono<{ Bindings: Env }>().route('/v1/onramp', routes);
@@ -286,8 +288,9 @@ describe('the gate', () => {
 describe('the destination', () => {
   it('has no verifier: an order is refused before any call to Coinbase, in every environment', async () => {
     for (const ENVIRONMENT of ['development', 'staging', 'production'] as const) {
-      expect(destinationVerifierOf({ ENVIRONMENT } as Env)).toBeNull();
-      expect(defaultOnrampRouteDeps.destination({ ENVIRONMENT, CDP_ONRAMP_LIVE: 'true' } as Env)).toBeNull();
+      const env = { ENVIRONMENT, CDP_ONRAMP_LIVE: 'true', HANDLES_MAP_KEY: 'a'.repeat(64), HANDLES_DB: {}, WORK_PSEUDONYM_KEY: 'w'.repeat(40) } as unknown as Env;
+      expect(await rampVerifierOf(env)).toBeNull();
+      expect(await defaultOnrampRouteDeps.destination(env)).toBeNull();
     }
     const t = harness({ verifier: 'none' });
     expect(await t.order()).toMatchObject({ status: 503, body: { error: 'destination_proof_unbuilt' } });
@@ -299,9 +302,10 @@ describe('the destination', () => {
   it('is proven for this account and provider, else nothing is asked of Coinbase', async () => {
     const t = harness();
     await t.order({ proof: { any: 1 } });
-    expect(t.claims).toEqual([{ provider: 'cdp-onramp', account: expect.stringMatching(new RegExp(ACCOUNT, 'i')) as unknown, destination: TO, proof: { any: 1 }, now: NOW }]);
+    const { partnerUserRef } = t.cdp.seen[0]!.body!;
+    expect(t.claims).toEqual([{ provider: 'cdp-onramp', providerRef: partnerUserRef, chainId: 8453, test: true, account: expect.stringMatching(new RegExp(ACCOUNT, 'i')) as unknown, destination: TO, proof: { any: 1 }, now: NOW }]);
     const no = harness({ verifier: () => Promise.resolve(false) });
-    expect(await no.order()).toMatchObject({ status: 403, body: { error: 'destination_not_proven' } });
+    expect(await no.order()).toMatchObject({ status: 403, body: { error: 'destination_not_proven', detail: 'no_proof' } });
     // Nothing but true proves it.
     for (const v of ['yes', 1, {}]) expect((await harness({ verifier: () => Promise.resolve(v as unknown as boolean) }).order()).status).toBe(403);
     const broken = harness({ verifier: () => Promise.reject(new Error(`bad ${TO}`)) });
@@ -320,6 +324,52 @@ describe('the destination', () => {
     }
     for (const destination of ['0x12', 'vitalik.eth', 7, undefined]) expect((await t.order({ destination })).status).toBe(400);
     expect(t.claims).toHaveLength(0);
+  });
+});
+
+describe('the staging lane (0100 rule 5: the canonical account, for testing only)', () => {
+  const lane = (env: Partial<Env>) => harness({ env: { RAMP_CANONICAL_TEST: 'true', ...env }, deps: { destination: rampVerifierOf } });
+
+  it('reaches a test order to the session own account, on staging with the flag', async () => {
+    const t = lane({});
+    expect(await t.order({ destination: ACCOUNT, proof: undefined })).toMatchObject({ status: 200, body: { test: true } });
+    expect(t.cdp.seen[0]!.body).toMatchObject({ destinationAddress: getAddress(ACCOUNT), partnerUserRef: expect.stringMatching(/^sandbox-/) as unknown });
+  });
+
+  it('is nothing else: another address, a proof beside it, or the flag not exactly on', async () => {
+    const t = lane({});
+    expect(await t.order({ proof: undefined })).toMatchObject({ status: 503, body: { error: 'destination_proof_unbuilt' } });
+    expect((await t.order({ destination: ACCOUNT, proof: { any: 1 } })).status).toBe(400);
+    expect((await t.order({ destination: ACCOUNT, proof: null })).status).toBe(400);
+    for (const RAMP_CANONICAL_TEST of [undefined, 'false', 'TRUE', '1']) {
+      const off = lane({ RAMP_CANONICAL_TEST });
+      expect((await off.order({ destination: ACCOUNT, proof: undefined })).status).toBe(503);
+      expect(off.cdp.seen).toHaveLength(0);
+    }
+    expect(t.cdp.seen).toHaveLength(0);
+  });
+
+  it('is refused under production and any other environment, whatever the flag says', async () => {
+    for (const ENVIRONMENT of ['production', 'Staging', undefined] as unknown as Env['ENVIRONMENT'][]) {
+      expect(await rampVerifierOf({ ENVIRONMENT, RAMP_CANONICAL_TEST: 'true' } as Env)).toBeNull();
+    }
+    expect(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')).not.toContain('RAMP_CANONICAL_TEST');
+  });
+});
+
+describe('the plane half of the statement', () => {
+  it('is the reference as sent, the chain and a commitment, for the session account', async () => {
+    const t = harness({ env: { WORK_PSEUDONYM_KEY: 'w'.repeat(40) } });
+    const r = await t.send('/link', { account: ACCOUNT }, { token: fx.fast });
+    expect(r.body).toEqual({ ok: true, provider: 'cdp-onramp', providerRef: expect.stringMatching(/^sandbox-[0-9a-f-]{36}$/) as unknown, person: expect.stringMatching(/^0x[0-9a-f]{64}$/) as unknown, chainId: 8453 });
+    await t.order();
+    expect(t.cdp.seen[0]!.body!.partnerUserRef).toBe(r.body.providerRef);
+    const { workPseudonym } = await import('../src/services/work/pseudonym.js');
+    expect(JSON.stringify(r.body) + lines.join('')).not.toContain(await workPseudonym('w'.repeat(40), ACCOUNT));
+    expect(await harness().send('/link', { account: ACCOUNT }, { token: fx.fast })).toMatchObject({ status: 503 });
+    expect((await t.send('/link', { account: TO }, { token: fx.fast })).status).toBe(401);
+    expect((await t.send('/link', { account: ACCOUNT, person: '0x' }, { token: fx.fast })).status).toBe(400);
+    expect((await harness({ env: { ONRAMP_ENABLED: 'false' } }).send('/link', { account: ACCOUNT })).status).toBe(404);
   });
 });
 

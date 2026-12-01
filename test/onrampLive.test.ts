@@ -16,6 +16,7 @@ import { createOnrampRoutes } from '../src/routes/onramp.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createOnrampClient, type OnrampStatus } from '../src/services/onramp/client.js';
 import type { OnrampRow } from '../src/services/onramp/store.js';
+import type { RampClaim } from '../src/services/ramp/verifier.js';
 import { testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
 
 const ACCOUNT = '0xabababababababababababababababababababab';
@@ -38,6 +39,7 @@ beforeAll(async () => {
 function plane(env: Partial<Env>) {
   const sent: Record<string, unknown>[] = [];
   const rows = new Map<string, OnrampRow>();
+  const claims: RampClaim[] = [];
   const fetchFn = ((_u: string, init: RequestInit) => {
     const body = typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
     if (body) sent.push(body);
@@ -56,7 +58,7 @@ function plane(env: Partial<Env>) {
       follow: (_id: string, status: OnrampStatus) => Promise.resolve(status),
     }),
     client: (config) => createOnrampClient(config, { fetch: fetchFn }),
-    destination: () => ({ verify: () => Promise.resolve(true) }),
+    destination: () => Promise.resolve({ verify: (c) => (claims.push(c), Promise.resolve({ proven: true })) }),
   });
   const app = new Hono<{ Bindings: Env }>().route('/v1/onramp', routes);
   const full = { ENVIRONMENT: 'production', ONRAMP_ENABLED: 'true', ONRAMP_IDENTITY_KEY: 'o'.repeat(40), CDP_ONRAMP_API_KEY_ID: 'k', CDP_ONRAMP_API_KEY_SECRET: key.apiKeySecret, ...env } as Env;
@@ -64,7 +66,7 @@ function plane(env: Partial<Env>) {
     const res = await app.request(`https://cofferdam.xyz/v1/onramp${path}`, { method: 'POST', body: JSON.stringify(body) }, full);
     return (await res.json()) as Record<string, unknown>;
   };
-  return { sent, rows, order: () => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount: '10', paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
+  return { sent, rows, claims, order: () => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount: '10', paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
 }
 
 describe('a production plane', () => {
@@ -73,6 +75,7 @@ describe('a production plane', () => {
     expect(await t.order()).toMatchObject({ ok: true, test: false, paymentLink: LINK });
     expect(t.sent[0]!.partnerUserRef).toBe('r-1');
     expect(t.rows.get(ORDER)!.ref).toBe('r-1');
+    expect(t.claims).toMatchObject([{ test: false, providerRef: 'r-1', chainId: 8453 }]);
     expect(await t.status()).toMatchObject({ ok: true, test: false });
   });
 
@@ -81,6 +84,7 @@ describe('a production plane', () => {
       const t = plane({ CDP_ONRAMP_LIVE });
       expect(await t.order()).toMatchObject({ ok: true, test: true, paymentLink: `${LINK}&useGooglePaySandbox=true` });
       expect(t.sent[0]!.partnerUserRef).toBe('sandbox-r-1');
+      expect(t.claims).toMatchObject([{ test: true, providerRef: 'sandbox-r-1' }]);
       expect(await t.status()).toMatchObject({ ok: true, test: true });
     }
   });

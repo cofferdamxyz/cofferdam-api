@@ -203,6 +203,13 @@ export interface Env {
   CDP_ONRAMP_WEBHOOK_SECRET?: string;
   /** The key of the ramp's identity hash (HMAC-SHA-256 of the account), a secret of its own, 32+ characters. */
   ONRAMP_IDENTITY_KEY?: string;
+  /**
+   * `"true"` lets a test order name the session's own account, on a development
+   * or staging plane only (`services/ramp/verifier.ts`; workspace decision 0100
+   * rule 5's build order). It tells the provider that account's address: test
+   * accounts only. Unset.
+   */
+  RAMP_CANONICAL_TEST?: string;
   /** The ramp's records (`services/onrampDO.ts`, migration `v9-onramp`). */
   ONRAMP_DO?: DurableObjectNamespace<OnrampDO>;
   /** `/v1/onramp`: the global brake and the per-IP ceiling, then per account after the gate (status; orders). */

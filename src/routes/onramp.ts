@@ -9,14 +9,18 @@
  * `ONRAMP_ENABLED` is exactly `"true"` (off in `wrangler.jsonc`).
  *
  *   POST /v1/onramp/orders          slow   { account, destination, proof, purchaseAmount, paymentMethod, locale? }
+ *   POST /v1/onramp/link            fast   { account }                 what the phone signs beside its own fields
  *   POST /v1/onramp/orders/status   fast   { account, orderId }
  *   POST /v1/onramp/webhooks/cdp           Coinbase's, signed; GET and HEAD answer 200
  *
  * The gate is `deviceGate.ts`. Coinbase collects the phone, the email, the
  * codes and the identity step on its own pages: a body that carries one is
  * refused by name. `destination` counts for nothing until `proof` shows it is
- * the caller's (`onramp/destination.ts`), which no build can do yet, so an
- * order answers `503 destination_proof_unbuilt` before any call to Coinbase.
+ * the caller's (`ramp/verifier.ts`, the ramp-link statement of decision 0100
+ * rule 5). That lane is shut today, so an order answers
+ * `503 destination_proof_unbuilt` before any call to Coinbase, except a test
+ * order to the session's own account on a staging plane with
+ * `RAMP_CANONICAL_TEST`, where no `proof` is sent.
  *
  * Outside a production plane with `CDP_ONRAMP_LIVE` every order is a test one,
  * which charges no card, and says so (`test: true`). An order is recorded
@@ -33,14 +37,14 @@ import { checkOnChainAuthority } from '../services/authorityCheck.js';
 import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
 import { createOnrampClient, isTestRef, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
 import { onrampEnabled, onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../services/onramp/config.js';
-import { destinationVerifierOf, type DestinationVerifier } from '../services/onramp/destination.js';
+import { isCanonicalTest, rampPersonOf, rampVerifierOf, type RampClaim, type RampVerifier } from '../services/ramp/verifier.js';
 import type { SessionTier } from '../services/sessionAttestation.js';
 import { admitDevice, cappedText, isLocale, overLimit, rateLimited, type AdmittedDevice, type DeviceGateDeps } from './deviceGate.js';
 
 export interface OnrampRouteDeps extends DeviceGateDeps {
   store(env: Env): OnrampStore | null;
   client(config: OnrampConfig): OnrampClient;
-  destination(env: Env): DestinationVerifier | null;
+  destination(env: Env): Promise<RampVerifier | null>;
 }
 
 export const defaultOnrampRouteDeps: OnrampRouteDeps = {
@@ -49,7 +53,7 @@ export const defaultOnrampRouteDeps: OnrampRouteDeps = {
   authorityMemo: createAuthorityMemo(),
   store: onrampStoreOf,
   client: (config) => createOnrampClient(config),
-  destination: destinationVerifierOf,
+  destination: rampVerifierOf,
 };
 
 type OnrampContext = Context<{ Bindings: Env }>;
@@ -62,6 +66,10 @@ export const ONRAMP_REFUSED_FIELDS = [
   'phoneNumber', 'phone', 'email', 'ssn', 'ssnLast4', 'fullSsn', 'dateOfBirth', 'dob', 'firstName', 'lastName', 'name',
   'phoneNumberVerifiedAt', 'agreementAcceptedAt', 'smsVerificationId', 'emailVerificationId', 'userAuthToken', 'partnerUserRef', 'clientIp',
 ] as const;
+
+/** The ramp's name in the statement, and the chain its money lands on. */
+export const ONRAMP_PROVIDER = 'cdp-onramp';
+export const ONRAMP_CHAIN_ID = 8453;
 
 const ORDER_ID = /^[a-f0-9-]{36}$/;
 const EVENT = /^onramp\.transaction\.(?:created|updated|success|failed)$/;
@@ -127,25 +135,23 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     const cents = purchaseCents(purchaseAmount);
     if (cents === null) return c.json({ ok: false, error: 'bad_amount' }, 400);
     const destination = getAddress(to);
-    // Never the canonical account (decision 0059), whatever a proof says.
-    if (destination === a.account || destination === zeroAddress) return c.json({ ok: false, error: 'bad_destination' }, 400);
+    if (destination === zeroAddress) return c.json({ ok: false, error: 'bad_destination' }, 400);
 
-    const verifier = deps.destination(c.env);
-    if (!verifier) {
-      log({ op: 'create', refused: 'destination_proof_unbuilt' });
-      return c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503);
-    }
     try {
-      if ((await verifier.verify({ provider: 'cdp-onramp', account: a.account, destination, proof, now: deps.now() })) !== true) {
-        log({ op: 'create', refused: 'destination_not_proven' });
-        return c.json({ ok: false, error: 'destination_not_proven' }, 403);
+      const verifier = await deps.destination(c.env);
+      if (!verifier) {
+        log({ op: 'create', refused: 'destination_proof_unbuilt' });
+        return c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503);
       }
-    } catch (err) {
-      return unavailable(c, 'create', err);
-    }
-
-    try {
       const ref = partnerRef(a.config, await a.store.ref(a.identity));
+      const claim: RampClaim = { provider: ONRAMP_PROVIDER, providerRef: ref, account: a.account, destination, chainId: ONRAMP_CHAIN_ID, test: isTestRef(ref), proof, now: deps.now() };
+      // Never the canonical account (decision 0059), whatever a verifier says, but for the staging lane.
+      if (destination === a.account && !isCanonicalTest(c.env, claim)) return c.json({ ok: false, error: 'bad_destination' }, 400);
+      const verdict = await verifier.verify(claim);
+      if (verdict.proven !== true) {
+        log({ op: 'create', refused: 'destination_not_proven', detail: verdict.reason });
+        return verdict.reason === 'unbuilt' ? c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503) : c.json({ ok: false, error: 'destination_not_proven', detail: verdict.reason }, 403);
+      }
       const order = await deps.client(a.config).create({ partnerUserRef: ref, destination, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, ...(locale === undefined ? {} : { locale: locale as string }) });
       // First the row, then the link: nothing can be paid before it is tracked.
       await a.store.record(order.orderId, a.identity, ref, order.status);
@@ -157,6 +163,21 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
         return c.json({ ok: false, error: err.code, ...(err.detail ? { detail: err.detail } : {}) }, 422);
       }
       return unavailable(c, 'create', err);
+    }
+  });
+
+  /** The plane's half of the statement the phone signs: the rest is the phone's own address and handle. Nothing is kept but the reference. */
+  routes.post('/link', async (c) => {
+    const a = await admit(c, 'fast', []);
+    if (a instanceof Response) return a;
+    try {
+      const person = await rampPersonOf(c.env, a.account);
+      if (!person) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
+      const providerRef = partnerRef(a.config, await a.store.ref(a.identity));
+      log({ op: 'link' });
+      return c.json({ ok: true, provider: ONRAMP_PROVIDER, providerRef, person, chainId: ONRAMP_CHAIN_ID });
+    } catch (err) {
+      return unavailable(c, 'link', err);
     }
   });
 
