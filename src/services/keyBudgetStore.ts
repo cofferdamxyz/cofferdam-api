@@ -14,6 +14,11 @@
  *   send fails as a node error does and its job waits). The first refusal of
  *   a day logs `key_budget_stopped`. The hard stops sit well above normal use,
  *   so spending the budget can't switch the relays off (item 11, ruling 5).
+ * - **A send is counted before it goes out**, so two sends at once can't both
+ *   take the last place, and a Worker stopped mid-send has counted. A sender
+ *   that knows nothing went out gives the place back (`Admission.release`; the
+ *   registrar does, the relayer does not); one that may have gone out stays
+ *   counted. An alert already logged stands.
  * - **The cap against theft is the balance**, not this: a thief holding the
  *   credentials calls CDP directly. This counts only what the plane sends.
  * - **It fails open.** No binding, no budget for the role, or an object that
@@ -147,6 +152,11 @@ export function admitSend(sql: BudgetSql, day: string, limits: BudgetLimits): Ad
   return { allowed: true, calls, gasWei: d.gasWei.toString(), alert: crossed ? 'budget' : null };
 }
 
+/** A counted send that never went out: give its place in its own day back. Run inside one transaction. */
+export function releaseSend(sql: BudgetSql, day: string): void {
+  sql.exec('UPDATE days SET calls = calls - 1 WHERE day = ? AND calls > 0', day);
+}
+
 /** After a receipt: add its gas once per transaction. Run inside one transaction. */
 export function recordSpend(sql: BudgetSql, day: string, tx: string, gasWei: bigint, limits: BudgetLimits): SpendResult {
   const d = readDay(sql, day);
@@ -180,10 +190,16 @@ export function budgetLimitsOf(env: Pick<KeyBudgetEnv, 'KEY_BUDGETS'>, role: Bud
   }
 }
 
+/** A send let through. Never throws. */
+export interface Admission {
+  /** Nothing went out: give the place back, in the day it was taken; once, and nothing when it was never counted. */
+  release(): Promise<void>;
+}
+
 /** What a sender needs: may it send, and the gas a receipt showed. Never throws. */
 export interface KeyBudget {
-  /** False only at the hard stop. */
-  admit(): Promise<boolean>;
+  /** Null only at the hard stop. */
+  admit(): Promise<Admission | null>;
   spend(tx: Hex, gasWei: bigint): Promise<void>;
 }
 
@@ -193,7 +209,10 @@ export function receiptGasWei(r: { gasUsed?: bigint; effectiveGasPrice?: bigint;
   return l2 + (typeof r.l1Fee === 'bigint' ? r.l1Fee : 0n);
 }
 
-const NO_BUDGET: KeyBudget = { admit: () => Promise.resolve(true), spend: () => Promise.resolve() };
+/** A send let through uncounted: no object, or one that did not answer. */
+const UNCOUNTED: Admission = { release: () => Promise.resolve() };
+
+const NO_BUDGET: KeyBudget = { admit: () => Promise.resolve(UNCOUNTED), spend: () => Promise.resolve() };
 
 /**
  * The budget of one key on one chain, or a no-op while `KEY_BUDGET_DO` is
@@ -214,10 +233,22 @@ export function keyBudgetOf(env: KeyBudgetEnv, role: BudgetRole, chainId: number
         const r = await stub().admit(day, limits);
         if (r.alert === 'budget') log('key_budget_crossed', { day, calls: r.calls, gasWei: r.gasWei, limits });
         if (r.alert === 'stop') log('key_budget_stopped', { day, calls: r.calls, gasWei: r.gasWei, limits });
-        return r.allowed;
+        if (!r.allowed) return null;
+        let held = true;
+        return {
+          async release() {
+            if (!held) return;
+            held = false;
+            try {
+              await stub().release(day);
+            } catch (err) {
+              log('key_budget_unavailable', { step: 'release', error: err instanceof Error ? err.name : 'error' });
+            }
+          },
+        };
       } catch (err) {
         log('key_budget_unavailable', { step: 'admit', error: err instanceof Error ? err.name : 'error' });
-        return true;
+        return UNCOUNTED;
       }
     },
     async spend(tx, gasWei) {

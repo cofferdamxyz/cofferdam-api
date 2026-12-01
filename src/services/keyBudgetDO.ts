@@ -10,7 +10,7 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env.js';
-import { admitSend, limitsFromWire, migrateBudgetTables, recordSpend, type AdmitResult, type BudgetLimitsWire, type SpendResult } from './keyBudgetStore.js';
+import { admitSend, limitsFromWire, migrateBudgetTables, recordSpend, releaseSend, type AdmitResult, type BudgetLimitsWire, type SpendResult } from './keyBudgetStore.js';
 
 export class KeyBudgetDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -23,6 +23,11 @@ export class KeyBudgetDO extends DurableObject<Env> {
   /** Refuse at the hard stop, else count the send. */
   async admit(day: string, limits: BudgetLimitsWire): Promise<AdmitResult> {
     return this.ctx.storage.transactionSync(() => admitSend(this.ctx.storage.sql, day, limitsFromWire(limits)));
+  }
+
+  /** Give back a counted send that never went out. */
+  async release(day: string): Promise<void> {
+    this.ctx.storage.transactionSync(() => releaseSend(this.ctx.storage.sql, day));
   }
 
   /** Add a receipt's gas, once per transaction. */

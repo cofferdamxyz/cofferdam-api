@@ -21,6 +21,14 @@
  * - **advance:** sent at once by its route; settled here, so the row follows
  *   the new key only once the transaction is mined.
  *
+ * A send that may have gone out (`RegistrarSendUncertain`) counts in the
+ * registrar's daily budget and ends the run's queued jobs, as the fault is most
+ * often the signer's or the node's: at one run a minute the relay counts at
+ * most 1,440 of them in a day, under the hard stop of 2,000 (the routes' sends
+ * and the day's good ones share it). The jobs left keep their place and the one
+ * that failed goes behind them, so each is tried in turn; the receipts of sent
+ * jobs are still read.
+ *
  * A transient failure (a node error, a pending receipt) leaves the job for the
  * next run; only a contract revert counts, and it is final after
  * `MAX_ATTEMPTS`. A rename's claim that fails for good gives the old label back
@@ -32,7 +40,7 @@
 
 import type { Hex } from 'viem';
 
-import { AnchorRevert, CHANGE_KIND, ZERO_ADDRESS, type AnchorChain } from './anchor.js';
+import { AnchorRevert, CHANGE_KIND, RegistrarSendUncertain, ZERO_ADDRESS, type AnchorChain } from './anchor.js';
 import { handlesLog } from './limits.js';
 import type { AnchorJob, D1HandleRegistry } from './registry.js';
 import { signAnchor } from './typedData.js';
@@ -81,18 +89,30 @@ export async function runRelay(registry: D1HandleRegistry, chain: AnchorChain, n
 
 async function relayJobs(registry: D1HandleRegistry, chain: AnchorChain, now: number, run: RelayRun, clock: () => number): Promise<void> {
   const started = clock();
-  for (const job of await registry.dueJobs(now, RELAY_JOBS_PER_RUN)) {
-    if (clock() - started > RELAY_RUN_BUDGET_MS) break;
+  let uncertain = false;
+  const take = async (job: AnchorJob): Promise<void> => {
     try {
       const outcome = job.state === 'sent' ? await settle(registry, chain, job, now) : await send(registry, chain, job, now);
       run[outcome]++;
     } catch (err) {
       // A node error: the job keeps its state, pushed back so that others get their turn.
       run.waiting++;
+      if (err instanceof RegistrarSendUncertain) uncertain = true;
       handlesLog({ route: 'relay', job: job.id, kind: job.kind, error: err instanceof Error ? err.name : typeof err });
       // Only the turn moves: a route may have cancelled or requeued the job meanwhile, and that stands.
       await registry.pushBack(job.id, now + TRANSIENT_BACKOFF_MS).catch(() => undefined);
     }
+  };
+  for (const job of await registry.dueJobs(now, RELAY_JOBS_PER_RUN)) {
+    if (clock() - started > RELAY_RUN_BUDGET_MS) return;
+    await take(job);
+    if (uncertain) break;
+  }
+  if (!uncertain) return;
+  // The queue ahead may be longer than a run, and the receipts in it are still due.
+  for (const job of await registry.dueJobs(now, RELAY_JOBS_PER_RUN, 'sent')) {
+    if (clock() - started > RELAY_RUN_BUDGET_MS) return;
+    await take(job);
   }
 }
 

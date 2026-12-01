@@ -92,6 +92,22 @@ describe('sendWithRetry', () => {
     expect(((await sendWithRetry(fatal.opts).catch((e: unknown) => e)) as SendRefusedError).rateLimited).toBe(false);
   });
 
+  it('says nothing was sent only when every attempt is an answer known to leave the bytes untaken', async () => {
+    const nothingSent = async (failures: string[]) => ((await sendWithRetry(harness(failures).opts).catch((e: unknown) => e)) as SendRefusedError).nothingSent;
+    expect(await nothingSent(['insufficient funds for gas * price + value'])).toBe(true);
+    expect(await nothingSent(['nonce too low', 'replacement transaction underpriced', '429 Too Many Requests'])).toBe(true);
+    for (const refused of ['intrinsic gas too low', 'exceeds block gas limit', 'max fee per gas less than block base fee', 'fee cap less than block base fee']) {
+      expect(await nothingSent([refused])).toBe(true);
+    }
+    // No answer, a 5xx, or an answer nobody has read: it may have gone out.
+    expect(await nothingSent(['timeout', 'timeout', 'timeout'])).toBe(false);
+    expect(await nothingSent(['503 Service Unavailable', 'nonce too low', 'nonce too low'])).toBe(false);
+    expect(await nothingSent(['timeout', 'insufficient funds for gas'])).toBe(false);
+    expect(await nothingSent(['something new'])).toBe(false);
+    const both = 'timeout: insufficient funds for gas';
+    expect(await nothingSent([both, both, both])).toBe(false);
+  });
+
   it('re-signs with a fresh nonce after a nonce clash', async () => {
     const h = harness(['nonce too low']);
     expect(await sendWithRetry(h.opts)).toBe(keccak256(RAW2));

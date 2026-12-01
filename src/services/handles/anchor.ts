@@ -29,6 +29,7 @@ import { chainRpcUrl } from '../../chain/chains.js';
 import type { Env } from '../../env.js';
 import { hotSigner, signerSpecOf, type SignerSpec } from '../hotSigner.js';
 import { keyBudgetOf, receiptGasWei } from '../keyBudgetStore.js';
+import { SendRefusedError } from '../relaySend.js';
 import { HANDLES_CHAIN_ID } from './config.js';
 
 const bytes32 = { type: 'bytes32' } as const;
@@ -212,6 +213,14 @@ export class RegistrarBudgetStop extends Error {
   }
 }
 
+/** A send that failed and may have gone out (no answer, or one that does not say): counted, and the relay sends no more in that run. */
+export class RegistrarSendUncertain extends Error {
+  constructor(cause: unknown) {
+    super("the registrar's transaction may have been sent", { cause });
+    this.name = 'RegistrarSendUncertain';
+  }
+}
+
 /** A call the simulation refused: the contract's error name only, never its arguments. */
 export class AnchorRevert extends Error {
   constructor(readonly reason: string) {
@@ -340,9 +349,19 @@ export function rpcAnchorChain(env: Env, anchor: Address | null): AnchorChain | 
       }
       // At the hard stop the send fails as a node error does: a route answers
       // unavailable and the relay's job waits a minute, never a refusal.
-      if (!(await budget.admit())) throw new RegistrarBudgetStop();
-      // A raw key signs once and resends the same bytes; a CDP account resends under one idempotency key.
-      return registrar.sendTransaction(anchorTransaction(anchor, call));
+      const admission = await budget.admit();
+      if (!admission) throw new RegistrarBudgetStop();
+      // A failed send is given back when nothing went out: no attempt was made (the gas estimate or the nonce
+      // failed, as with an empty registrar), or every attempt was refused. Else it may have gone out and stays counted.
+      let attempted = false;
+      try {
+        // A raw key signs once and resends the same bytes; a CDP account resends under one idempotency key.
+        return await registrar.sendTransaction(anchorTransaction(anchor, call), { onAttemptError: () => (attempted = true) });
+      } catch (err) {
+        if (attempted && !(err instanceof SendRefusedError && err.nothingSent)) throw new RegistrarSendUncertain(err);
+        await admission.release();
+        throw err;
+      }
     },
     async receipt(hash) {
       try {

@@ -23,6 +23,9 @@
  * twice within 0.13 s, and the relay gave up. When every attempt was refused as
  * rate-limited, the node took nothing, and `SendRefusedError.rateLimited` says
  * so, so the caller can answer "nothing was sent" instead of "may have been".
+ * `SendRefusedError.nothingSent` is the wider form, for the registrar's budget:
+ * every attempt was one the node says it did not take. It is an allowlist, so
+ * an answer nobody has read (or none) stays "may have been sent".
  */
 
 import { keccak256, type Hex } from 'viem';
@@ -31,6 +34,8 @@ export type SendErrorClass = 'already_known' | 'nonce' | 'transient' | 'fatal';
 
 const ALREADY_KNOWN = /already known|known transaction|already imported|already exists/i;
 const NONCE_OR_FEE = /nonce too low|nonce too high|nonce has already been used|replacement transaction underpriced|transaction underpriced/i;
+/** Answers that mean the node did not take these bytes, beside a nonce or fee clash and a rate limit. */
+const NOT_TAKEN = /insufficient funds|intrinsic gas too low|exceeds block gas limit|max fee per gas less than block base fee|fee cap less than block base fee/i;
 const RATE_LIMITED = /rate.?limit|too many requests|\b429\b/i;
 const TRANSIENT =
   /rate.?limit|too many requests|\b429\b|\b50[0234]\b|timeout|timed out|fetch failed|network error|econnreset|socket hang up|http request failed|temporarily unavailable|service unavailable|header not found|internal error/i;
@@ -58,21 +63,34 @@ export interface SendWithRetryOptions {
 /** The wait before the resend that follows attempt n (1-based) after a transient error; a nonce clash re-signs at once. */
 export const RETRY_DELAYS_MS = [1_000, 2_500] as const;
 
-/** The send failed for good. `rateLimited`: every attempt was refused as rate-limited, so the node took nothing. */
+/**
+ * The send failed for good. `rateLimited`: every attempt was refused as
+ * rate-limited, so the node took nothing. `nothingSent`: every attempt was
+ * refused, for that or another reason that leaves nothing sent; false when any
+ * attempt may have gone out.
+ */
 export class SendRefusedError extends Error {
+  readonly nothingSent: boolean;
   constructor(
     message: string,
     readonly rateLimited: boolean,
-    options?: { cause?: unknown },
+    options?: { cause?: unknown; nothingSent?: boolean },
   ) {
-    super(message, options);
+    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = 'SendRefusedError';
+    this.nothingSent = options?.nothingSent ?? rateLimited;
   }
 }
 
 /** Whether a node answer is a rate limit (a transient error that also means the transaction was not taken). */
 export function isRateLimited(message: string): boolean {
   return RATE_LIMITED.test(message);
+}
+
+/** Whether a node answer says the node did not take the bytes just sent. */
+export function isNotTaken(message: string): boolean {
+  const cls = classifySendError(message);
+  return cls === 'nonce' || isRateLimited(message) || (cls === 'fatal' && NOT_TAKEN.test(message));
 }
 
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -91,6 +109,7 @@ export async function sendWithRetry(opts: SendWithRetryOptions): Promise<Hex> {
   const sleep = opts.sleep ?? realSleep;
   let raw = await opts.sign(false);
   let allRateLimited = true;
+  let nothingSent = true;
   for (let attempt = 1; ; attempt++) {
     try {
       return await opts.send(raw);
@@ -104,7 +123,8 @@ export async function sendWithRetry(opts: SendWithRetryOptions): Promise<Hex> {
       }
       if (cls === 'already_known') return keccak256(raw);
       allRateLimited &&= isRateLimited(message);
-      if (cls === 'fatal' || attempt >= attempts) throw new SendRefusedError(message, allRateLimited, { cause: err });
+      nothingSent &&= isNotTaken(message);
+      if (cls === 'fatal' || attempt >= attempts) throw new SendRefusedError(message, allRateLimited, { cause: err, nothingSent });
       if (cls === 'nonce') raw = await opts.sign(true);
       else await sleep(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1]!);
     }

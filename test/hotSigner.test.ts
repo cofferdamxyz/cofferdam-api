@@ -132,6 +132,18 @@ describe('sendThroughCdp: one idempotency key, no second transaction', () => {
     expect((err as SendRefusedError).rateLimited).toBe(true);
   });
 
+  it('says nothing was sent when CDP refused every attempt, and not after a timeout, a 5xx or an unread answer', async () => {
+    const nothingSent = async (...answers: CdpApiError[]) =>
+      ((await sendThroughCdp(fakeCdp(answers).client, CDP_ACCOUNT.address, 'base', tx, { sleep: noSleep }).catch((e: unknown) => e)) as SendRefusedError).nothingSent;
+    const answer = (status: number) => new CdpApiError(status, 'x', undefined, '');
+    for (const status of [400, 401, 402, 403, 404, 429]) expect(await nothingSent(answer(status))).toBe(true);
+    for (const status of [0, 408, 409, 422, 500, 503]) expect(await nothingSent(answer(status))).toBe(false);
+    expect(await nothingSent(answer(0), answer(403))).toBe(false);
+    const unread: CdpClient = { ...fakeCdp().client, sendTransaction: () => Promise.reject(new Error('no transactionHash')) };
+    const err = (await sendThroughCdp(unread, CDP_ACCOUNT.address, 'base', tx).catch((e: unknown) => e)) as SendRefusedError;
+    expect(err.nothingSent).toBe(false);
+  });
+
   it('passes the fees it is given and nothing else, so CDP fills the nonce and the gas', async () => {
     const { client, sends } = fakeCdp();
     await sendThroughCdp(client, CDP_ACCOUNT.address, 'base', { ...tx, maxFeePerGas: 7n, maxPriorityFeePerGas: 1n });

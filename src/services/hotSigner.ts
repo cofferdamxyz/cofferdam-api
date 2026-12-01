@@ -198,17 +198,22 @@ function cdpSigner(spec: Extract<SignerSpec, { kind: 'cdp' }>, ctx: SignerContex
     address: spec.address,
     signTypedData: (typedData) => clientOnce().signTypedData(spec.address, typedData),
     async sendTransaction(tx, options = {}) {
-      if (!network) throw new SendRefusedError(`cdp has no network for chain ${ctx.chain.id}`, false);
+      if (!network) throw new SendRefusedError(`cdp has no network for chain ${ctx.chain.id}`, false, { nothingSent: true });
       return sendThroughCdp(clientOnce(), spec.address, network, tx, options);
     },
   };
 }
 
+/** The statuses with which CDP refuses a send outright: a bad request, the credentials, a policy, the account, a rate limit. */
+const CDP_REFUSALS: ReadonlySet<number> = new Set([400, 401, 402, 403, 404, 429]);
+
 /**
  * Send through CDP under one idempotency key: a retryable answer (no answer,
  * 429, 5xx) is resent under the same key after the relay's back-off; anything
  * else is final. Throws `SendRefusedError`, whose `rateLimited` says every
- * attempt was a 429 (CDP took nothing).
+ * attempt was a 429 (CDP took nothing) and whose `nothingSent` says every
+ * attempt was a refusal (`CDP_REFUSALS`); a timeout, a 5xx or an answer that
+ * does not parse may have been sent.
  */
 export async function sendThroughCdp(
   client: CdpClient,
@@ -227,6 +232,7 @@ export async function sendThroughCdp(
     ...(tx.maxPriorityFeePerGas !== undefined ? { maxPriorityFeePerGas: tx.maxPriorityFeePerGas } : {}),
   };
   let allRateLimited = true;
+  let nothingSent = true;
   for (let attempt = 1; ; attempt++) {
     try {
       const sent = await client.sendTransaction(address, { network, transaction, idempotencyKey });
@@ -241,7 +247,8 @@ export async function sendThroughCdp(
         // The report is only a log.
       }
       allRateLimited &&= err instanceof CdpApiError && err.status === 429;
-      if (!retryable || attempt >= attempts) throw new SendRefusedError(message, allRateLimited, { cause: err });
+      nothingSent &&= err instanceof CdpApiError && CDP_REFUSALS.has(err.status);
+      if (!retryable || attempt >= attempts) throw new SendRefusedError(message, allRateLimited, { cause: err, nothingSent });
       await sleep(RETRY_DELAYS_MS[Math.min(attempt, RETRY_DELAYS_MS.length) - 1]!);
     }
   }

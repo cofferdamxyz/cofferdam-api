@@ -21,6 +21,7 @@ import {
   migrateBudgetTables,
   receiptGasWei,
   recordSpend,
+  releaseSend,
   utcDay,
   type BudgetLimitsWire,
   type BudgetSql,
@@ -74,6 +75,18 @@ describe('the budget SQL, on node:sqlite', () => {
     expect(admitSend(sql, DAY, limits)).toMatchObject({ allowed: false, gasWei: '160' });
   });
 
+  it('gives a place back in its own day, never below zero, and lets the next send through', () => {
+    const limits = limitsFromWire({ hardCalls: 1 });
+    admitSend(sql, DAY, limits);
+    releaseSend(sql, DAY);
+    expect(admitSend(sql, DAY, limits)).toMatchObject({ allowed: true, calls: 1 });
+    admitSend(sql, '2026-11-27', limits);
+    releaseSend(sql, DAY);
+    releaseSend(sql, DAY);
+    expect(admitSend(sql, DAY, limits)).toMatchObject({ allowed: true, calls: 1 });
+    expect(admitSend(sql, '2026-11-27', limits).allowed).toBe(false);
+  });
+
   it('keeps gas past 2^53 exactly', () => {
     const limits = limitsFromWire({});
     recordSpend(sql, DAY, tx(1), 9_007_199_254_740_993n, limits);
@@ -112,6 +125,8 @@ describe('the limits from KEY_BUDGETS', () => {
       expect(hardCalls!).toBeGreaterThanOrEqual(calls! * 10);
       expect(BigInt(hardGasWei!)).toBeGreaterThanOrEqual(BigInt(gasWei!) * 10n);
     }
+    // The registrar's stop also sits above one uncertain send a minute, all the relay counts in an outage (`relay.ts`).
+    expect(set.registrar!.hardCalls!).toBeGreaterThan(24 * 60);
   });
 
   it("takes a receipt's L2 gas and Base's L1 fee", () => {
@@ -150,6 +165,7 @@ describe('keyBudgetOf', () => {
         const sql = objects.get(id)!;
         return {
           admit: (day: string, l: BudgetLimitsWire) => (fail ? Promise.reject(new Error('boom 0xsecret')) : Promise.resolve(admitSend(sql, day, limitsFromWire(l)))),
+          release: (day: string) => Promise.resolve(releaseSend(sql, day)),
           spend: (day: string, t: string, g: string, l: BudgetLimitsWire) => Promise.resolve(recordSpend(sql, day, t, BigInt(g), limitsFromWire(l))),
         };
       },
@@ -159,7 +175,7 @@ describe('keyBudgetOf', () => {
 
   it('is a no-op while unbound', async () => {
     const budget = keyBudgetOf({} as Env, 'relayer', 84532, ADDRESS);
-    await expect(budget.admit()).resolves.toBe(true);
+    await (await budget.admit())!.release();
     await budget.spend(tx(1), 1n);
     expect(warn).not.toHaveBeenCalled();
   });
@@ -168,18 +184,38 @@ describe('keyBudgetOf', () => {
     const { ns, names } = namespace();
     const env = { KEY_BUDGET_DO: ns, KEY_BUDGETS: JSON.stringify({ registrar: { calls: 1, hardCalls: 2 } }) } as unknown as Env;
     const budget = keyBudgetOf(env, 'registrar', 84532, ADDRESS, () => Date.parse(`${DAY}T12:00:00Z`));
-    expect(await budget.admit()).toBe(true);
-    expect(await budget.admit()).toBe(true);
-    expect(await budget.admit()).toBe(false);
+    expect(await budget.admit()).not.toBeNull();
+    expect(await budget.admit()).not.toBeNull();
+    expect(await budget.admit()).toBeNull();
     expect(names[0]).toBe(`registrar:84532:${ADDRESS.toLowerCase()}`);
     const events = warn.mock.calls.map((c) => (JSON.parse(String(c[0])) as { event: string }).event);
     expect(events).toEqual(['key_budget_crossed', 'key_budget_stopped']);
   });
 
+  it('gives a place back once, in the day it was taken, even past midnight', async () => {
+    const { ns } = namespace();
+    const env = { KEY_BUDGET_DO: ns, KEY_BUDGETS: JSON.stringify({ registrar: { hardCalls: 2 } }) } as unknown as Env;
+    let at = Date.parse(`${DAY}T23:59:59Z`);
+    const budget = keyBudgetOf(env, 'registrar', 84532, ADDRESS, () => at);
+    const first = (await budget.admit())!;
+    await budget.admit();
+    at += 2_000;
+    await budget.admit();
+    await first.release();
+    await first.release();
+    await budget.admit();
+    expect(await budget.admit()).toBeNull(); // the new day kept both of its sends
+    at -= 2_000;
+    expect(await budget.admit()).not.toBeNull(); // the old day got one back
+    expect(await budget.admit()).toBeNull();
+  });
+
   it('fails open when the object does not answer, logging the error by name only', async () => {
     const { ns } = namespace(true);
     const budget = keyBudgetOf({ KEY_BUDGET_DO: ns } as unknown as Env, 'relayer', 8453, ADDRESS);
-    await expect(budget.admit()).resolves.toBe(true);
+    const admission = await budget.admit();
+    await admission!.release(); // never counted, so nothing to give back
+    expect(warn).toHaveBeenCalledTimes(1);
     const line = String(warn.mock.calls[0]![0]);
     expect(JSON.parse(line)).toMatchObject({ event: 'key_budget_unavailable', step: 'admit', error: 'Error' });
     expect(line).not.toContain('0xsecret');

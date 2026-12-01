@@ -23,11 +23,11 @@ import { skipsGate } from '../src/services/handles/config.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { AnchorRevert, CHANGE_KIND, codeBefore, contractRevert, type CodeReader } from '../src/services/handles/anchor.js';
+import { AnchorRevert, CHANGE_KIND, codeBefore, contractRevert, RegistrarSendUncertain, type CodeReader } from '../src/services/handles/anchor.js';
 import { mapKeysOf } from '../src/services/handles/mapKey.js';
 import { handleIdOf } from '../src/services/handles/grammar.js';
 import { D1HandleRegistry, RegistryConflict } from '../src/services/handles/registry.js';
-import { runRelay } from '../src/services/handles/relay.js';
+import { runRelay, TRANSIENT_BACKOFF_MS } from '../src/services/handles/relay.js';
 import { D1HandleStore } from '../src/services/handles/store.js';
 import { registrySigner, signAnchor, signRegistry } from '../src/services/handles/typedData.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
@@ -748,6 +748,91 @@ describe('review round 1', () => {
     w.anchor.send = send;
     w.advance(61_000); // the node error pushed the job back a minute
     await w.relay();
+    await w.relay();
+    expect(await json(await w.get('/ana'))).toMatchObject({ onChain: true });
+  });
+
+  it('tries one send a run while sends may be going out unanswered, still reads receipts, and sends them all after', async () => {
+    const w = world();
+    await w.post('/claim', await claimBody(w, 'ana'));
+    const id = (n: number) => `0x${String(n).repeat(64)}` as Hex;
+    w.advance(121_000);
+    await w.relay(); // ana's claim is sent; its receipt is read below
+    // Four more jobs, ahead of it in the queue.
+    for (const n of [1, 2, 3, 4]) await w.registry.queueApply(id(n), w.clock.ms - 100_000, w.clock.ms);
+    const record = w.anchor.record.bind(w.anchor);
+    const now = () => Math.floor(w.clock.ms / 1000);
+    w.anchor.record = async (h) => ([1, 2, 3, 4].map(id).includes(h) ? { ...(await record(h)), owner: owner0.address, pendingKind: CHANGE_KIND.Release, pendingReadyAt: now() - 10 } : record(h));
+    const tried: string[] = [];
+    w.anchor.send = async (call) => {
+      tried.push(String(call.args[0]));
+      throw new RegistrarSendUncertain(new Error('timeout'));
+    };
+    await w.relay();
+    expect(tried).toEqual([id(1)]);
+    expect(await json(await w.get('/ana'))).toMatchObject({ onChain: true });
+    w.advance(TRANSIENT_BACKOFF_MS + 1_000);
+    await w.relay();
+    expect(tried).toEqual([id(1), id(2)]); // the failed one waits behind the others
+    w.anchor.send = async (call) => {
+      tried.push(String(call.args[0]));
+      return `0x${'ee'.repeat(32)}`;
+    };
+    w.advance(TRANSIENT_BACKOFF_MS + 1_000);
+    await w.relay();
+    expect(tried.slice(2)).toEqual([id(3), id(4), id(1), id(2)]);
+  });
+
+  /** `n` due applies, ready to send, and the handle ids in their order. */
+  async function dueApplies(w: World, n: number): Promise<Hex[]> {
+    const ids = Array.from({ length: n }, (_, k) => `0x${(k + 1).toString(16).padStart(64, '0')}` as Hex);
+    for (const h of ids) await w.registry.queueApply(h, w.clock.ms - 100_000, w.clock.ms);
+    const record = w.anchor.record.bind(w.anchor);
+    w.anchor.record = async (h) => (ids.includes(h) ? { ...(await record(h)), owner: owner0.address, pendingKind: CHANGE_KIND.Release, pendingReadyAt: 1 } : record(h));
+    return ids;
+  }
+
+  it.each([5, 11, 12, 13, 31])('tries each of %i jobs in turn while every send is unanswered', async (n) => {
+    const w = world();
+    const ids = await dueApplies(w, n);
+    const tried: string[] = [];
+    w.anchor.send = async (call) => {
+      tried.push(String(call.args[0]));
+      throw new RegistrarSendUncertain(new Error('timeout'));
+    };
+    for (let run = 0; run < 2 * n; run++) {
+      await w.relay();
+      w.advance(TRANSIENT_BACKOFF_MS);
+    }
+    expect(tried).toEqual([...ids, ...ids]);
+  });
+
+  it('sends the good jobs among several whose sends are always unanswered', async () => {
+    const w = world();
+    const ids = await dueApplies(w, 25);
+    const bad = new Set<unknown>([ids[0], ids[1], ids[2], ids[10], ids[11], ids[20]]);
+    const sent = new Set<unknown>();
+    w.anchor.send = async (call) => {
+      if (bad.has(call.args[0])) throw new RegistrarSendUncertain(new Error('timeout'));
+      sent.add(call.args[0]);
+      return `0x${'ee'.repeat(32)}`;
+    };
+    for (let run = 0; run < 12; run++) {
+      await w.relay();
+      w.advance(TRANSIENT_BACKOFF_MS);
+    }
+    expect(sent.size).toBe(19);
+  });
+
+  it('reads the receipt of a sent job behind more failing ones than a run takes', async () => {
+    const w = world();
+    await w.post('/claim', await claimBody(w, 'ana'));
+    w.advance(121_000);
+    await w.relay(); // ana's claim is sent
+    await dueApplies(w, 31);
+    w.anchor.send = async () => {
+      throw new RegistrarSendUncertain(new Error('timeout'));
+    };
     await w.relay();
     expect(await json(await w.get('/ana'))).toMatchObject({ onChain: true });
   });

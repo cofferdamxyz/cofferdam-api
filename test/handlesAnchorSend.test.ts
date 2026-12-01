@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { decodeFunctionData, parseTransaction, type Address, type Hex } from 'viem';
 
-import { anchorTransaction, HANDLE_ANCHOR_ABI, rpcAnchorChain } from '../src/services/handles/anchor.js';
+import { anchorTransaction, HANDLE_ANCHOR_ABI, RegistrarBudgetStop, RegistrarSendUncertain, rpcAnchorChain } from '../src/services/handles/anchor.js';
 
 // The relay's real send path, through viem against a stubbed node: on 2026-11-22 it signed a contract creation with
 // no code for every claim (simulateContract's request, handed to prepareTransactionRequest, lost `to` and the call
@@ -15,8 +15,12 @@ const OWNER = '0x000000000000000000000000000000000000dEaD' as Address;
 const META = `0x02${'11'.repeat(32)}03${'22'.repeat(32)}` as Hex;
 const SIG = `0x${'33'.repeat(65)}` as Hex;
 
-function stubNode(): { raw: Hex[] } {
+type Failure = { code: number; message: string } | 'http';
+/** `fail` gives a method a JSON-RPC error, or `http` an HTTP failure; `raws` one per raw send. */
+function stubNode(fail: Record<string, Failure> = {}, raws: Failure[] = []): { raw: Hex[] } {
   const seen = { raw: [] as Hex[] };
+  // Base's node has no `eth_fillTransaction`; viem tries it first and prepares the transaction itself.
+  const errors: typeof fail = { eth_fillTransaction: { code: -32601, message: 'the method eth_fillTransaction does not exist/is not available' }, ...fail };
   const answer = (method: string, params: unknown[]): unknown => {
     switch (method) {
       case 'eth_chainId':
@@ -42,7 +46,18 @@ function stubNode(): { raw: Hex[] } {
   };
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as { id: number; method: string; params: unknown[] } | { id: number; method: string; params: unknown[] }[];
-    const one = (r: { id: number; method: string; params: unknown[] }) => ({ jsonrpc: '2.0', id: r.id, result: answer(r.method, r.params) });
+    const method = Array.isArray(body) ? '' : body.method;
+    // One answer per raw send, then the gas estimate fails too.
+    if (method === 'eth_sendRawTransaction' && raws.length) {
+      errors.eth_sendRawTransaction = raws.shift()!;
+      if (!raws.length) errors.eth_estimateGas = { code: -32000, message: 'insufficient funds for gas * price + value' };
+    }
+    const failing = Array.isArray(body) ? undefined : errors[body.method];
+    if (failing === 'http') return new Response('502 Bad Gateway', { status: 502 });
+    const one = (r: { id: number; method: string; params: unknown[] }) => {
+      const error = errors[r.method];
+      return { jsonrpc: '2.0', id: r.id, ...(error ? { error } : { result: answer(r.method, r.params) }) };
+    };
     return new Response(JSON.stringify(Array.isArray(body) ? body.map(one) : one(body)), { headers: { 'content-type': 'application/json' } });
   });
   return seen;
@@ -72,5 +87,70 @@ describe('the anchor send', () => {
     const call = decodeFunctionData({ abi: HANDLE_ANCHOR_ABI, data: tx.data! });
     expect(call.functionName).toBe('claim');
     expect(call.args?.[0]).toBe(HANDLE);
+  });
+
+  // The registrar's budget (workspace decision 0090 item 11) counts what may have gone out, and nothing else.
+  describe('the daily budget', () => {
+    function budgeted() {
+      const days = { calls: 0 };
+      const ns = {
+        idFromName: (name: string) => name,
+        get: () => ({
+          admit: () => Promise.resolve(days.calls >= 2 ? { allowed: false, calls: days.calls, gasWei: '0', alert: null } : { allowed: true, calls: ++days.calls, gasWei: '0', alert: null }),
+          release: () => Promise.resolve(void days.calls--),
+        }),
+      };
+      const chain = rpcAnchorChain({ HANDLE_REGISTRAR_KEY: REGISTRAR_KEY, BASE_SEPOLIA_RPC_URL: 'https://node.test', KEY_BUDGET_DO: ns } as never, ANCHOR)!;
+      return { days, send: () => chain.send({ functionName: 'applyChange', args: [HANDLE] }) };
+    }
+
+    it('counts a send that went out, and refuses at the hard stop', async () => {
+      stubNode();
+      const b = budgeted();
+      await b.send();
+      await b.send();
+      expect(b.days.calls).toBe(2);
+      await expect(b.send()).rejects.toBeInstanceOf(RegistrarBudgetStop);
+      expect(b.days.calls).toBe(2);
+    });
+
+    it('gives the place back when the node refuses the gas estimate or the bytes, as with an empty registrar', async () => {
+      const broke = { code: -32000, message: 'insufficient funds for gas * price + value' };
+      for (const method of ['eth_estimateGas', 'eth_sendRawTransaction']) {
+        const node = stubNode({ [method]: broke });
+        const b = budgeted();
+        for (let i = 0; i < 5; i++) await expect(b.send()).rejects.not.toBeInstanceOf(RegistrarBudgetStop);
+        expect(b.days.calls).toBe(0);
+        expect(node.raw).toHaveLength(0);
+      }
+    });
+
+    it('keeps the place when an unanswered send is followed by a nonce clash whose re-sign fails', async () => {
+      vi.useFakeTimers();
+      try {
+        stubNode({}, ['http', { code: -32000, message: 'nonce too low' }]);
+        const b = budgeted();
+        const sent = expect(b.send()).rejects.toBeInstanceOf(RegistrarSendUncertain);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await sent;
+        expect(b.days.calls).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the place, and says so, when the send may have gone out', async () => {
+      vi.useFakeTimers();
+      try {
+        stubNode({ eth_sendRawTransaction: 'http' });
+        const b = budgeted();
+        const sent = expect(b.send()).rejects.toBeInstanceOf(RegistrarSendUncertain);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await sent;
+        expect(b.days.calls).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

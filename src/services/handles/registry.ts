@@ -624,10 +624,11 @@ export class D1HandleRegistry {
 
   // ── The relay's queue ────────────────────────────────────────────────────
 
-  async dueJobs(now: number, limit: number): Promise<AnchorJob[]> {
+  /** The due jobs, oldest first; `state` takes only those in it. The states stay literal: `anchor_jobs_due` is a partial index. */
+  async dueJobs(now: number, limit: number, state?: 'queued' | 'sent'): Promise<AnchorJob[]> {
     const { results } = await this.db
-      .prepare(`SELECT * FROM anchor_jobs WHERE state IN ('queued', 'sent') AND not_before <= ? ORDER BY not_before, id LIMIT ?`)
-      .bind(now, limit)
+      .prepare(`SELECT * FROM anchor_jobs WHERE state IN ('queued', 'sent') AND (?1 IS NULL OR state = ?1) AND not_before <= ?2 ORDER BY not_before, id LIMIT ?3`)
+      .bind(state ?? null, now, limit)
       .all<JobRow>();
     return results.map(fromJob);
   }
