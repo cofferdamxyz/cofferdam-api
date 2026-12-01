@@ -639,9 +639,9 @@ const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as co
 // ── what an account stores (decision 0112) ───────────────────────────────────
 
 describe('the storage limit', () => {
-  const small = (bytes: number, uploadsPerDay = 100) => {
+  const small = (bytes: number, uploadsPerDay = 100, listsPerDay = 100) => {
     const store = new MemoryVaultStore(() => new Date(NOW));
-    const quota = memoryVaultQuota(store, () => ({ bytes, uploadsPerDay }));
+    const quota = memoryVaultQuota(store, () => ({ bytes, uploadsPerDay, listsPerDay }));
     return { t: harness({ store, deps: { quota: () => quota } }), store, quota };
   };
   const KIB16 = 16 * 1024;
@@ -685,6 +685,28 @@ describe('the storage limit', () => {
     expect(body.error).toBe('upload_limit');
     expect(body.retryAfterSeconds).toBeGreaterThan(0);
     expect(body.retryAfterSeconds).toBeLessThanOrEqual(86_400);
+  });
+
+  it("refuses a listing past the day's with 429 list_limit, counting none before the gate or for a malformed body, and still wipes", async () => {
+    const { t, store, quota } = small(KIB16, 100, 2);
+    const list = (o: { body?: string; token?: string | null } = {}) => t.send('POST', `/v1/vault/${ACCOUNT}/list`, o);
+    expect((await list({ token: null })).status).toBe(401);
+    expect((await list({ body: '{' })).status).toBe(400);
+    expect((await list({ body: '{"x":1}' })).status).toBe(400);
+    expect(quota.calls).toEqual([]);
+    expect((await list()).status).toBe(200);
+    expect((await list()).status).toBe(200);
+    const res = await list();
+    expect(res.status).toBe(429);
+    const body = (await res.json()) as { error: string; retryAfterSeconds: number };
+    expect(body.error).toBe('list_limit');
+    expect(body.retryAfterSeconds).toBeGreaterThan(0);
+    expect(store.calls).toEqual(['list', 'list']);
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'))).status).toBe(200);
+    expect((await t.send('GET', obj('documents', 'doc-1'))).status).toBe(200);
+    expect((await t.send('DELETE', `/v1/vault/${ACCOUNT}`, { token: fx.slow })).status).toBe(200);
+    quota.failWith = new Error('object overloaded');
+    expect((await list()).status).toBe(200);
   });
 
   it('counts nothing before the gate, nor for a put its own headers refuse', async () => {

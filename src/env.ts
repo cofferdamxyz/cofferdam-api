@@ -532,7 +532,7 @@ export interface Env {
   VAULT_HANDOFF_DO?: DurableObjectNamespace<VaultHandoffDO>;
 
   /**
-   * What each account stores in the Vault mirror and its puts of the day, one object per account
+   * What each account stores in the Vault mirror and its puts and listings of the day, one object per account
    * (services/vaultQuotaDO.ts, workspace decision 0112). Unbound outside development: a put answers 503
    * `vault_quota_unprovisioned`; reads and deletes go on.
    */

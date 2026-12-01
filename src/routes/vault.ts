@@ -43,7 +43,8 @@
  * `services/vault/quota.ts`): a put reserves its length in the account's ledger
  * after the gate and its own header checks, and before any byte is read
  * (`413 vault_full`, `429 upload_limit`); a delete and the wipe free it, and
- * never wait on the ledger. `VAULT_QUOTA_DO` unbound outside development:
+ * never wait on the ledger. Listings have a day's count of their own
+ * (`429 list_limit`). `VAULT_QUOTA_DO` unbound outside development:
  * `503 vault_quota_unprovisioned` on a put.
  *
  * The handover routes are the device-link ceremony's relay (step 5): the old
@@ -65,7 +66,7 @@ import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/author
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import type { PasskeySession, SessionTier } from '../services/sessionAttestation.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
-import { envVaultQuota, VAULT_PUT_DEADLINE_MS, VAULT_SNAPSHOT_KEY, type VaultQuota } from '../services/vault/quota.js';
+import { envVaultQuota, VAULT_PUT_DEADLINE_MS, VAULT_SNAPSHOT_KEY, type ListCounted, type VaultQuota } from '../services/vault/quota.js';
 import { envVaultStore, isChecksumMismatch, type VaultObjectBody, type VaultObjectInfo, type VaultStore } from '../services/vault/store.js';
 import { envHandoffStore, type HandoffStore } from '../services/vaultHandoffStore.js';
 
@@ -467,6 +468,17 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
       cursor = raw;
     }
 
+    // Counted last, so a malformed body spends none. A ledger that does not answer stops no reading.
+    const quota = quotaOf(c);
+    if (quota) {
+      const answer: { counted?: ListCounted } = {};
+      await settle('quota_list', async () => {
+        answer.counted = await quota.countList(admitted.prefix, deps.now());
+      });
+      if (answer.counted && !answer.counted.ok) {
+        return c.json({ ok: false, error: 'list_limit', retryAfterSeconds: answer.counted.retryAfterSeconds }, 429);
+      }
+    }
     try {
       const page = await store.list({ prefix: `${admitted.prefix}/`, cursor });
       return c.json({

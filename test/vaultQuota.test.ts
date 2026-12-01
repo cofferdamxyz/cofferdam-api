@@ -15,6 +15,7 @@ import {
   PUT_STALE_MS,
   RECHECK_MS,
   VAULT_FREE_BYTES,
+  VAULT_LISTS_PER_DAY,
   VAULT_MIN_CHARGE_BYTES,
   VAULT_PUT_DEADLINE_MS,
   VAULT_SNAPSHOT_KEY,
@@ -33,7 +34,7 @@ const U = VAULT_MIN_CHARGE_BYTES; // the unit of charge
 const NOW = Date.UTC(2026, 11, 1, 12);
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-const LIMITS: VaultLimits = { bytes: 10 * U, uploadsPerDay: 1_000 };
+const LIMITS: VaultLimits = { bytes: 10 * U, uploadsPerDay: 1_000, listsPerDay: 2 };
 const key = (n: number | string) => `documents/d${n}.bin`;
 
 let store: MemoryVaultStore;
@@ -70,7 +71,8 @@ describe('the figures', () => {
   it('are 1 GiB and 2,000 puts a day for every account until plans are built', () => {
     expect(VAULT_FREE_BYTES).toBe(1_073_741_824);
     expect(VAULT_UPLOADS_PER_DAY).toBe(2_000);
-    expect(vaultLimitsFor(P)).toEqual({ bytes: VAULT_FREE_BYTES, uploadsPerDay: VAULT_UPLOADS_PER_DAY });
+    expect(vaultLimitsFor(P)).toEqual({ bytes: VAULT_FREE_BYTES, uploadsPerDay: VAULT_UPLOADS_PER_DAY, listsPerDay: VAULT_LISTS_PER_DAY });
+    expect(VAULT_LISTS_PER_DAY).toBe(2_000);
   });
 
   it('are bound: the object, its migration and its export', () => {
@@ -135,7 +137,7 @@ describe('the total', () => {
 });
 
 describe("the day's puts", () => {
-  const two: VaultLimits = { bytes: 10 * U, uploadsPerDay: 2 };
+  const two: VaultLimits = { bytes: 10 * U, uploadsPerDay: 2, listsPerDay: 2 };
 
   it('stops at the cap until midnight UTC, the snapshot counted with the rest', async () => {
     expect((await reserve(key(1), 1, NOW, two)).ok).toBe(true);
@@ -164,6 +166,38 @@ describe("the day's puts", () => {
     await reserve(key(2), 1, NOW, two);
     await wipe();
     expect(await reserve(key(3), 1, NOW, two)).toMatchObject({ ok: false, reason: 'uploads' });
+  });
+});
+
+describe("the day's listings", () => {
+  const one: VaultLimits = { bytes: 10 * U, uploadsPerDay: 1, listsPerDay: 2 };
+
+  it('are counted apart from the puts, and neither clears the other', async () => {
+    expect(ledger.countList(one, NOW)).toEqual({ ok: true });
+    expect((await reserve(key(1), 1, NOW, one)).ok).toBe(true);
+    expect(ledger.countList(one, NOW)).toEqual({ ok: true });
+    expect(ledger.countList(one, NOW)).toEqual({ ok: false, retryAfterSeconds: 12 * 3600 });
+    expect(await reserve(key(2), 1, NOW, one)).toMatchObject({ reason: 'uploads' });
+  });
+
+  it('start again at midnight UTC, with the puts, and not on an earlier clock', async () => {
+    const midnight = NOW + 12 * HOUR;
+    ledger.countList(one, NOW);
+    ledger.countList(one, NOW);
+    await reserve(key(1), 1, NOW, one);
+    expect(ledger.countList(one, midnight)).toEqual({ ok: true });
+    expect((await reserve(key(1), 1, midnight, one)).ok).toBe(true);
+    expect(ledger.countList(one, midnight - 1)).toEqual({ ok: true });
+    for (const at of [midnight - 1, midnight]) expect(ledger.countList(one, at)).toMatchObject({ ok: false });
+    expect(await reserve(key(1), 1, midnight - 1, one)).toMatchObject({ reason: 'uploads' });
+  });
+
+  it('are not cleared by a wipe, and the ledger spends none of them', async () => {
+    ledger.countList(one, NOW);
+    await reserve(key(1), 1, NOW, one); // lists the prefix
+    await wipe();
+    expect(ledger.countList(one, NOW)).toEqual({ ok: true });
+    expect(ledger.countList(one, NOW)).toMatchObject({ ok: false });
   });
 });
 
@@ -269,9 +303,9 @@ describe('what never settled', () => {
     const last = taken(await reserve('x/y.bin', 1));
     expect(ledger.used()).toBe(10 * U);
     ledger.cancel(last);
-    expect((await reserve(key(2), 10, NOW + PUT_STALE_MS, { bytes: 20 * U, uploadsPerDay: 1_000 })).ok).toBe(true);
+    expect((await reserve(key(2), 10, NOW + PUT_STALE_MS, { bytes: 20 * U, uploadsPerDay: 1_000, listsPerDay: 2 })).ok).toBe(true);
     // the slow put's place goes with the next listing
-    await reserve('x/y.bin', 2, NOW + PUT_STALE_MS, { bytes: 20 * U, uploadsPerDay: 1_000 });
+    await reserve('x/y.bin', 2, NOW + PUT_STALE_MS, { bytes: 20 * U, uploadsPerDay: 1_000, listsPerDay: 2 });
     const d = ledger.beginDelete(key(1), NOW + PUT_STALE_MS);
     await land(key(1), 9);
     ledger.commit(slow, key(1), 9 * U);
@@ -312,8 +346,8 @@ describe('a listing is spent', () => {
       await reserve(key(2), 1, NOW + i * 60_000);
     }
     expect(n.lists).toBe(3); // the first, then at 15 and 30 minutes
-    expect(await reserve(key(2), 1, NOW + 2 * HOUR, { bytes: 10 * U, uploadsPerDay: 1 })).toMatchObject({ reason: 'uploads' });
-    expect(await reserve(key(2), 1, NOW + 5 * DAY, { bytes: 10 * U, uploadsPerDay: 0 })).toMatchObject({ reason: 'uploads' });
+    expect(await reserve(key(2), 1, NOW + 2 * HOUR, { bytes: 10 * U, uploadsPerDay: 1, listsPerDay: 2 })).toMatchObject({ reason: 'uploads' });
+    expect(await reserve(key(2), 1, NOW + 5 * DAY, { bytes: 10 * U, uploadsPerDay: 0, listsPerDay: 2 })).toMatchObject({ reason: 'uploads' });
     expect(n.lists).toBe(3);
   });
 
@@ -623,7 +657,7 @@ describe('at random', () => {
       return answer;
     });
     const set = (k: string, units: number) => store.objects.set(`${P}/${k}`, { bytes: new Uint8Array(units * U), etag: 'e', uploaded: new Date(now) });
-    const limits = { bytes: 10 * U, uploadsPerDay: 1e9 };
+    const limits = { bytes: 10 * U, uploadsPerDay: 1e9, listsPerDay: 2 };
     const check = () => {
       // What the ledger says once it has listed the prefix for the first time.
       expect(ledger.used()).toBeGreaterThanOrEqual(held());

@@ -67,6 +67,7 @@ export function memoryVaultQuota(store: MemoryVaultStore, limits: (account: stri
     fail: (a, id, now) => run('fail', () => ledger(a).fail(id, now)),
     beginDelete: (a, key, now) => run('beginDelete', () => ledger(a).beginDelete(key, now)),
     finishDelete: (a, id, key) => run('finishDelete', () => ledger(a).finishDelete(id, key)),
+    countList: (a, now) => run('countList', () => ledger(a).countList(limits(a), now)),
     beginWipe: (a, now) => run('beginWipe', () => ledger(a).beginWipe(now)),
     finishWipe: (a, id, whole) => run('finishWipe', () => ledger(a).finishWipe(id, whole)),
   };

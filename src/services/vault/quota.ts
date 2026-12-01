@@ -4,7 +4,7 @@
 /**
  * What one account may store in the Vault mirror, and how many uploads it may
  * make a day (workspace decision 0112; `docs/architecture/plane.md`, Vault):
- * 1 GiB and 2,000 puts per UTC day. One `VaultQuotaDO` per account, named by
+ * 1 GiB, 2,000 puts and, counted apart, 2,000 listings per UTC day. One `VaultQuotaDO` per account, named by
  * the account's lower-cased address, holds a ledger of the prefix's objects.
  *
  * - **Reserve, put, settle.** A put reserves its announced length before any
@@ -24,8 +24,9 @@
  *   first put and once a day, whatever happens; and before a put is refused for
  *   space while the ledger may count too much, at most every `RECHECK_MS`.
  * - **A replacement no larger than what its key holds is always taken,** so an
- *   account over its limit (a plan that lapsed) keeps its backup current. Reads,
- *   deletes and the wipe never ask the ledger's leave, and nothing here deletes.
+ *   account over its limit (a plan that lapsed) keeps its backup current. Reads of
+ *   an object, deletes and the wipe never ask the ledger's leave, and nothing here
+ *   deletes. A listing is counted, and goes on when the ledger does not answer.
  * - **The database snapshot (`db/vault-v1`) is outside the total,** so a full
  *   account still backs up the keys of the documents already mirrored. It is one
  *   key of at most `VAULT_MAX_OBJECT_BYTES`, and its puts count in the day.
@@ -42,6 +43,8 @@ import type { VaultListPage } from './store.js';
 export const VAULT_FREE_BYTES = 1024 * 1024 * 1024;
 /** Puts per account per UTC day, on every plan (the founder, 2026-12-01). */
 export const VAULT_UPLOADS_PER_DAY = 2_000;
+/** Listings per account per UTC day, on every plan, counted apart from the puts (the founder, 2026-12-01). */
+export const VAULT_LISTS_PER_DAY = 2_000;
 /** The least an object is charged, so tiny objects cannot grow the ledger and its listing without end. */
 export const VAULT_MIN_CHARGE_BYTES = 16 * 1024;
 /** The database snapshot's key, outside the total. */
@@ -63,17 +66,21 @@ const ALL = '*';
 export interface VaultLimits {
   bytes: number;
   uploadsPerDay: number;
+  listsPerDay: number;
 }
 
-/** The limits of `account`, read on every put. Every account is on Free until plans are built (decision 0112). */
+/** The limits of `account`, read on every put and listing. Every account is on Free until plans are built (decision 0112). */
 export function vaultLimitsFor(_account: string): VaultLimits {
-  return { bytes: VAULT_FREE_BYTES, uploadsPerDay: VAULT_UPLOADS_PER_DAY };
+  return { bytes: VAULT_FREE_BYTES, uploadsPerDay: VAULT_UPLOADS_PER_DAY, listsPerDay: VAULT_LISTS_PER_DAY };
 }
 
 export type Reserved =
   | { ok: true; id: number }
   | { ok: false; reason: 'full'; usedBytes: number; limitBytes: number }
   | { ok: false; reason: 'uploads'; retryAfterSeconds: number };
+
+/** A listing counted, or how long until the next one may be. */
+export type ListCounted = { ok: true } | { ok: false; retryAfterSeconds: number };
 
 /** The slice of `ctx.storage` the ledger uses. */
 export interface LedgerStorage {
@@ -109,12 +116,13 @@ export function migrateLedger(sql: LedgerStorage['sql']): void {
        checked_at INTEGER NOT NULL,
        dirty INTEGER NOT NULL,
        day INTEGER NOT NULL,
-       uploads INTEGER NOT NULL
+       uploads INTEGER NOT NULL,
+       lists INTEGER NOT NULL
      )`,
   );
   sql.exec(
-    `INSERT INTO state (id, total, next_op, reconciled_at, checked_at, dirty, day, uploads)
-     VALUES (1, 0, 1, 0, 0, 0, 0, 0) ON CONFLICT(id) DO NOTHING`,
+    `INSERT INTO state (id, total, next_op, reconciled_at, checked_at, dirty, day, uploads, lists)
+     VALUES (1, 0, 1, 0, 0, 0, 0, 0, 0) ON CONFLICT(id) DO NOTHING`,
   );
 }
 
@@ -142,7 +150,7 @@ export class VaultLedger {
   private state() {
     const r = this.rows('SELECT * FROM state WHERE id = 1')[0]!;
     const n = (k: string) => Number(r[k]);
-    return { total: n('total'), nextOp: n('next_op'), reconciledAt: n('reconciled_at'), checkedAt: n('checked_at'), dirty: n('dirty') > 0, day: n('day'), uploads: n('uploads') };
+    return { total: n('total'), nextOp: n('next_op'), reconciledAt: n('reconciled_at'), checkedAt: n('checked_at'), dirty: n('dirty') > 0, day: n('day'), uploads: n('uploads'), lists: n('lists') };
   }
 
   private markDirty(): void {
@@ -207,15 +215,29 @@ export class VaultLedger {
     }
   }
 
+  /** The day's counts. Never back to an earlier day: a request that read its clock before midnight must not clear them. */
+  private today(now: number) {
+    const s = this.state();
+    const day = Math.max(s.day, Math.floor(now / DAY_MS));
+    const same = s.day === day;
+    return { day, uploads: same ? s.uploads : 0, lists: same ? s.lists : 0, retryAfterSeconds: Math.max(1, Math.ceil(((day + 1) * DAY_MS - now) / 1000)) };
+  }
+
+  /** Before a page of the prefix is listed for the caller. The ledger's own listings do not count here. */
+  countList(limits: VaultLimits, now: number): ListCounted {
+    return this.storage.transactionSync<ListCounted>(() => {
+      const { day, uploads, lists, retryAfterSeconds } = this.today(now);
+      if (lists >= limits.listsPerDay) return { ok: false, retryAfterSeconds };
+      this.rows('UPDATE state SET day = ?, uploads = ?, lists = ? WHERE id = 1', day, uploads, lists + 1);
+      return { ok: true };
+    });
+  }
+
   private decide(key: string, charge: number, limits: VaultLimits, now: number): Reserved | 'reconcile' {
     const s = this.state();
-    // Never back to an earlier day: a request that read its clock before midnight must not clear the count.
-    const day = Math.max(s.day, Math.floor(now / DAY_MS));
-    const uploads = s.day === day ? s.uploads : 0;
+    const { uploads, lists, day, retryAfterSeconds } = this.today(now);
     // First, so a listing is never spent on a put the day refuses anyway.
-    if (uploads >= limits.uploadsPerDay) {
-      return { ok: false, reason: 'uploads', retryAfterSeconds: Math.max(1, Math.ceil(((day + 1) * DAY_MS - now) / 1000)) };
-    }
+    if (uploads >= limits.uploadsPerDay) return { ok: false, reason: 'uploads', retryAfterSeconds };
     const exempt = key === VAULT_SNAPSHOT_KEY;
     if (!exempt) {
       if (this.raising || s.reconciledAt === 0 || now - s.reconciledAt >= RECONCILE_MS) return 'reconcile';
@@ -228,7 +250,7 @@ export class VaultLedger {
         return { ok: false, reason: 'full', usedBytes: used, limitBytes: limits.bytes };
       }
     }
-    this.rows('UPDATE state SET day = ?, uploads = ? WHERE id = 1', day, uploads + 1);
+    this.rows('UPDATE state SET day = ?, uploads = ?, lists = ? WHERE id = 1', day, uploads + 1, lists);
     return { ok: true, id: exempt ? 0 : this.open(key, 'put', charge, now) };
   }
 
@@ -378,6 +400,7 @@ export interface VaultQuota {
   fail(account: string, id: number, now: number): Promise<void>;
   beginDelete(account: string, key: string, now: number): Promise<number>;
   finishDelete(account: string, id: number, key: string): Promise<void>;
+  countList(account: string, now: number): Promise<ListCounted>;
   beginWipe(account: string, now: number): Promise<number>;
   finishWipe(account: string, id: number, whole: boolean): Promise<void>;
 }
@@ -394,6 +417,7 @@ export function envVaultQuota(env: Pick<Env, 'VAULT_QUOTA_DO'>): VaultQuota | nu
     fail: async (account, id, now) => ns.getByName(account).fail(id, now),
     beginDelete: async (account, key, now) => ns.getByName(account).beginDelete(key, now),
     finishDelete: async (account, id, key) => ns.getByName(account).finishDelete(id, key),
+    countList: async (account, now) => (await ns.getByName(account).countList(vaultLimitsFor(account), now)) as unknown as ListCounted,
     beginWipe: async (account, now) => ns.getByName(account).beginWipe(now),
     finishWipe: async (account, id, whole) => ns.getByName(account).finishWipe(id, whole),
   };

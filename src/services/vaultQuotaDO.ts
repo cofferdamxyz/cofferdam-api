@@ -4,14 +4,14 @@
 /**
  * `VaultQuotaDO`: one SQLite-backed Durable Object per account, named by its
  * lower-cased address (workspace decision 0112): the ledger of what the
- * account's Vault prefix holds and its puts of the day. `vault/quota.ts` holds
+ * account's Vault prefix holds and its puts and listings of the day. `vault/quota.ts` holds
  * the ledger and the client. Keys and sizes only: never a byte, a key that
  * opens one, or a plaintext.
  */
 
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env.js';
-import { VaultLedger, type Reserved, type VaultLimits } from './vault/quota.js';
+import { VaultLedger, type ListCounted, type Reserved, type VaultLimits } from './vault/quota.js';
 import { envVaultStore } from './vault/store.js';
 
 export class VaultQuotaDO extends DurableObject<Env> {
@@ -48,6 +48,10 @@ export class VaultQuotaDO extends DurableObject<Env> {
 
   async finishDelete(id: number, key: string): Promise<void> {
     this.ledger.finishDelete(id, key);
+  }
+
+  async countList(limits: VaultLimits, now: number): Promise<ListCounted> {
+    return this.ledger.countList(limits, now);
   }
 
   async beginWipe(now: number): Promise<number> {

@@ -239,7 +239,7 @@
   // services/kycDO.ts), reached only while KYC_ENABLED is "true". Its
   // migration, v8-kyc, is the founder's to deploy.
   // VAULT_QUOTA_DO (workspace decision 0112): one SQLite-backed object per
-  // account, the sizes of what its Vault prefix holds and its puts of the day.
+  // account, the sizes of what its Vault prefix holds and its puts and listings of the day.
   // Its migration, v10-vault-quota, is the founder's to deploy.
   // ONRAMP_DO holds the card ramp's references, orders and places of the day
   // (decision 0103 rule 9; services/onrampDO.ts), reached only while ONRAMP_ENABLED is "true".
