@@ -18,6 +18,7 @@ import type { BindBundleDO } from './services/bindBundleDO.js';
 import type { ChatUsageDO } from './services/chatUsageDO.js';
 import type { KeyBudgetDO } from './services/keyBudgetDO.js';
 import type { KycDO } from './services/kycDO.js';
+import type { OnrampDO } from './services/onrampDO.js';
 import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
 
@@ -170,6 +171,31 @@ export interface Env {
    */
   KYC_UNIQUENESS_ENABLED?: string;
   KYC_UNIQUENESS_KEY?: string;
+
+  // ── CDP Headless Onramp (workspace decision 0103 rule 9, cdp-onramp; routes/onramp.ts) ──
+  /** `/v1/onramp/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
+  ONRAMP_ENABLED?: string;
+  /**
+   * The Onramp Secret API key: a production key of a CDP project of its own,
+   * never the Server Wallet, Customers or CLI key (test orders run on CDP's
+   * Live API, told apart by their `sandbox-` reference). The founder's
+   * `wrangler secret put`.
+   */
+  CDP_ONRAMP_API_KEY_ID?: string;
+  CDP_ONRAMP_API_KEY_SECRET?: string;
+  /** `"true"` lets a production plane charge a card; anywhere else every order is a test one, whatever this says. */
+  CDP_ONRAMP_LIVE?: string;
+  /** The `onramp.transaction.*` webhook subscription's secrets, comma-separated for a rotation. */
+  CDP_ONRAMP_WEBHOOK_SECRET?: string;
+  /** The key of the ramp's identity hash (HMAC-SHA-256 of the account), a secret of its own, 32+ characters. */
+  ONRAMP_IDENTITY_KEY?: string;
+  /** The ramp's records (`services/onrampDO.ts`, migration `v9-onramp`). */
+  ONRAMP_DO?: DurableObjectNamespace<OnrampDO>;
+  /** `/v1/onramp`: the global brake and the per-IP ceiling, then per account after the gate (status; orders). */
+  ONRAMP_GLOBAL_RL?: RateLimit;
+  ONRAMP_IP_RL?: RateLimit;
+  ONRAMP_RL?: RateLimit;
+  ONRAMP_WRITE_RL?: RateLimit;
   /**
    * Who signs and sends the relay's `handleOps` (E4): `key` (default,
    * `RELAYER_PRIVATE_KEY`) or `cdp` (the CDP account `RELAYER_CDP_ADDRESS`

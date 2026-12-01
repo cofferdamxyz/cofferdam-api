@@ -23,6 +23,7 @@ export { AttachmentQuotaDO } from './services/attachmentQuotaDO.js';
 export { PopReplayDO } from './services/popReplayDO.js';
 export { KeyBudgetDO } from './services/keyBudgetDO.js';
 export { KycDO } from './services/kycDO.js';
+export { OnrampDO } from './services/onrampDO.js';
 export { VaultHandoffDO } from './services/vaultHandoffDO.js';
 // The tool layer's named entrypoint for the connector's service binding (workspace build plan B3).
 export { ToolsEntrypoint } from './tools/entrypoint.js';
@@ -44,6 +45,7 @@ import { sepoliaRoutes } from './routes/sepolia.js';
 import { sessionRoutes } from './routes/session.js';
 import { jobsRoutes } from './routes/jobs.js';
 import { kycRoutes } from './routes/kyc.js';
+import { onrampRoutes } from './routes/onramp.js';
 import { workRoutes } from './routes/work.js';
 import { workListingRoutes } from './routes/workListing.js';
 import { redactVaultPath, vaultRoutes } from './routes/vault.js';
@@ -174,6 +176,8 @@ app.route('/v1/messages/attachments', attachmentRoutes);
 app.route('/v1/testnet', testnetRoutes);
 // Off (404) unless KYC_ENABLED is "true", so it is not in the list above either (workspace decision 0103).
 app.route('/v1/kyc', kycRoutes);
+// The same, on ONRAMP_ENABLED.
+app.route('/v1/onramp', onrampRoutes);
 app.route('/v1/handles', handlesRoutes);
 app.route('/v1/handles', handlesWriteRoutes);
 app.route('/v1/handshake', handshakeRoutes);

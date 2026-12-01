@@ -1,0 +1,86 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * What the plane keeps of the card ramp, and nothing else, as SQL for
+ * `OnrampDO` (run on `node:sqlite` in the tests):
+ *
+ * - `identity → ref`: the random `partnerUserRef`, made once per identity and
+ *   dropped with its last order. Never an account, a handle or a nullifier.
+ * - `orderId → identity, status, created, updated`: so a status read answers
+ *   the order's owner alone and a webhook finds its row.
+ *
+ * Never the destination address, an amount, the payment link, a transaction
+ * hash, an IP or `userAuthToken`. The identity is a keyed hash of the account
+ * under a key of the ramp's own. It joins an identity to a person's purchases
+ * at Coinbase, so it is SOC 2 critical data (decision 0100 rule 3).
+ *
+ * A status only moves forward, and `completed` and `failed` are final. Rows go
+ * `ONRAMP_KEEP_MS` after their last change, an abandoned order's too: Coinbase
+ * never ends one.
+ */
+
+import type { OnrampStatus } from './client.js';
+
+export interface OnrampSql {
+  exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] };
+}
+
+export const ONRAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+
+const RANK: Readonly<Record<OnrampStatus, number>> = { verification: 0, payment: 1, processing: 2, completed: 3, failed: 3 };
+const IDENTITY = /^[0-9a-f]{64}$/;
+
+export function migrateOnrampTables(sql: OnrampSql): void {
+  sql.exec('CREATE TABLE IF NOT EXISTS onramp_refs (identity TEXT PRIMARY KEY, ref TEXT NOT NULL UNIQUE)');
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS onramp_orders (
+       order_id TEXT PRIMARY KEY,
+       identity TEXT NOT NULL,
+       status TEXT NOT NULL CHECK (status IN ('verification', 'payment', 'processing', 'completed', 'failed')),
+       created_at INTEGER NOT NULL,
+       updated_at INTEGER NOT NULL
+     )`,
+  );
+  sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_updated ON onramp_orders (updated_at)');
+  sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_identity ON onramp_orders (identity)');
+}
+
+/** The identity's reference, made on its first order: 128 random bits, with nothing of the identity in them. */
+export function refOf(sql: OnrampSql, identity: string, random: () => string = () => crypto.randomUUID()): string {
+  if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
+  sql.exec('INSERT INTO onramp_refs (identity, ref) VALUES (?, ?) ON CONFLICT(identity) DO NOTHING', identity, random());
+  return String(sql.exec('SELECT ref FROM onramp_refs WHERE identity = ?', identity).toArray()[0]!.ref);
+}
+
+/** A new order's row. Throws when the order is another row's already: its link is then not answered. */
+export function recordOrder(sql: OnrampSql, orderId: string, identity: string, status: OnrampStatus, now: number): void {
+  sql.exec('INSERT INTO onramp_orders (order_id, identity, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', orderId, identity, status, now, now);
+}
+
+export interface OnrampRow {
+  identity: string;
+  ref: string | null;
+  status: OnrampStatus;
+}
+
+export function rowOf(sql: OnrampSql, orderId: string): OnrampRow | null {
+  const row = sql.exec('SELECT o.identity, o.status, r.ref FROM onramp_orders o LEFT JOIN onramp_refs r ON r.identity = o.identity WHERE o.order_id = ?', orderId).toArray()[0];
+  return row ? { identity: String(row.identity), ref: row.ref === null ? null : String(row.ref), status: String(row.status) as OnrampStatus } : null;
+}
+
+/** The order's status as Coinbase answered it, never backwards; the status kept, or null when there is no row. */
+export function followOrder(sql: OnrampSql, orderId: string, status: OnrampStatus, now: number): OnrampStatus | null {
+  const row = rowOf(sql, orderId);
+  if (!row) return null;
+  if (RANK[status] <= RANK[row.status]) return row.status;
+  sql.exec('UPDATE onramp_orders SET status = ?, updated_at = ? WHERE order_id = ?', status, now, orderId);
+  return status;
+}
+
+/** Drops what is past its time; whether any row is left. */
+export function sweepOrders(sql: OnrampSql, now: number): boolean {
+  sql.exec('DELETE FROM onramp_orders WHERE updated_at <= ?', now - ONRAMP_KEEP_MS);
+  sql.exec('DELETE FROM onramp_refs WHERE identity NOT IN (SELECT identity FROM onramp_orders)');
+  return sql.exec('SELECT 1 FROM onramp_orders LIMIT 1').toArray().length > 0;
+}

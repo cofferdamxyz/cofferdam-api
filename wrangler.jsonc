@@ -79,6 +79,9 @@
     // (0103 question 16).
     "KYC_ENABLED": "false",
     "KYC_ENFORCEMENT": "false",
+    // CDP Headless Onramp (workspace decision 0103 rule 9; src/routes/onramp.ts):
+    // off. CDP_ONRAMP_LIVE stays unset: it lets a production plane charge a card.
+    "ONRAMP_ENABLED": "false",
     // Who signs the relay and the handle registrar (workspace decision 0090,
     // cdp-setup.md E4; src/services/hotSigner.ts): "key" (the raw secrets
     // RELAYER_PRIVATE_KEY and HANDLE_REGISTRAR_KEY) or "cdp" (the CDP accounts
@@ -225,6 +228,8 @@
   // KYC_DO is the one object with every KYC record (workspace decision 0103;
   // services/kycDO.ts), reached only while KYC_ENABLED is "true". Its
   // migration, v8-kyc, is the founder's to deploy.
+  // ONRAMP_DO holds the card ramp's references and orders (decision 0103 rule
+  // 9; services/onrampDO.ts), reached only while ONRAMP_ENABLED is "true".
   "durable_objects": {
     "bindings": [
       { "name": "BIND_BUNDLES_DO", "class_name": "BindBundleDO" },
@@ -235,7 +240,8 @@
       { "name": "ATTACHMENT_QUOTA_DO", "class_name": "AttachmentQuotaDO" },
       { "name": "ATTACHMENT_ISSUER_DO", "class_name": "AttachmentIssuerDO" },
       { "name": "KEY_BUDGET_DO", "class_name": "KeyBudgetDO" },
-      { "name": "KYC_DO", "class_name": "KycDO" }
+      { "name": "KYC_DO", "class_name": "KycDO" },
+      { "name": "ONRAMP_DO", "class_name": "OnrampDO" }
     ]
   },
   // Workers AI, reached only through src/services/inference (decision 0037).
@@ -253,7 +259,8 @@
     { "tag": "v5-vault-handoff", "new_sqlite_classes": ["VaultHandoffDO"] },
     { "tag": "v6-attachments", "new_sqlite_classes": ["AttachmentQuotaDO", "AttachmentIssuerDO"] },
     { "tag": "v7-key-budget", "new_sqlite_classes": ["KeyBudgetDO"] },
-    { "tag": "v8-kyc", "new_sqlite_classes": ["KycDO"] }
+    { "tag": "v8-kyc", "new_sqlite_classes": ["KycDO"] },
+    { "tag": "v9-onramp", "new_sqlite_classes": ["OnrampDO"] }
   ],
 
   // ─────────────────────────────────────────────────────────────────
@@ -333,7 +340,13 @@
     { "name": "KYC_GLOBAL_RL", "namespace_id": "1132", "simple": { "limit": 300, "period": 60 } },
     { "name": "KYC_IP_RL", "namespace_id": "1133", "simple": { "limit": 60, "period": 60 } },
     { "name": "KYC_RL", "namespace_id": "1134", "simple": { "limit": 30, "period": 60 } },
-    { "name": "KYC_WRITE_RL", "namespace_id": "1135", "simple": { "limit": 6, "period": 60 } }
+    { "name": "KYC_WRITE_RL", "namespace_id": "1135", "simple": { "limit": 6, "period": 60 } },
+    // /v1/onramp (the same decision; off unless ONRAMP_ENABLED), as KYC's: the
+    // brake, the per-IP ceiling, status reads, and 4 orders a minute.
+    { "name": "ONRAMP_GLOBAL_RL", "namespace_id": "1136", "simple": { "limit": 120, "period": 60 } },
+    { "name": "ONRAMP_IP_RL", "namespace_id": "1137", "simple": { "limit": 30, "period": 60 } },
+    { "name": "ONRAMP_RL", "namespace_id": "1138", "simple": { "limit": 30, "period": 60 } },
+    { "name": "ONRAMP_WRITE_RL", "namespace_id": "1139", "simple": { "limit": 4, "period": 60 } }
   ],
 
   // ─────────────────────────────────────────────────────────────────

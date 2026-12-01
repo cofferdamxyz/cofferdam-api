@@ -55,8 +55,8 @@
  */
 
 import { verifyCdpSignature } from '../activityStore.js';
-import { bearerJwt, importApiKeySecret } from '../cdp/auth.js';
 import { CdpApiError } from '../cdp/client.js';
+import { cdpErrorOf, cdpRest, type CdpAnswer, type CdpMethod } from '../cdp/rest.js';
 import { KycConfigError } from './core.js';
 import {
   KycInputError,
@@ -435,8 +435,6 @@ export interface CdpCustomersOptions {
   now?: () => number;
 }
 
-type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
-
 function stringField(obj: unknown, key: string): string | undefined {
   const v = isRecord(obj) ? obj[key] : undefined;
   return typeof v === 'string' ? v : undefined;
@@ -445,56 +443,23 @@ function stringField(obj: unknown, key: string): string | undefined {
 export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCustomersOptions = {}): KycAdapter {
   checkBase(config.baseUrl, config.allowLive, config.production ?? false);
   checkTaxAttestation(config.taxAttestation, config.production ?? false);
-  const doFetch = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
-  const timeoutMs = options.timeoutMs ?? CDP_CUSTOMERS_TIMEOUT_MS;
   const now = options.now ?? Date.now;
-  let key: Promise<CryptoKey> | null = null;
-  const keyOnce = () =>
-    (key ??= importApiKeySecret(config.apiKeySecret).catch((err: unknown) => {
-      key = null;
-      throw err;
-    }));
-
-  async function once(method: Method, path: string, body: unknown, idempotencyKey: string | undefined): Promise<{ status: number; parsed: unknown }> {
-    const url = new URL(`${config.baseUrl}${path}`);
-    const jwt = await bearerJwt({ keyId: config.apiKeyId, key: await keyOnce(), method, url, now: Math.floor(now() / 1000) });
-    let res: Response;
-    let raw: string;
-    try {
-      res = await doFetch(url.toString(), {
-        method,
-        headers: {
-          authorization: `Bearer ${jwt}`,
-          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-          ...(idempotencyKey ? { 'x-idempotency-key': idempotencyKey } : {}),
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        // Workers has no redirect 'error': refuse a 3xx below instead of following it with a person's data.
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      raw = await res.text();
-    } catch (err) {
-      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
-      throw new CdpApiError(0, timedOut ? 'timeout' : 'network_error', undefined, '');
-    }
-    if (res.status >= 300 && res.status < 400) throw new CdpApiError(res.status, 'redirect', undefined, '');
-    let parsed: unknown;
-    try {
-      parsed = raw ? JSON.parse(raw) : undefined;
-    } catch {
-      parsed = undefined;
-    }
-    return { status: res.status, parsed };
-  }
+  const once = cdpRest({
+    apiKeyId: config.apiKeyId,
+    apiKeySecret: config.apiKeySecret,
+    baseUrl: config.baseUrl,
+    timeoutMs: options.timeoutMs ?? CDP_CUSTOMERS_TIMEOUT_MS,
+    fetch: options.fetch,
+    now,
+  });
 
   /** One call to a customers path, tried a second time on no answer, 429 or 5xx (a write under the same idempotency key). */
-  async function request(method: Method, path: string, body?: unknown, key?: string): Promise<{ status: number; parsed: unknown }> {
+  async function request(method: CdpMethod, path: string, body?: unknown, key?: string): Promise<CdpAnswer> {
     if (!CUSTOMER_PATH.test(path)) throw new Error('cdp-customers: only /v2/customers paths');
     const idempotencyKey = method === 'GET' ? undefined : (key ?? crypto.randomUUID());
     let last: CdpApiError | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
-      let answer: { status: number; parsed: unknown };
+      let answer: CdpAnswer;
       try {
         answer = await once(method, path, body, idempotencyKey);
       } catch (err) {
@@ -505,13 +470,7 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
         throw err;
       }
       if (answer.status < 400 || answer.status === 404) return answer;
-      const error = new CdpApiError(
-        answer.status,
-        stringField(answer.parsed, 'errorType') ?? 'unexpected_error',
-        stringField(answer.parsed, 'correlationId'),
-        // CDP's message may quote what was sent (an SSN, a birth date): this adapter never keeps it.
-        '',
-      );
+      const error = cdpErrorOf(answer);
       if (!error.retryable) throw error;
       last = error;
     }

@@ -18,7 +18,8 @@ import { hexToBytes, sha256, type Address, type Hex } from 'viem';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Env } from '../src/env.js';
-import { createKycRoutes, KYC_MAX_BODY, KYC_MAX_WEBHOOK, sessionChain } from '../src/routes/kyc.js';
+import { sessionChain } from '../src/routes/deviceGate.js';
+import { createKycRoutes, KYC_MAX_BODY, KYC_MAX_WEBHOOK } from '../src/routes/kyc.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { CdpApiError } from '../src/services/cdp/client.js';
 import { TIER } from '../src/services/ceremony.js';

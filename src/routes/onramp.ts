@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * `/v1/onramp/*`: CDP Headless Onramp's embedded orders (workspace decision
+ * 0103 rule 9, `cdp-onramp`), a card ramp for a US individual: USDC on Base to
+ * a fresh funding address of their own. **Never a KYC result** (0103 question
+ * 19): nothing here reaches a KYC record or a checkpoint. A 404 unless
+ * `ONRAMP_ENABLED` is exactly `"true"` (off in `wrangler.jsonc`).
+ *
+ *   POST /v1/onramp/orders          slow   { account, destination, proof, purchaseAmount, paymentMethod, locale? }
+ *   POST /v1/onramp/orders/status   fast   { account, orderId }
+ *   POST /v1/onramp/webhooks/cdp           Coinbase's, signed; GET and HEAD answer 200
+ *
+ * The gate is `deviceGate.ts`. Coinbase collects the phone, the email, the
+ * codes and the identity step on its own pages: a body that carries one is
+ * refused by name. `destination` counts for nothing until `proof` shows it is
+ * the caller's (`onramp/destination.ts`), which no build can do yet, so an
+ * order answers `503 destination_proof_unbuilt` before any call to Coinbase.
+ *
+ * Outside a production plane with `CDP_ONRAMP_LIVE` every order is a test one,
+ * which charges no card, and says so (`test: true`). An order is recorded
+ * before its link is answered. A log line carries the operation and a code,
+ * never an account, an address, an amount, an order or a link.
+ */
+
+import { Hono, type Context } from 'hono';
+import { getAddress, isAddress, zeroAddress } from 'viem';
+
+import type { Env } from '../env.js';
+import { verifyCdpSignature } from '../services/activityStore.js';
+import { checkOnChainAuthority } from '../services/authorityCheck.js';
+import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
+import { createOnrampClient, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
+import { onrampEnabled, onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../services/onramp/config.js';
+import { destinationVerifierOf, type DestinationVerifier } from '../services/onramp/destination.js';
+import type { SessionTier } from '../services/sessionAttestation.js';
+import { admitDevice, cappedText, isLocale, overLimit, rateLimited, type AdmittedDevice, type DeviceGateDeps } from './deviceGate.js';
+
+export interface OnrampRouteDeps extends DeviceGateDeps {
+  store(env: Env): OnrampStore | null;
+  client(config: OnrampConfig): OnrampClient;
+  destination(env: Env): DestinationVerifier | null;
+}
+
+export const defaultOnrampRouteDeps: OnrampRouteDeps = {
+  now: () => Date.now(),
+  authorityCheck: (env, att) => checkOnChainAuthority(att, env),
+  authorityMemo: createAuthorityMemo(),
+  store: onrampStoreOf,
+  client: (config) => createOnrampClient(config),
+  destination: destinationVerifierOf,
+};
+
+type OnrampContext = Context<{ Bindings: Env }>;
+
+export const ONRAMP_MAX_BODY = 8 * 1024;
+export const ONRAMP_MAX_WEBHOOK = 64 * 1024;
+
+/** What CDP's standard flow and its limits upgrade take of a person: never ours to receive. */
+export const ONRAMP_REFUSED_FIELDS = [
+  'phoneNumber', 'phone', 'email', 'ssn', 'ssnLast4', 'fullSsn', 'dateOfBirth', 'dob', 'firstName', 'lastName', 'name',
+  'phoneNumberVerifiedAt', 'agreementAcceptedAt', 'smsVerificationId', 'emailVerificationId', 'userAuthToken', 'partnerUserRef', 'clientIp',
+] as const;
+
+const ORDER_ID = /^[a-f0-9-]{36}$/;
+const EVENT = /^onramp\.transaction\.(?:created|updated|success|failed)$/;
+
+const log = (fields: Record<string, unknown>) => console.log(JSON.stringify({ kind: 'onramp', ...fields }));
+const errorName = (err: unknown) => (err instanceof Error ? err.name : typeof err);
+
+const partnerRef = (config: OnrampConfig, ref: string) => (config.live ? ref : `${SANDBOX_PREFIX}${ref}`);
+
+export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDeps) {
+  const routes = new Hono<{ Bindings: Env }>();
+
+  routes.use('*', async (c, next) => {
+    if (!onrampEnabled(c.env)) return c.json({ ok: false, error: 'not_found' }, 404);
+    c.header('cache-control', 'no-store');
+    return next();
+  });
+
+  routes.onError((err, c) => {
+    log({ op: 'unhandled', error: errorName(err) });
+    return c.json({ ok: false, error: 'internal_error' }, 500);
+  });
+
+  const unavailable = (c: OnrampContext, op: string, err: unknown) => {
+    log({ op, error: onrampErrorName(err) });
+    return c.json({ ok: false, error: 'onramp_unavailable' }, 503);
+  };
+
+  interface Admitted extends AdmittedDevice {
+    identity: string;
+    store: OnrampStore;
+    config: OnrampConfig;
+  }
+
+  async function admit(c: OnrampContext, tier: SessionTier, keys: readonly string[]): Promise<Admitted | Response> {
+    const admitted = await admitDevice(c, deps, {
+      family: 'onramp',
+      globalLimit: c.env.ONRAMP_GLOBAL_RL,
+      ipLimit: c.env.ONRAMP_IP_RL,
+      accountLimit: tier === 'slow' ? c.env.ONRAMP_WRITE_RL : c.env.ONRAMP_RL,
+      accountKey: tier === 'slow' ? 'onramp-write' : 'onramp',
+      maxBody: ONRAMP_MAX_BODY,
+      keys,
+      refused: ONRAMP_REFUSED_FIELDS,
+      tier,
+    });
+    if (admitted instanceof Response) return admitted;
+    const store = deps.store(c.env);
+    if (!store) return c.json({ ok: false, error: 'onramp_unprovisioned' }, 503);
+    const config = onrampConfigOf(c.env);
+    const identity = await onrampIdentityOf(c.env, admitted.account);
+    if (!config || !identity) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
+    return { ...admitted, identity, store, config };
+  }
+
+  routes.post('/orders', async (c) => {
+    const a = await admit(c, 'slow', ['destination', 'proof', 'purchaseAmount', 'paymentMethod', 'locale']);
+    if (a instanceof Response) return a;
+    const { destination: to, proof, purchaseAmount, paymentMethod, locale } = a.body;
+    if (typeof to !== 'string' || !isAddress(to) || !ONRAMP_PAYMENT_METHODS.includes(paymentMethod as OnrampPaymentMethod) || (locale !== undefined && !isLocale(locale))) {
+      return c.json({ ok: false, error: 'bad_request' }, 400);
+    }
+    const cents = purchaseCents(purchaseAmount);
+    if (cents === null) return c.json({ ok: false, error: 'bad_amount' }, 400);
+    const destination = getAddress(to);
+    // Never the canonical account (decision 0059), whatever a proof says.
+    if (destination === a.account || destination === zeroAddress) return c.json({ ok: false, error: 'bad_destination' }, 400);
+
+    const verifier = deps.destination(c.env);
+    if (!verifier) {
+      log({ op: 'create', refused: 'destination_proof_unbuilt' });
+      return c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503);
+    }
+    try {
+      if (!(await verifier.verify({ provider: 'cdp-onramp', account: a.account, destination, proof, now: deps.now() }))) {
+        log({ op: 'create', refused: 'destination_not_proven' });
+        return c.json({ ok: false, error: 'destination_not_proven' }, 403);
+      }
+    } catch (err) {
+      return unavailable(c, 'create', new Error(errorName(err)));
+    }
+
+    try {
+      const ref = partnerRef(a.config, await a.store.ref(a.identity));
+      const order = await deps.client(a.config).create({ partnerUserRef: ref, destination, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, ...(locale === undefined ? {} : { locale: locale as string }) });
+      // First the row, then the link: no order can be paid that nothing tracks.
+      await a.store.record(order.orderId, a.identity, order.status);
+      log({ op: 'create', status: order.status, test: !a.config.live });
+      return c.json({ ok: true, orderId: order.orderId, status: order.status, test: !a.config.live, paymentLink: order.paymentLink, purchaseAmount: order.purchaseAmount, paymentTotal: order.paymentTotal });
+    } catch (err) {
+      if (err instanceof OnrampRefusal) {
+        log({ op: 'create', refused: err.code, ...(err.detail ? { detail: err.detail } : {}) });
+        return c.json({ ok: false, error: err.code, ...(err.detail ? { detail: err.detail } : {}) }, 422);
+      }
+      return unavailable(c, 'create', err);
+    }
+  });
+
+  routes.post('/orders/status', async (c) => {
+    const a = await admit(c, 'fast', ['orderId']);
+    if (a instanceof Response) return a;
+    const { orderId } = a.body;
+    if (typeof orderId !== 'string' || !ORDER_ID.test(orderId)) return c.json({ ok: false, error: 'bad_request' }, 400);
+    try {
+      const row = await a.store.row(orderId);
+      // Another identity's order answers as an unknown one, and Coinbase is not asked.
+      if (!row || row.identity !== a.identity) return c.json({ ok: false, error: 'order_not_found' }, 404);
+      const order = await deps.client(a.config).read(orderId, row.ref === null ? null : partnerRef(a.config, row.ref));
+      if (!order) return c.json({ ok: false, error: 'order_not_found' }, 404);
+      const status = (await a.store.follow(orderId, order.status)) ?? order.status;
+      log({ op: 'status', status });
+      return c.json({ ok: true, orderId, status, test: !a.config.live });
+    } catch (err) {
+      return unavailable(c, 'status', err);
+    }
+  });
+
+  /** CDP takes a subscription only once its target answers HEAD with 200 (Hono serves HEAD here). */
+  routes.get('/webhooks/cdp', (c) => c.body(null, 200));
+
+  routes.post('/webhooks/cdp', async (c) => {
+    // Buckets of their own, so a flood of deliveries takes nothing from the people's.
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip && (await overLimit(c.env.ONRAMP_IP_RL, `onramp-webhook-ip:${ip}`))) return rateLimited(c);
+    if (await overLimit(c.env.ONRAMP_GLOBAL_RL, 'onramp-webhook:global')) return rateLimited(c);
+    const store = deps.store(c.env);
+    const config = onrampConfigOf(c.env);
+    if (!store || !config || config.webhookSecrets.length === 0) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
+    const raw = await cappedText(c.req.raw, ONRAMP_MAX_WEBHOOK);
+    if (raw === null) return c.json({ ok: false, error: 'body_too_large' }, 413);
+    const header = c.req.header('x-webhook-signature') ?? c.req.header('x-hook0-signature');
+    let signed = false;
+    for (const secret of config.webhookSecrets) if (!signed && (await verifyCdpSignature(raw, header, secret, Math.floor(deps.now() / 1000)))) signed = true;
+    if (!signed) return c.json({ ok: false, error: 'invalid_signature' }, 401);
+
+    let body: { orderId?: unknown; eventType?: unknown } | null = null;
+    try {
+      body = JSON.parse(raw) as { orderId?: unknown; eventType?: unknown } | null;
+    } catch {
+      // Signed and not JSON: acknowledged below, since a redelivery would be the same.
+    }
+    const orderId = body?.orderId;
+    const event = typeof body?.eventType === 'string' && EVENT.test(body.eventType) ? body.eventType : 'unknown';
+    // An order of no row here (another app's, or past its time) is acknowledged, and Coinbase is not asked.
+    if (typeof orderId !== 'string' || !ORDER_ID.test(orderId)) return c.json({ ok: true, applied: false });
+    try {
+      const row = await store.row(orderId);
+      if (!row) return c.json({ ok: true, applied: false });
+      // A hint only: the order is read again, so a delivery's own status decides nothing.
+      const order = await deps.client(config).read(orderId, row.ref === null ? null : partnerRef(config, row.ref));
+      const applied = order ? (await store.follow(orderId, order.status)) !== null : false;
+      log({ op: 'webhook', event, applied });
+      return c.json({ ok: true, applied });
+    } catch (err) {
+      // 503, so Coinbase delivers again.
+      return unavailable(c, 'webhook', err);
+    }
+  });
+
+  return routes;
+}
+
+export const onrampRoutes = createOnrampRoutes();

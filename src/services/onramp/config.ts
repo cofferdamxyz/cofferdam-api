@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/** The card ramp's switch, identity key and object, from the env (workspace decision 0103 rule 9, `cdp-onramp`). */
+
+import type { Env } from '../../env.js';
+import type { OnrampStatus } from './client.js';
+import type { OnrampRow } from './store.js';
+
+/** The whole surface: `/v1/onramp/*` is a 404 unless this is exactly `"true"`. */
+export function onrampEnabled(env: Pick<Env, 'ONRAMP_ENABLED'>): boolean {
+  return env.ONRAMP_ENABLED === 'true';
+}
+
+const IDENTITY_DOMAIN = 'cofferdam-onramp-identity-v1';
+const enc = new TextEncoder();
+
+/**
+ * The identity's keyed hash: HMAC-SHA-256 of the account under
+ * `ONRAMP_IDENTITY_KEY`, a key of the ramp's own, so a row here joins to no
+ * KYC record and no handle row. Null while it is unset or under 32 characters.
+ */
+export async function onrampIdentityOf(env: Pick<Env, 'ONRAMP_IDENTITY_KEY'>, account: string): Promise<string | null> {
+  const secret = env.ONRAMP_IDENTITY_KEY?.trim();
+  if (!secret || secret.length < 32) return null;
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${IDENTITY_DOMAIN}\u0000${account.toLowerCase()}`)));
+  return Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The records as the Worker reaches them, through the object or directly in the tests. */
+export interface OnrampStore {
+  ref(identity: string): Promise<string>;
+  record(orderId: string, identity: string, status: OnrampStatus): Promise<void>;
+  row(orderId: string): Promise<OnrampRow | null>;
+  follow(orderId: string, status: OnrampStatus): Promise<OnrampStatus | null>;
+}
+
+/** One object per environment, or null while `ONRAMP_DO` is unbound. */
+export function onrampStoreOf(env: Pick<Env, 'ONRAMP_DO' | 'ENVIRONMENT'>): OnrampStore | null {
+  const ns = env.ONRAMP_DO;
+  if (!ns) return null;
+  const stub = () => ns.get(ns.idFromName(`onramp:${env.ENVIRONMENT}`));
+  return {
+    ref: (identity) => stub().ref(identity),
+    record: (orderId, identity, status) => stub().record(orderId, identity, status),
+    row: (orderId) => stub().row(orderId),
+    follow: (orderId, status) => stub().follow(orderId, status),
+  };
+}
