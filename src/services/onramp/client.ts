@@ -14,9 +14,11 @@
  *   is refused here, whatever the caller does, unless `live`: `ENVIRONMENT` is
  *   `production` and `CDP_ONRAMP_LIVE` is `"true"`. Test orders run on the
  *   Live API with a production key; CDP's Sandbox environment does not apply.
- * - **A low cap** on what the card pays, fees included, until limits are ruled
- *   (`ONRAMP_CAP_CENTS`): on the request, and on the answer before its link
- *   leaves here. Without the link nobody can pay.
+ * - **A cap** on what the card pays, fees included (the founder, 2026-11-30):
+ *   US$250 where a real card can be charged, US$25 everywhere else, by this
+ *   plane's mode and never by the request (`onrampCapCents`): on the request,
+ *   and on the answer before its link leaves here. Without the link nobody can
+ *   pay.
  * - **Two paths**, `POST /v2/onramp/orders` and `GET /v2/onramp/orders/{id}`,
  *   on CDP's one host. A create is never resent: CDP documents no idempotency
  *   key for it, and a lost one is an unpaid order nobody has the link of.
@@ -27,8 +29,9 @@ import { cdpErrorOf, cdpRest, type CdpAnswer } from '../cdp/rest.js';
 
 export const CDP_ONRAMP_BASE = 'https://api.cdp.coinbase.com/platform';
 export const CDP_ONRAMP_TIMEOUT_MS = 15_000;
-/** What a card may pay for one order, fees included: US$25, provisional until the founder rules the limits. */
-export const ONRAMP_CAP_CENTS = 2_500;
+/** What a card may pay for one order, fees included: US$250 where a real one can be charged, US$25 everywhere else. */
+export const ONRAMP_LIVE_CAP_CENTS = 25_000;
+export const ONRAMP_TEST_CAP_CENTS = 2_500;
 /** Coinbase's own minimum, about US$1. */
 export const ONRAMP_MIN_CENTS = 100;
 export const SANDBOX_PREFIX = 'sandbox-';
@@ -86,6 +89,11 @@ export function onrampConfigOf(env: OnrampEnv): OnrampConfig | null {
   };
 }
 
+/** The cap of the plane's own mode: the low one for anything but exactly live. */
+export function onrampCapCents(config: Pick<OnrampConfig, 'live'>): number {
+  return config.live === true ? ONRAMP_LIVE_CAP_CENTS : ONRAMP_TEST_CAP_CENTS;
+}
+
 /** A refusal of the request, with CDP's error type when it was CDP's. Never its message. */
 export class OnrampRefusal extends Error {
   constructor(
@@ -105,12 +113,12 @@ export class OnrampAnswerError extends Error {
   }
 }
 
-/** Whole cents of a USDC amount written with at most two decimals, within Coinbase's minimum and the cap; null otherwise. */
-export function purchaseCents(v: unknown): number | null {
+/** Whole cents of a USDC amount written with at most two decimals, within Coinbase's minimum and the cap given; null otherwise. */
+export function purchaseCents(v: unknown, capCents: number): number | null {
   const m = typeof v === 'string' ? /^(\d{1,4})(?:\.(\d{1,2}))?$/.exec(v) : null;
   if (!m) return null;
   const cents = Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0'));
-  return cents >= ONRAMP_MIN_CENTS && cents <= ONRAMP_CAP_CENTS ? cents : null;
+  return cents >= ONRAMP_MIN_CENTS && cents <= capCents ? cents : null;
 }
 
 /** A decimal string in millionths, or null. */
@@ -177,6 +185,8 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
     throw err;
   }
 
+  const capCents = onrampCapCents(config);
+
   function checkRef(ref: string): void {
     if (!config.live && !isTestRef(ref)) throw new OnrampAnswerError('only test orders here');
     if (config.live && isTestRef(ref)) throw new OnrampAnswerError('no test order on a live plane');
@@ -186,7 +196,7 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
     async create(input) {
       checkRef(input.partnerUserRef);
       if (!ADDRESS.test(input.destination)) throw new OnrampAnswerError('a destination is an EVM address');
-      if (!Number.isSafeInteger(input.cents) || input.cents < ONRAMP_MIN_CENTS || input.cents > ONRAMP_CAP_CENTS) throw new OnrampRefusal('over_cap');
+      if (!Number.isSafeInteger(input.cents) || input.cents < ONRAMP_MIN_CENTS || input.cents > capCents) throw new OnrampRefusal('over_cap');
       const purchaseAmount = `${Math.floor(input.cents / 100)}.${String(input.cents % 100).padStart(2, '0')}`;
       const answer = await call('POST', '/v2/onramp/orders', {
         partnerUserRef: input.partnerUserRef,
@@ -211,7 +221,7 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
       const bought = micros(order.purchaseAmount);
       const total = micros(order.paymentTotal);
       if (bought === null || total === null || bought !== input.cents * 10_000) throw new OnrampAnswerError('an order of another amount');
-      if (total > ONRAMP_CAP_CENTS * 10_000) throw new OnrampRefusal('over_cap');
+      if (total > capCents * 10_000) throw new OnrampRefusal('over_cap');
 
       const link = isRecord(answer.parsed) ? answer.parsed.paymentLink : undefined;
       if (!isRecord(link) || link.paymentLinkType !== 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' || typeof link.url !== 'string') throw new OnrampAnswerError('no embedded-order link');

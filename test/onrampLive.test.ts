@@ -36,14 +36,14 @@ beforeAll(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 
-function plane(env: Partial<Env>) {
+function plane(env: Partial<Env>, total = '10.5') {
   const sent: Record<string, unknown>[] = [];
   const rows = new Map<string, OnrampRow>();
   const claims: RampClaim[] = [];
   const fetchFn = ((_u: string, init: RequestInit) => {
     const body = typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
     if (body) sent.push(body);
-    const order = { orderId: ORDER, status: 'ONRAMP_ORDER_STATUS_PENDING_PAYMENT', paymentTotal: '10.5', paymentCurrency: 'USD', purchaseAmount: '10', purchaseCurrency: 'USDC', destinationAddress: TO, destinationNetwork: 'base', partnerUserRef: sent[0]?.partnerUserRef };
+    const order = { orderId: ORDER, status: 'ONRAMP_ORDER_STATUS_PENDING_PAYMENT', paymentTotal: total, paymentCurrency: 'USD', purchaseAmount: body?.purchaseAmount, purchaseCurrency: 'USDC', destinationAddress: TO, destinationNetwork: 'base', partnerUserRef: sent[0]?.partnerUserRef };
     return Promise.resolve(new Response(JSON.stringify({ order, paymentLink: { url: LINK, paymentLinkType: 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' } }), { status: 200 }));
   }) as unknown as typeof fetch;
   const routes = createOnrampRoutes({
@@ -53,6 +53,8 @@ function plane(env: Partial<Env>) {
     replayStore: () => null,
     store: () => ({
       ref: () => Promise.resolve('r-1'),
+      take: () => Promise.resolve({ slot: 's' }),
+      free: () => Promise.resolve(),
       record: (id, identity, ref, status) => Promise.resolve(void rows.set(id, { identity, ref, status })),
       row: (id) => Promise.resolve(rows.get(id) ?? null),
       follow: (_id: string, status: OnrampStatus) => Promise.resolve(status),
@@ -66,7 +68,7 @@ function plane(env: Partial<Env>) {
     const res = await app.request(`https://cofferdam.xyz/v1/onramp${path}`, { method: 'POST', body: JSON.stringify(body) }, full);
     return (await res.json()) as Record<string, unknown>;
   };
-  return { sent, rows, claims, order: () => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount: '10', paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
+  return { sent, rows, claims, order: (purchaseAmount = '10') => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount, paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
 }
 
 describe('a production plane', () => {
@@ -77,6 +79,19 @@ describe('a production plane', () => {
     expect(t.rows.get(ORDER)!.ref).toBe('r-1');
     expect(t.claims).toMatchObject([{ test: false, providerRef: 'r-1', chainId: 8453 }]);
     expect(await t.status()).toMatchObject({ ok: true, test: false });
+  });
+
+  it('caps the card at US$250 with it and at US$25 without it', async () => {
+    const live = { CDP_ONRAMP_LIVE: 'true' };
+    expect(await plane(live, '250').order('249.99')).toMatchObject({ ok: true });
+    expect(await plane(live, '250').order('250')).toMatchObject({ ok: true });
+    expect(await plane(live, '250.000001').order('250')).toEqual({ ok: false, error: 'over_cap' });
+    const over = plane(live, '250');
+    expect(await over.order('250.01')).toEqual({ ok: false, error: 'bad_amount' });
+    expect(over.sent).toHaveLength(0);
+    expect(await plane({}, '25').order('25')).toMatchObject({ ok: true, test: true });
+    expect(await plane({}, '25.01').order('25')).toEqual({ ok: false, error: 'over_cap' });
+    expect(await plane({}, '25').order('25.01')).toEqual({ ok: false, error: 'bad_amount' });
   });
 
   it('without it sends a test one and says so', async () => {

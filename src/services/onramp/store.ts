@@ -14,6 +14,19 @@
  *   reference as sent says whether it was a test order, whatever the plane's
  *   switch says later.
  *
+ * - `slot → identity, time`: an order's place among the identity's
+ *   `ONRAMP_DAILY_ORDERS`, for `ONRAMP_DAY_MS` and no longer.
+ *
+ * **The daily limit** (the founder, 2026-11-30: 3 orders a day per person). A
+ * day is the 24 hours before the request, not a calendar day, so no midnight
+ * gives six. A place is taken before anything is asked of Coinbase, in one
+ * transaction, so concurrent orders never pass the limit. It is given back when
+ * the order's link never left the plane (Coinbase refused it, or its total was
+ * over the cap, or it failed), since nobody can pay without the link; an order
+ * whose link left counts, paid or not. A place that could not be given back
+ * counts too. Nothing else frees one: not the sweep of a reference or an order,
+ * and not a deletion of the person's records, if one is ever built.
+ *
  * Never the destination address, an amount, the payment link, a transaction
  * hash, an IP or `userAuthToken`. The identity is a keyed hash of the account
  * under a key of the ramp's own. It joins an identity to a person's purchases
@@ -33,6 +46,9 @@ export interface OnrampSql {
 }
 
 export const ONRAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+/** Orders a person may open within a day, and that day. */
+export const ONRAMP_DAILY_ORDERS = 3;
+export const ONRAMP_DAY_MS = 24 * 60 * 60 * 1000;
 /** How long a reference no order uses is kept after it was last asked for; a statement lasts ten minutes. */
 export const ONRAMP_REF_KEEP_MS = 24 * 60 * 60 * 1000;
 
@@ -51,6 +67,8 @@ export function migrateOnrampTables(sql: OnrampSql): void {
        updated_at INTEGER NOT NULL
      )`,
   );
+  sql.exec('CREATE TABLE IF NOT EXISTS onramp_slots (slot TEXT PRIMARY KEY, identity TEXT NOT NULL, taken_at INTEGER NOT NULL)');
+  sql.exec('CREATE INDEX IF NOT EXISTS onramp_slots_identity ON onramp_slots (identity, taken_at)');
   sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_updated ON onramp_orders (updated_at)');
   sql.exec('CREATE INDEX IF NOT EXISTS onramp_orders_identity ON onramp_orders (identity)');
 }
@@ -60,6 +78,23 @@ export function refOf(sql: OnrampSql, identity: string, now: number, random: () 
   if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
   sql.exec('INSERT INTO onramp_refs (identity, ref, asked_at) VALUES (?, ?, ?) ON CONFLICT(identity) DO UPDATE SET asked_at = excluded.asked_at', identity, random(), now);
   return String(sql.exec('SELECT ref FROM onramp_refs WHERE identity = ?', identity).toArray()[0]!.ref);
+}
+
+export type OnrampPlace = { slot: string } | { retryAt: number };
+
+/** A place among the identity's orders of the day, or when the next one is free. Run in a transaction. */
+export function takeSlot(sql: OnrampSql, identity: string, now: number, random: () => string = () => crypto.randomUUID()): OnrampPlace {
+  if (!IDENTITY.test(identity)) throw new Error('onramp: the identity key must be 64 lower-case hex characters');
+  const taken = sql.exec('SELECT taken_at FROM onramp_slots WHERE identity = ? AND taken_at > ? ORDER BY taken_at DESC LIMIT ?', identity, now - ONRAMP_DAY_MS, ONRAMP_DAILY_ORDERS).toArray();
+  if (taken.length >= ONRAMP_DAILY_ORDERS) return { retryAt: Number(taken.at(-1)!.taken_at) + ONRAMP_DAY_MS };
+  const slot = random();
+  sql.exec('INSERT INTO onramp_slots (slot, identity, taken_at) VALUES (?, ?, ?)', slot, identity, now);
+  return { slot };
+}
+
+/** Gives a place back: its order's link never left. */
+export function freeSlot(sql: OnrampSql, slot: string): void {
+  sql.exec('DELETE FROM onramp_slots WHERE slot = ?', slot);
 }
 
 /** A new order's row. Throws when the order is another row's already: its link is then not answered. */
@@ -91,6 +126,7 @@ export function followOrder(sql: OnrampSql, orderId: string, status: OnrampStatu
 /** Drops what is past its time; whether any row is left. */
 export function sweepOrders(sql: OnrampSql, now: number): boolean {
   sql.exec('DELETE FROM onramp_orders WHERE updated_at <= ?', now - ONRAMP_KEEP_MS);
+  sql.exec('DELETE FROM onramp_slots WHERE taken_at <= ?', now - ONRAMP_DAY_MS);
   sql.exec('DELETE FROM onramp_refs WHERE asked_at <= ? AND identity NOT IN (SELECT identity FROM onramp_orders)', now - ONRAMP_REF_KEEP_MS);
-  return sql.exec('SELECT 1 FROM onramp_orders UNION ALL SELECT 1 FROM onramp_refs LIMIT 1').toArray().length > 0;
+  return sql.exec('SELECT 1 FROM onramp_orders UNION ALL SELECT 1 FROM onramp_refs UNION ALL SELECT 1 FROM onramp_slots LIMIT 1').toArray().length > 0;
 }

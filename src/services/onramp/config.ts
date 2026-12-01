@@ -5,7 +5,7 @@
 
 import type { Env } from '../../env.js';
 import type { OnrampStatus } from './client.js';
-import type { OnrampRow } from './store.js';
+import type { OnrampPlace, OnrampRow } from './store.js';
 
 /** The whole surface: `/v1/onramp/*` is a 404 unless this is exactly `"true"`. */
 export function onrampEnabled(env: Pick<Env, 'ONRAMP_ENABLED'>): boolean {
@@ -18,7 +18,10 @@ const enc = new TextEncoder();
 /**
  * The identity's keyed hash: HMAC-SHA-256 of the account under
  * `ONRAMP_IDENTITY_KEY`, a key of the ramp's own, so a row here joins to no
- * KYC record and no handle row. Null while it is unset or under 32 characters.
+ * KYC record and no handle row. **The day's limit counts under it, and it is
+ * the account's:** two accounts of one person count apart, since nothing on the
+ * plane says they are one (`identity_accounts` mints an identity per account).
+ * What names the person is the founder's to rule; it changes here. Null while it is unset or under 32 characters.
  */
 export async function onrampIdentityOf(env: Pick<Env, 'ONRAMP_IDENTITY_KEY'>, account: string): Promise<string | null> {
   const secret = env.ONRAMP_IDENTITY_KEY?.trim();
@@ -31,6 +34,9 @@ export async function onrampIdentityOf(env: Pick<Env, 'ONRAMP_IDENTITY_KEY'>, ac
 /** The records as the Worker reaches them, through the object or directly in the tests. */
 export interface OnrampStore {
   ref(identity: string): Promise<string>;
+  /** A place among the identity's orders of the day, or when the next is free. */
+  take(identity: string): Promise<OnrampPlace>;
+  free(slot: string): Promise<void>;
   /** `ref` is the reference as sent. */
   record(orderId: string, identity: string, ref: string, status: OnrampStatus): Promise<void>;
   row(orderId: string): Promise<OnrampRow | null>;
@@ -44,6 +50,8 @@ export function onrampStoreOf(env: Pick<Env, 'ONRAMP_DO' | 'ENVIRONMENT'>): Onra
   const stub = () => ns.get(ns.idFromName(`onramp:${env.ENVIRONMENT}`));
   return {
     ref: (identity) => stub().ref(identity),
+    take: (identity) => stub().take(identity),
+    free: (slot) => stub().free(slot),
     record: (orderId, identity, ref, status) => stub().record(orderId, identity, ref, status),
     row: (orderId) => stub().row(orderId),
     follow: (orderId, status) => stub().follow(orderId, status),

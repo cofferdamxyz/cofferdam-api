@@ -12,7 +12,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env.js';
 import type { OnrampStatus } from './onramp/client.js';
 import type { OnrampStore } from './onramp/config.js';
-import { followOrder, migrateOnrampTables, recordOrder, refOf, rowOf, sweepOrders, type OnrampRow } from './onramp/store.js';
+import { followOrder, freeSlot, migrateOnrampTables, recordOrder, refOf, rowOf, sweepOrders, takeSlot, type OnrampPlace, type OnrampRow } from './onramp/store.js';
 
 const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
 
@@ -28,6 +28,16 @@ export class OnrampDO extends DurableObject<Env> implements OnrampStore {
     const ref = this.ctx.storage.transactionSync(() => refOf(this.ctx.storage.sql, identity, Date.now()));
     await this.#armSweep();
     return ref;
+  }
+
+  async take(identity: string): Promise<OnrampPlace> {
+    const place = this.ctx.storage.transactionSync(() => takeSlot(this.ctx.storage.sql, identity, Date.now()));
+    await this.#armSweep();
+    return place;
+  }
+
+  async free(slot: string): Promise<void> {
+    freeSlot(this.ctx.storage.sql, slot);
   }
 
   async record(orderId: string, identity: string, ref: string, status: OnrampStatus): Promise<void> {

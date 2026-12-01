@@ -23,10 +23,10 @@ import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { CdpApiError } from '../src/services/cdp/client.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { createOnrampClient, ONRAMP_CAP_CENTS, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
+import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_TEST_CAP_CENTS, onrampCapCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
 import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
-import { followOrder, migrateOnrampTables, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, type OnrampSql } from '../src/services/onramp/store.js';
+import { followOrder, freeSlot, migrateOnrampTables, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, takeSlot, type OnrampSql } from '../src/services/onramp/store.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import { signedDelivery, testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
@@ -102,6 +102,8 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
   return {
     db,
     ref: (identity) => Promise.resolve(refOf(sql, identity, NOW)),
+    take: (identity) => Promise.resolve(takeSlot(sql, identity, NOW)),
+    free: async (slot) => freeSlot(sql, slot),
     record: async (orderId, identity, ref, status) => recordOrder(sql, orderId, identity, ref, status, NOW),
     row: (orderId) => Promise.resolve(rowOf(sql, orderId)),
     follow: (orderId, status) => Promise.resolve(followOrder(sql, orderId, status, NOW)),
@@ -124,6 +126,7 @@ function fakeOnramp() {
     order: {} as Record<string, unknown>,
     link: {} as Record<string, unknown>,
     reply: null as null | (() => Response),
+    id: () => ORDER,
   };
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
   const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
@@ -132,7 +135,7 @@ function fakeOnramp() {
     if (state.reply) return Promise.resolve(state.reply());
     const asked = seen.find((s) => s.method === 'POST')?.body ?? {};
     const order = {
-      orderId: ORDER,
+      orderId: state.id(),
       status: state.status,
       paymentTotal: '10.50',
       paymentSubtotal: '10.00',
@@ -421,10 +424,10 @@ describe('an order', () => {
   });
 
   it('holds the cap on the request, on the card total of the answer, and in the client', async () => {
-    expect(ONRAMP_CAP_CENTS).toBe(2500);
-    for (const [v, cents] of [['1', 100], ['1.5', 150], ['25.00', 2500], ['10.00', 1000]] as const) expect(purchaseCents(v)).toBe(cents);
+    expect([ONRAMP_TEST_CAP_CENTS, ONRAMP_LIVE_CAP_CENTS]).toEqual([2500, 25000]);
+    for (const [v, cents] of [['1', 100], ['1.5', 150], ['25.00', 2500], ['10.00', 1000]] as const) expect(purchaseCents(v, 2500)).toBe(cents);
     for (const v of ['0.99', '25.01', '26', '-5', '1e1', '1.005', ' 5', '5 ', '', '0x5', 10, null, undefined, '9999', '١٠']) {
-      expect(purchaseCents(v)).toBeNull();
+      expect(purchaseCents(v, 2500)).toBeNull();
       const t = harness();
       expect(await t.order({ purchaseAmount: v })).toMatchObject({ status: 400, body: { error: 'bad_amount' } });
       expect(t.cdp.seen).toHaveLength(0);
@@ -439,6 +442,34 @@ describe('an order', () => {
       await expect(createOnrampClient(config, { fetch: cdp.fetchFn }).create({ partnerUserRef: 'sandbox-1', destination: TO, cents, paymentMethod: 'apple_pay' })).rejects.toMatchObject({ code: 'over_cap' });
       expect(cdp.seen).toHaveLength(0);
     }
+  });
+
+  it('is US$250 only where a real card can be charged, by the plane mode alone', async () => {
+    const env = { CDP_ONRAMP_API_KEY_ID: 'k', CDP_ONRAMP_API_KEY_SECRET: key.apiKeySecret };
+    const capOf = (e: object) => onrampCapCents(onrampConfigOf({ ...env, ...e })!);
+    expect(capOf({ ENVIRONMENT: 'production', CDP_ONRAMP_LIVE: 'true' })).toBe(25_000);
+    for (const e of [{ ENVIRONMENT: 'production' }, { ENVIRONMENT: 'production', CDP_ONRAMP_LIVE: 'TRUE' }, { ENVIRONMENT: 'staging', CDP_ONRAMP_LIVE: 'true' }, { ENVIRONMENT: 'development', CDP_ONRAMP_LIVE: 'true' }, { CDP_ONRAMP_LIVE: 'true' }, {}]) expect([e, capOf(e)]).toEqual([e, 2_500]);
+    for (const live of [undefined, null, 'true', 1, {}]) expect(onrampCapCents({ live: live as unknown as boolean })).toBe(2_500);
+
+    // The client on its own: the last cent of each cap, on what is asked and on what the card pays.
+    const run = (live: boolean, cents: number, paymentTotal: string) => {
+      const cdp = fakeOnramp();
+      cdp.state.order = { purchaseAmount: (cents / 100).toFixed(2), paymentTotal };
+      return createOnrampClient({ apiKeyId: 'k', apiKeySecret: key.apiKeySecret, live, webhookSecrets: [] }, { fetch: cdp.fetchFn })
+        .create({ partnerUserRef: live ? 'r-1' : 'sandbox-1', destination: TO, cents, paymentMethod: 'apple_pay' })
+        .then(() => 'made', (err: { code?: string }) => `${err.code} ${cdp.seen.length}`);
+    };
+    for (const [live, top] of [[false, 2_500], [true, 25_000]] as const) {
+      const usd = (micros: number) => (micros / 1_000_000).toFixed(6);
+      expect([live, await run(live, top, usd(top * 10_000))]).toEqual([live, 'made']);
+      expect([live, await run(live, top, usd(top * 10_000 + 1))]).toEqual([live, 'over_cap 1']);
+      expect([live, await run(live, top + 1, usd(top * 10_000))]).toEqual([live, 'over_cap 0']);
+      expect([live, purchaseCents((top / 100).toFixed(2), top), purchaseCents(((top + 1) / 100).toFixed(2), top)]).toEqual([live, top, null]);
+    }
+    expect(await harness().order({ purchaseAmount: '250.00' })).toMatchObject({ status: 400, body: { error: 'bad_amount' } });
+    // Nothing the request says raises it.
+    expect((await harness().order({ purchaseAmount: '26', live: true })).status).toBe(400);
+    expect((await harness().order({ purchaseAmount: '26', test: false })).status).toBe(400);
   });
 
   it('shows no link unless the answer is exactly the order asked for', async () => {
@@ -573,15 +604,120 @@ describe('the mode of an order', () => {
   });
 });
 
+describe('the orders of a day', () => {
+  const counted = (t: ReturnType<typeof harness>) => (t.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_slots').get() as { n: number }).n;
+  const unique = (t: ReturnType<typeof harness>) => {
+    t.cdp.state.id = () => crypto.randomUUID();
+    return t;
+  };
+
+  it('are three for a person, and the fourth asks nothing of Coinbase or of the proof', async () => {
+    const t = unique(harness());
+    for (let i = 0; i < 3; i++) expect((await t.order()).status).toBe(200);
+    const r = await t.order();
+    expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([429, { ok: false, error: 'daily_limit' }, '86400']);
+    expect([t.cdp.seen.length, t.claims.length, counted(t)]).toEqual([3, 3, 3]);
+    expect(t.store.db.prepare('SELECT DISTINCT identity FROM onramp_slots').all()).toEqual([{ identity: await onrampIdentityOf(t.env, ACCOUNT) }]);
+    expect(lines.at(-1)).toContain('daily_limit');
+    // A read still answers.
+    const orderId = t.store.db.prepare('SELECT order_id FROM onramp_orders').get()!.order_id;
+    t.cdp.state.id = () => String(orderId);
+    expect((await t.status({ orderId })).status).toBe(200);
+  });
+
+  it('are three however many start at once', async () => {
+    const t = unique(harness());
+    const all = await Promise.all(Array.from({ length: 8 }, () => t.order()));
+    expect(all.map((r) => r.status).sort()).toEqual([200, 200, 200, 429, 429, 429, 429, 429]);
+    expect(t.cdp.seen).toHaveLength(3);
+  });
+
+  it('count under the identity hash, whatever account it came from; another hash has its own', () => {
+    const { sql } = sqlite();
+    for (let i = 0; i < ONRAMP_DAILY_ORDERS; i++) expect(takeSlot(sql, ALICE, 1000 + i)).toHaveProperty('slot');
+    expect(takeSlot(sql, ALICE, 2000)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(takeSlot(sql, BOB, 2000)).toHaveProperty('slot');
+    expect(() => takeSlot(sql, '0xabc', 1000)).toThrow();
+  });
+
+  it('do not count when the link never left, and count when it did, whatever becomes of the order', async () => {
+    const t = unique(harness());
+    const none: [string, () => void][] = [
+      ['refused by Coinbase', () => (t.cdp.state.reply = () => new Response(JSON.stringify({ errorType: 'guest_region_forbidden' }), { status: 400 }))],
+      ['over the cap', () => (t.cdp.state.order = { paymentTotal: '25.01' })],
+      ['another order than asked', () => (t.cdp.state.order = { destinationNetwork: 'ethereum' })],
+      ['no answer', () => (t.cdp.state.reply = () => { throw new TypeError('network'); })],
+      ['a 5xx', () => (t.cdp.state.reply = () => new Response('{}', { status: 500 }))],
+      ['not recorded', () => void vi.spyOn(t.store, 'record').mockRejectedValueOnce(new Error('full'))],
+    ];
+    for (const [name, set] of none) {
+      for (let i = 0; i < 4; i++) {
+        set();
+        const { status } = await t.order();
+        expect([name, status !== 200 && status !== 429]).toEqual([name, true]);
+        Object.assign(t.cdp.state, { reply: null, order: {} });
+      }
+      expect([name, counted(t)]).toEqual([name, 0]);
+    }
+    for (const verifier of [() => Promise.resolve(false), () => Promise.reject(new Error('down'))]) {
+      const no = harness({ verifier });
+      for (let i = 0; i < 4; i++) expect((await no.order()).status).not.toBe(429);
+      expect(counted(no)).toBe(0);
+    }
+    // A card declined, a link left unpaid: counted.
+    for (let i = 0; i < 3; i++) expect((await t.order()).status).toBe(200);
+    t.store.db.prepare(`UPDATE onramp_orders SET status = 'failed'`).run();
+    expect((await t.order()).status).toBe(429);
+  });
+
+  it('count when the place cannot be given back, and refuse when it cannot be taken', async () => {
+    const t = unique(harness({ verifier: () => Promise.resolve(false) }));
+    vi.spyOn(t.store, 'free').mockRejectedValue(new Error('down'));
+    expect((await t.order()).status).toBe(403);
+    expect(counted(t)).toBe(1);
+    expect(lines.at(-1)).toBe(JSON.stringify({ kind: 'onramp', op: 'free', error: 'Error' }));
+    const shut = harness();
+    vi.spyOn(shut.store, 'take').mockRejectedValue(new Error('down'));
+    expect((await shut.order()).status).toBe(503);
+    expect(shut.cdp.seen).toHaveLength(0);
+  });
+
+  it('are of the 24 hours before, to the millisecond, and no midnight resets them', () => {
+    const { sql } = sqlite();
+    const late = Date.UTC(2026, 11, 1, 23, 59);
+    for (const at of [late - 1000, late, late]) takeSlot(sql, ALICE, at);
+    expect(takeSlot(sql, ALICE, late + 120_000)).toEqual({ retryAt: late - 1000 + ONRAMP_DAY_MS });
+    expect(takeSlot(sql, ALICE, late - 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
+    expect(takeSlot(sql, ALICE, late - 1000 + ONRAMP_DAY_MS)).toHaveProperty('slot');
+    expect(takeSlot(sql, ALICE, late - 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: late + ONRAMP_DAY_MS });
+    // A clock set back frees nothing.
+    expect(takeSlot(sql, ALICE, late - 60_000)).toHaveProperty('retryAt');
+  });
+
+  it('outlive the reference, the order rows and the sweep, and go after their day', () => {
+    const { sql, db } = sqlite();
+    refOf(sql, ALICE, 0);
+    for (let i = 0; i < 3; i++) takeSlot(sql, ALICE, 1000);
+    const one = takeSlot(sql, BOB, 1000) as { slot: string };
+    freeSlot(sql, one.slot);
+    expect(takeSlot(sql, BOB, 1000)).not.toEqual(one);
+    db.exec('DELETE FROM onramp_refs; DELETE FROM onramp_orders');
+    expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS - 1)).toBe(true);
+    expect(takeSlot(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
+    expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS)).toBe(false);
+    expect(db.prepare('SELECT * FROM onramp_slots').all()).toEqual([]);
+  });
+});
+
 describe('what is kept', () => {
   it('is the reference and the order row, and no address, amount, link, token, IP or account; no log line carries one either', async () => {
     const t = harness();
     const r = await t.order();
     await t.status();
     const tables = t.store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[];
-    expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs']);
+    expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs', 'onramp_slots']);
     const columns = (n: string) => (t.store.db.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name);
-    expect([columns('onramp_refs'), columns('onramp_orders')]).toEqual([['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
+    expect([columns('onramp_slots'), columns('onramp_refs'), columns('onramp_orders')]).toEqual([['slot', 'identity', 'taken_at'], ['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
     const rows = JSON.stringify(tables.map((x) => t.store.db.prepare(`SELECT * FROM ${x.name}`).all()));
     for (const text of [rows, lines.join('\n')]) {
       for (const v of [TO, '10.50', 'pay.coinbase', 'sessionToken', 'auth-token', IP, ACCOUNT.slice(2), '0xabc']) expect(text.toLowerCase()).not.toContain(v.toLowerCase());
@@ -667,6 +803,13 @@ describe('OnrampDO', () => {
     // The order is gone and its reference was asked for today.
     expect([alarm !== null, db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()]).toEqual([true, { n: 0 }]);
     db.prepare('UPDATE onramp_refs SET asked_at = 0').run();
+    // The day's places, through the object: taken at once, three and no more, and given back.
+    alarm = null;
+    const places = await Promise.all([1, 2, 3, 4].map(() => store.take(BOB)));
+    expect([alarm !== null, places.filter((p) => 'slot' in p).length]).toEqual([true, 3]);
+    await store.free((places[0] as { slot: string }).slot);
+    expect(await store.take(BOB)).toHaveProperty('slot');
+    db.prepare('UPDATE onramp_slots SET taken_at = 0').run();
     alarm = null;
     await object.alarm();
     expect([alarm, db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()]).toEqual([null, { n: 0 }]);

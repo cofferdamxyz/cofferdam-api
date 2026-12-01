@@ -23,7 +23,8 @@
  * `RAMP_CANONICAL_TEST`, where no `proof` is sent.
  *
  * Outside a production plane with `CDP_ONRAMP_LIVE` every order is a test one,
- * which charges no card, and says so (`test: true`). An order is recorded
+ * which charges no card, and says so (`test: true`). A person opens at most
+ * `ONRAMP_DAILY_ORDERS` in 24 hours (`429 daily_limit`). An order is recorded
  * before its link is answered. A log line carries the operation and a code,
  * never an account, an address, an amount, an order or a link.
  */
@@ -35,7 +36,7 @@ import type { Env } from '../env.js';
 import { verifyCdpSignature } from '../services/activityStore.js';
 import { checkOnChainAuthority } from '../services/authorityCheck.js';
 import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
-import { createOnrampClient, isTestRef, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
+import { createOnrampClient, isTestRef, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, onrampCapCents, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
 import { onrampEnabled, onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../services/onramp/config.js';
 import { isCanonicalTest, rampPersonOf, rampVerifierOf, type RampClaim, type RampVerifier } from '../services/ramp/verifier.js';
 import type { SessionTier } from '../services/sessionAttestation.js';
@@ -132,11 +133,12 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     if (typeof to !== 'string' || !isAddress(to) || !ONRAMP_PAYMENT_METHODS.includes(paymentMethod as OnrampPaymentMethod) || (locale !== undefined && !isLocale(locale))) {
       return c.json({ ok: false, error: 'bad_request' }, 400);
     }
-    const cents = purchaseCents(purchaseAmount);
+    const cents = purchaseCents(purchaseAmount, onrampCapCents(a.config));
     if (cents === null) return c.json({ ok: false, error: 'bad_amount' }, 400);
     const destination = getAddress(to);
     if (destination === zeroAddress) return c.json({ ok: false, error: 'bad_destination' }, 400);
 
+    let held: string | null = null;
     try {
       const verifier = await deps.destination(c.env);
       if (!verifier) {
@@ -147,6 +149,14 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       const claim: RampClaim = { provider: ONRAMP_PROVIDER, providerRef: ref, account: a.account, destination, chainId: ONRAMP_CHAIN_ID, test: isTestRef(ref), proof, now: deps.now() };
       // Never the canonical account (decision 0059), whatever a verifier says, but for the staging lane.
       if (destination === a.account && !isCanonicalTest(c.env, claim)) return c.json({ ok: false, error: 'bad_destination' }, 400);
+      // Before the proof, so an order past the limit spends no statement.
+      const place = await a.store.take(a.identity);
+      if (!('slot' in place)) {
+        log({ op: 'create', refused: 'daily_limit' });
+        c.header('retry-after', String(Math.max(1, Math.ceil((place.retryAt - deps.now()) / 1000))));
+        return c.json({ ok: false, error: 'daily_limit' }, 429);
+      }
+      held = place.slot;
       const verdict = await verifier.verify(claim);
       if (verdict.proven !== true) {
         log({ op: 'create', refused: 'destination_not_proven', detail: verdict.reason });
@@ -155,6 +165,8 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       const order = await deps.client(a.config).create({ partnerUserRef: ref, destination, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, ...(locale === undefined ? {} : { locale: locale as string }) });
       // First the row, then the link: nothing can be paid before it is tracked.
       await a.store.record(order.orderId, a.identity, ref, order.status);
+      // The link leaves: from here the order counts.
+      held = null;
       log({ op: 'create', status: order.status, test: isTestRef(ref) });
       return c.json({ ok: true, orderId: order.orderId, status: order.status, test: isTestRef(ref), paymentLink: order.paymentLink, purchaseAmount: order.purchaseAmount, paymentTotal: order.paymentTotal });
     } catch (err) {
@@ -163,6 +175,9 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
         return c.json({ ok: false, error: err.code, ...(err.detail ? { detail: err.detail } : {}) }, 422);
       }
       return unavailable(c, 'create', err);
+    } finally {
+      // A place not given back counts, which is the safe side.
+      if (held !== null) await a.store.free(held).catch((err: unknown) => log({ op: 'free', error: errorName(err) }));
     }
   });
 
