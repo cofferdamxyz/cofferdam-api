@@ -255,13 +255,14 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
 
 /**
  * Whether a failed create certainly made no order: refused before it was sent
- * (our key unreadable too), or by Coinbase with a 4xx. A timeout (a 408 too), a lost answer, a redirect,
- * a 5xx, and an order made and then refused here are all no.
+ * (our key unreadable too), or by Coinbase with a 4xx. A timeout (a 408 too), a conflict (409: there may
+ * be an order), a lost answer, a redirect, a 5xx, and an order made and then
+ * refused here are all no.
  */
 export function noOrderMade(err: unknown): boolean {
   if (err instanceof OnrampRefusal) return !err.made;
   if (err instanceof CdpKeyError) return true;
-  return err instanceof CdpApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
+  return err instanceof CdpApiError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409;
 }
 
 /** A failure's name for a log line: ours, or CDP's status and type, never a message or a value. */

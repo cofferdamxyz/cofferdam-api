@@ -21,7 +21,7 @@ const enc = new TextEncoder();
  * KYC record and no handle row. **The day's limit counts under it, and it is
  * the account's:** two accounts of one person count apart, since nothing on the
  * plane says they are one (`identity_accounts` mints an identity per account).
- * What names the person is the founder's to rule; it changes here. Null while it is unset or under 32 characters.
+ * Counting per person is a gate before live cards; it changes here. Null while it is unset or under 32 characters.
  */
 export async function onrampIdentityOf(env: Pick<Env, 'ONRAMP_IDENTITY_KEY'>, account: string): Promise<string | null> {
   const secret = env.ONRAMP_IDENTITY_KEY?.trim();
