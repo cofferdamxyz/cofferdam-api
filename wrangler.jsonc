@@ -99,8 +99,9 @@
     "HANDLE_REGISTRAR_SIGNER": "key",
     // The hot keys' daily budgets (decision 0090 item 11; src/services/keyBudgetStore.ts),
     // JSON by role: calls and gasWei alert, hardCalls and hardGasWei refuse, the
-    // hard stop well above normal use. Unset until the founder sets the figures (C2):
-    // "KEY_BUDGETS": "{\"relayer\":{\"calls\":2000,\"gasWei\":\"50000000000000000\",\"hardCalls\":20000,\"hardGasWei\":\"500000000000000000\"}}",
+    // hard stop well above normal use. Base Sepolia's figures (the founder, 2026-12-01);
+    // mainnet's are 0080 C2's, so the production cut replaces this value:
+    "KEY_BUDGETS": "{\"relayer\":{\"calls\":100,\"gasWei\":\"300000000000000\",\"hardCalls\":5000,\"hardGasWei\":\"5000000000000000\"},\"registrar\":{\"calls\":50,\"gasWei\":\"100000000000000\",\"hardCalls\":2000,\"hardGasWei\":\"4000000000000000\"}}",
     // Celo mainnet, read-only: Self.xyz's identity registry lives there and
     // the attester's bind gate checks every proof against it. Must agree with
     // cofferdam-attester's CELO_RPC_URL chain (42220).

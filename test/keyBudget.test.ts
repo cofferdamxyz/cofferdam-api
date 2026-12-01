@@ -7,6 +7,7 @@
  * client, which alerts once, refuses only at the hard stop and fails open.
  */
 
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { Address, Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -94,6 +95,23 @@ describe('the limits from KEY_BUDGETS', () => {
     expect(budgetLimitsOf(env, 'registrar')).toBeNull();
     expect(budgetLimitsOf({ KEY_BUDGETS: '{' }, 'relayer')).toBeNull();
     expect(budgetLimitsOf({}, 'relayer')).toBeNull();
+  });
+
+  it('keeps every limit wrangler.jsonc sets: a malformed one is dropped without a word', () => {
+    // Whole-line comments only: no value in the file spans lines.
+    const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    const values = [...config.matchAll(/"KEY_BUDGETS":\s*("(?:[^"\\]|\\.)*")/g)].map((m) => JSON.parse(m[1]!) as string);
+    expect(values).toHaveLength(1);
+    const set = JSON.parse(values[0]!) as Record<string, BudgetLimitsWire>;
+    expect(Object.keys(set).sort()).toEqual(['registrar', 'relayer']);
+    for (const role of ['relayer', 'registrar'] as const) {
+      const limits = budgetLimitsOf({ KEY_BUDGETS: values[0]! }, role);
+      expect(limits).toEqual(set[role]);
+      const { calls, gasWei, hardCalls, hardGasWei } = limits!;
+      // The hard stop sits well above the alert (decision 0090 item 11).
+      expect(hardCalls!).toBeGreaterThanOrEqual(calls! * 10);
+      expect(BigInt(hardGasWei!)).toBeGreaterThanOrEqual(BigInt(gasWei!) * 10n);
+    }
   });
 
   it("takes a receipt's L2 gas and Base's L1 fee", () => {
