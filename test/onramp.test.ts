@@ -649,6 +649,9 @@ describe('OnrampDO', () => {
     const ns = { idFromName: (n: string) => (names.push(n), n), get: () => object } as unknown as Env['ONRAMP_DO'];
     const store = onrampStoreOf({ ENVIRONMENT: 'staging', ONRAMP_DO: ns })!;
     const ref = await store.ref(ALICE);
+    // A reference alone, from /link, is swept too.
+    expect(alarm).not.toBeNull();
+    alarm = null;
     expect(await store.ref(ALICE)).toBe(ref);
     await store.record(ORDER, ALICE, `sandbox-${ref}`, 'verification');
     expect(alarm).not.toBeNull();

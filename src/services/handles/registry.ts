@@ -525,23 +525,6 @@ export class D1HandleRegistry {
   }
 
   /**
-   * Whether another identity's handle had this spending key (a meta-address's
-   * first half) no later than this identity's did. A meta-address is public, so
-   * only the first to publish one keeps it: a copy made later takes nothing.
-   */
-  async spendingKeyTaken(identity: string, spendingKey: string): Promise<boolean> {
-    const r = await this.db
-      .prepare(
-        `SELECT 1 AS hit FROM handle_key_history WHERE substr(meta_address, 1, 68) = ?2 AND identity <> ?1
-           AND added_at <= COALESCE((SELECT MIN(added_at) FROM handle_key_history WHERE identity = ?1 AND substr(meta_address, 1, 68) = ?2), 9007199254740991)
-         LIMIT 1`,
-      )
-      .bind(identity, lower(spendingKey))
-      .first<{ hit: number }>();
-    return r !== null;
-  }
-
-  /**
    * Watch an address for good. `identity` and `handleId` are the map key's
    * tags of the identity and the handle id (`MapKeys.tag('watch-identity' |
    * 'watch-handle', …)`), never the values the `handles` rows hold in clear

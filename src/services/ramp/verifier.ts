@@ -10,8 +10,7 @@
  * **The statement** (`link.ts`), for a self-derived one-time address. What the
  * plane checks: the handle is the session account's identity's, active and on
  * chain; the anchor's record is the row's, not frozen and with no change
- * pending; the meta-address is the record's current one, and no identity had
- * its spending key first; the address is P = S + h·G's account under the
+ * pending; the meta-address is the record's current one; the address is P = S + h·G's account under the
  * configured factory; both keys signed, over the plane's own role, account,
  * anchor, person, provider, reference, mode and chains; it expires within ten
  * minutes and its nonce is taken once.
@@ -21,7 +20,9 @@
  * claim signs a meta-address, not S), so a person could publish a key they do
  * not hold, their own or a stranger's, and have a ramp pay it: the money is
  * then whoever holds that key's, or no one's. `RegisterAddress` has the same
- * gap; proving S once per meta-address closes both, and is 0086's to rule. Nor
+ * gap; proving S once per meta-address closes both, and is 0086's to rule.
+ * Comparing keys with what others published does not: S + k·G gives the same
+ * address with h - k, and a key is public before its owner's row is. Nor
  * does it check that h is the hash of r·V or the index unused: the SDK's signer
  * checks the first.
  *
@@ -44,7 +45,7 @@ import { anchorRecordReader, CHANGE_KIND, type AnchorRecord } from '../handles/a
 import { anchorAddressOf, HANDLES_CHAIN_ID, REQUEST_MAX_AHEAD_S, skipsGate } from '../handles/config.js';
 import { mapKeysOf, type MapKeys } from '../handles/mapKey.js';
 import { D1HandleRegistry } from '../handles/registry.js';
-import { FIXTURE_ONE_TIME_FACTORY, isRegistrationOf, oneTimeFactoryOf, splitMetaAddress, type OneTimeFactory } from '../handles/stealth.js';
+import { FIXTURE_ONE_TIME_FACTORY, isRegistrationOf, oneTimeFactoryOf, type OneTimeFactory } from '../handles/stealth.js';
 import type { HandleRow } from '../handles/store.js';
 import { pseudonymKey, workPseudonym } from '../work/pseudonym.js';
 import { compressedKeyAddress, RAMP_ROLE, rampLinkSigner, rampPerson, readRampProof, type RampLinkMessage } from './link.js';
@@ -70,7 +71,7 @@ export type RampRefusal =
   | 'no_proof'
   | 'expired'
   | 'no_handle'
-  /** The plane's row is behind the anchor: the handle's routes follow it, then the phone signs again. */
+  /** The plane's row names another owner than the anchor: the handle's routes follow it, then the phone signs again. */
   | 'handle_behind'
   | 'handle_changing'
   | 'not_derived'
@@ -129,8 +130,6 @@ export interface RampLinkDeps {
   record(handleId: Hex): Promise<AnchorRecord>;
   /** Whether a registrar's advance of the record is queued or sent. */
   advancePending(handleId: Hex): Promise<boolean>;
-  /** Whether another identity published this spending key before this one. */
-  spendingKeyTaken(identity: string, spendingKey: Hex): Promise<boolean>;
   personOf(account: Address, provider: string): Promise<Hex>;
   tag: MapKeys['tag'];
   takeNonce(nonce: string, expiresAtMs: number): Promise<boolean>;
@@ -159,11 +158,9 @@ export function statementVerifier(deps: RampLinkDeps): RampVerifier {
       const record = await deps.record(proof.handleId);
       // Another holding of the label is another handle; the same one, moved on chain, is a row that has not followed.
       if (record.serial !== proof.serial || same(record.owner, zeroAddress)) return no('no_handle');
-      if (!same(record.owner, row.owner) || !same(record.metaAddress, row.metaAddress)) return no('handle_behind');
+      if (!same(record.owner, row.owner)) return no('handle_behind');
       if (record.pendingKind !== CHANGE_KIND.None || record.frozenUntil > nowS || (await deps.advancePending(proof.handleId))) return no('handle_changing');
       if (!same(record.metaAddress, proof.metaAddress)) return no('not_derived');
-      const meta = splitMetaAddress(proof.metaAddress);
-      if (!meta || (await deps.spendingKeyTaken(identity, meta.spending))) return no('not_derived');
       if (!isRegistrationOf(claim.destination, proof.metaAddress, proof.sharedSecretHash, factory)) return no('not_derived');
 
       const { handleSignature, ephemeralSignature, ...signed } = proof;
@@ -236,7 +233,6 @@ export async function statementVerifierOf(env: Env, map: RampAddressMap | null =
       return reader(handleId);
     },
     advancePending: (handleId) => registry.advancePending(handleId),
-    spendingKeyTaken: (identity, spendingKey) => registry.spendingKeyTaken(identity, spendingKey),
     personOf: async (account, provider) => {
       const person = await rampPersonOf(env, account, provider);
       if (!person) throw new Error('pseudonym key unprovisioned');

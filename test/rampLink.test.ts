@@ -76,7 +76,6 @@ function setup(over: { row?: Partial<HandleRow>; record?: Partial<AnchorRecord>;
     rowsOf: () => Promise.resolve([row]),
     record: () => Promise.resolve(record),
     advancePending: () => Promise.resolve(false),
-    spendingKeyTaken: () => Promise.resolve(false),
     personOf: () => Promise.resolve(PERSON),
     tag: (domain, value) => Promise.resolve(`${domain}:${value}`),
     takeNonce: (n) => Promise.resolve(!nonces.has(n) && !!nonces.add(n)),
@@ -196,16 +195,13 @@ describe('the verifier', () => {
     // The same holding, moved on chain: the row follows on the handle's own routes.
     expect(await verify({ record: { owner: stranger } })).toEqual({ proven: false, reason: 'handle_behind' });
     expect(await verify({ row: { owner: stranger } })).toEqual({ proven: false, reason: 'handle_behind' });
-    expect(await verify({ row: { metaAddress: OTHER_META } })).toEqual({ proven: false, reason: 'handle_behind' });
+    // The anchor decides the meta-address, not the row.
+    expect(await verify({ row: { metaAddress: OTHER_META } })).toEqual({ proven: true });
     expect(await verify({ deps: { advancePending: () => Promise.resolve(true) } })).toEqual({ proven: false, reason: 'handle_changing' });
     for (const record of [{ pendingKind: 1 }, { frozenUntil: NOW_S + 1 }] as Partial<AnchorRecord>[]) expect([record, await verify({ record })]).toEqual([record, { proven: false, reason: 'handle_changing' }]);
     expect(await verify({ record: { frozenUntil: NOW_S } })).toEqual({ proven: true });
     // An earlier epoch's meta-address is not where a fresh address is derived.
-    expect(await verify({ record: { metaAddress: OTHER_META }, row: { metaAddress: OTHER_META } })).toEqual({ proven: false, reason: 'not_derived' });
-    // A spending key another identity published first.
-    const asked: unknown[] = [];
-    expect(await verify({ deps: { spendingKeyTaken: (...a) => Promise.resolve(!!asked.push(a)) } })).toEqual({ proven: false, reason: 'not_derived' });
-    expect(asked).toEqual([['id-1', link.metaAddress.slice(0, 68)]]);
+    expect(await verify({ record: { metaAddress: OTHER_META } })).toEqual({ proven: false, reason: 'not_derived' });
     expect(await verify({ deps: { identityOf: () => Promise.resolve(null) } })).toEqual({ proven: false, reason: 'no_handle' });
     expect(await verify({ deps: { rowsOf: () => Promise.resolve([]) } })).toEqual({ proven: false, reason: 'no_handle' });
   });
@@ -216,7 +212,7 @@ describe('the verifier', () => {
     }
     expect(await verify({ deps: { map: { link: () => Promise.resolve(false) } } })).toEqual({ proven: false, reason: 'not_derived' });
     expect(await verify({ deps: { map: { link: () => Promise.resolve('yes' as unknown as boolean) } } })).toEqual({ proven: false, reason: 'not_derived' });
-    for (const k of ['identityOf', 'rowsOf', 'record', 'advancePending', 'spendingKeyTaken', 'personOf', 'tag', 'takeNonce'] as const) await expect(verify({ deps: { [k]: () => Promise.reject(new Error('down')) } })).rejects.toThrow('down');
+    for (const k of ['identityOf', 'rowsOf', 'record', 'advancePending', 'personOf', 'tag', 'takeNonce'] as const) await expect(verify({ deps: { [k]: () => Promise.reject(new Error('down')) } })).rejects.toThrow('down');
     await expect(verify({ deps: { map: { link: () => Promise.reject(new Error('down')) } } })).rejects.toThrow('down');
   });
 });
@@ -273,9 +269,6 @@ describe('wired', () => {
     const keys = (await mapKeysOf('a'.repeat(64)))!;
     db.sqlite.prepare('INSERT INTO identity_accounts (account_tag, identity, created_at) VALUES (?, ?, 1)').run(await keys.tag('account', ACCOUNT), 'id_ana_0001');
     insertHandle(db, { label: 'ana', handle_id: link.handleId, identity: 'id_ana_0001', owner: handleKey.address.toLowerCase(), meta_address: link.metaAddress });
-    const history = (identity: string, meta: string, at: number) =>
-      db.sqlite.prepare('INSERT INTO handle_key_history (identity, handle_id, serial, owner, meta_address, added_at) VALUES (?, ?, 1, ?, ?, ?)').run(identity, link.handleId, handleKey.address.toLowerCase(), meta, at);
-    history('id_ana_0001', link.metaAddress, 100);
     const asked: string[] = [];
     const record = { owner: handleKey.address, serial: 1, nonce: 0n, frozenUntil: 0, releasedAt: 0, pendingReadyAt: 0, pendingKind: 0, quarantineWaived: false, pendingNonce: 0n, pendingOwner: zeroAddress, metaAddress: link.metaAddress, pendingMetaAddress: '0x', ...over.record };
     const result = encodeAbiParameters(HANDLE_ANCHOR_ABI[0].outputs, [record as never]);
@@ -289,7 +282,7 @@ describe('wired', () => {
     const verifier = await statementVerifierOf(env, { link: (a) => Promise.resolve(!!linked.push(a)) });
     const person = (await rampPersonOf(env, ACCOUNT, 'cdp-onramp'))!;
     const proof = (m: Partial<RampLinkMessage> = {}) => proofOf({ person, handleChainId: SEPOLIA, ...m }, { chainId: SEPOLIA });
-    return { db, env, verifier: verifier!, linked, proof, asked, keys, history };
+    return { db, env, verifier: verifier!, linked, proof, asked, keys };
   }
 
   it('proves, links by the map tags alone, and takes the nonce once', async () => {
@@ -298,7 +291,9 @@ describe('wired', () => {
     expect(await t.verifier.verify({ ...own, proof })).toEqual({ proven: true });
     expect(t.linked).toEqual([{ identityTag: await t.keys.tag('watch-identity', 'id_ana_0001'), handleTag: await t.keys.tag('watch-handle', link.handleId), address: DESTINATION, chainId: SEPOLIA, ephemeralPublicKey: link.ephemeralPublicKey, sharedSecretHash: link.sharedSecretHash, metaAddress: link.metaAddress }]);
     expect(t.asked).toEqual(['eth_chainId', `eth_call ${ANCHOR.toLowerCase()}`]);
-    expect(t.db.sqlite.prepare('SELECT COUNT(*) AS n FROM registry_nonces').get()).toEqual({ n: 1 });
+    // Kept for as long as the statement lasts, in milliseconds: the registry's sweep frees it only after.
+    expect(t.db.sqlite.prepare('SELECT expires_at FROM registry_nonces').all()).toEqual([{ expires_at: (NOW_S + 300) * 1000 }]);
+    await new D1HandleRegistry(t.db.d1).sweep(NOW + 1000);
     // Another instance of the Worker: the nonce is D1's, not memory's.
     expect(await (await statementVerifierOf(t.env, { link: () => Promise.resolve(true) }))!.verify({ ...own, proof })).toEqual({ proven: false, reason: 'replayed' });
     expect(t.linked).toHaveLength(1);
@@ -309,6 +304,10 @@ describe('wired', () => {
     expect(await t.verifier.verify({ ...own, account: FACTORY.address, proof: await t.proof() })).toEqual({ proven: false, reason: 'no_handle' });
     const moved = await world({ record: { owner: FACTORY.address } });
     expect(await moved.verifier.verify({ ...own, proof: await moved.proof() })).toEqual({ proven: false, reason: 'handle_behind' });
+    const frozen = await world({ record: { frozenUntil: NOW_S + 60 } });
+    expect(await frozen.verifier.verify({ ...own, proof: await frozen.proof() })).toEqual({ proven: false, reason: 'handle_changing' });
+    const held = await world({ record: { serial: 2 } });
+    expect(await held.verifier.verify({ ...own, proof: await held.proof() })).toEqual({ proven: false, reason: 'no_handle' });
     const pending = await world({ record: { pendingKind: 1 } });
     expect(await pending.verifier.verify({ ...own, proof: await pending.proof() })).toEqual({ proven: false, reason: 'handle_changing' });
     const advancing = await world();
@@ -316,20 +315,6 @@ describe('wired', () => {
     expect(await advancing.verifier.verify({ ...own, proof: await advancing.proof() })).toEqual({ proven: false, reason: 'handle_changing' });
     const other = await world();
     expect(await other.verifier.verify({ ...own, proof: await other.proof({ person: PERSON }) })).toEqual({ proven: false, reason: 'bad_signature' });
-  });
-
-  it('refuses a spending key another identity published first, and a later copy takes nothing', async () => {
-    const copy = link.metaAddress.slice(0, 68) + OTHER_META.slice(68);
-    for (const [at, proven] of [[99, false], [100, false], [101, true]] as const) {
-      const t = await world();
-      t.history('id_bob_0001', copy, at);
-      expect([at, (await t.verifier.verify({ ...own, proof: await t.proof() })).proven]).toEqual([at, proven]);
-    }
-    const registry = new D1HandleRegistry((await world()).db.d1);
-    expect(await registry.spendingKeyTaken('id_bob_0001', link.metaAddress.slice(0, 68))).toBe(true);
-    expect(await registry.spendingKeyTaken('id_bob_0001', link.metaAddress.slice(0, 68).toUpperCase().replace('0X', '0x'))).toBe(true);
-    expect(await registry.spendingKeyTaken('id_ana_0001', link.metaAddress.slice(0, 68))).toBe(false);
-    expect(await registry.spendingKeyTaken('id_bob_0001', OTHER_META.slice(0, 68))).toBe(false);
   });
 
   it('needs every part, and a node on the handles chain', async () => {

@@ -7,7 +7,7 @@
  *
  * - `identity → ref, asked`: the random part of `partnerUserRef`, made when the
  *   phone first asks for it or orders, and kept while the identity has an order
- *   and for a day after it was last asked for, so a statement signed over it
+ *   and at least a day after it was last asked for (the sweep is daily), so a statement signed over it
  *   still holds. Never an account, a handle or a nullifier.
  * - `orderId → identity, sent reference, status, created, updated`: so a status
  *   read answers the order's owner alone and a webhook finds its row. The

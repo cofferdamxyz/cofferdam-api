@@ -397,7 +397,8 @@ export interface Env {
    * HMAC-SHA-256 of the account, which the listing records are keyed by, so
    * none names the account. A secret, at least 32 characters (`openssl rand
    * -base64 32`), set with `wrangler secret put WORK_PSEUDONYM_KEY`. Unset or
-   * shorter, `/v1/work/listing` answers 503 `pseudonym_key_unprovisioned`.
+   * shorter, `/v1/work/listing` answers 503 `pseudonym_key_unprovisioned`,
+   * and `/v1/onramp/link`, whose `person` it also keys, `onramp_unconfigured`.
    * Rotating it changes every pseudonym, and no listing can be re-keyed in
    * place (no record holds its account), so a rotation takes every listing
    * (record and vector) down first and the phones publish again; no tool
