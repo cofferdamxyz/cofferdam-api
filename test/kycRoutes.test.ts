@@ -610,9 +610,10 @@ describe('KycDO', () => {
         },
       },
     };
+    // The clock stops before the fake reads it: the fake checks each bearer's times to the second.
+    vi.useFakeTimers({ toFake: ['Date'] });
     const cdp = fakeCdpCustomers({ key, nowSeconds: Math.floor(Date.now() / 1000) });
     vi.stubGlobal('fetch', cdp.fetchFn);
-    vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const env = { ENVIRONMENT: 'staging', KYC_IDENTITY_KEY: IDENTITY_KEY, CDP_CUSTOMERS_API_KEY_ID: KEY_ID, CDP_CUSTOMERS_API_KEY_SECRET: key.apiKeySecret, KYC_CDP_TAX_ATTESTATION: 'true' } as unknown as Env;
       const object = new KycDO(ctx as unknown as DurableObjectState, env);
