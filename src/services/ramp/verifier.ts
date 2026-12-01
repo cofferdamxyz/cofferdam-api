@@ -3,13 +3,13 @@
 
 /**
  * Whether a ramp's destination is the caller's (workspace decision 0100 rule
- * 5), for any ramp: the check `onramp/destination.ts` stands on. It is the only
+ * 5), for any ramp: the check `routes/onramp.ts` stands on. It is the only
  * check on where the money goes, since a session and its proof do not cover the
  * body.
  *
  * **The statement** (`link.ts`), for a self-derived one-time address. What the
  * plane checks: the handle is the session account's identity's, active and on
- * chain; the anchor's record is the row's, not frozen and with no change
+ * chain; the anchor's record has the row's serial and owner, not frozen and with no change
  * pending; the meta-address is the record's current one; the address is P = S + h·G's account under the
  * configured factory; both keys signed, over the plane's own role, account,
  * anchor, person, provider, reference, mode and chains; it expires within ten
