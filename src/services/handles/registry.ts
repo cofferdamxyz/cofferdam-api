@@ -483,8 +483,12 @@ export class D1HandleRegistry {
    * A rename whose new claim the anchor refused for good: the old label's
    * queued release is cancelled and the old row is active again, so the user
    * keeps the label they had. A release already sent cannot be called back.
+   * A rename given back was no rename, so its event, written in the claim
+   * job's own batch and so at its `created_at`, no longer counts against the
+   * one in 30 days (the founder, 2026-12-01). Its claim still counts against
+   * the claims' limit, which bounds how often a failing rename is tried.
    */
-  private restoreStatements(oldHandleId: string, now: number): D1PreparedStatement[] {
+  private restoreStatements(oldHandleId: string, claimJobId: number, now: number): D1PreparedStatement[] {
     return [
       this.db.prepare(`UPDATE anchor_jobs SET state = 'cancelled', updated_at = ? WHERE handle_id = ? AND kind = 'release' AND state = 'queued'`).bind(now, oldHandleId),
       this.db
@@ -493,13 +497,21 @@ export class D1HandleRegistry {
            AND NOT EXISTS (SELECT 1 FROM anchor_jobs WHERE handle_id = ? AND kind IN ('release', 'apply') AND state IN ('sent', 'done'))`,
         )
         .bind(now, oldHandleId, oldHandleId),
+      this.db
+        .prepare(
+          `DELETE FROM handle_events WHERE kind = 'rename'
+           AND identity = (SELECT identity FROM handles WHERE handle_id = ?1 AND state = 'active')
+           AND at = (SELECT created_at FROM anchor_jobs WHERE id = ?2)`,
+        )
+        .bind(oldHandleId, claimJobId),
     ];
   }
 
   /**
    * A job the anchor refused for good, in one batch, the job's own update last:
    * a claim's row goes (the label and the identity are free again), and a
-   * rename's claim gives the old label back (its queued release cancelled).
+   * rename's claim gives the old label back (its queued release cancelled, its
+   * event uncounted).
    */
   async failJob(job: AnchorJob, reason: string, now: number): Promise<void> {
     const stmts: D1PreparedStatement[] = [];
@@ -507,7 +519,7 @@ export class D1HandleRegistry {
       stmts.push(
         this.db.prepare(`DELETE FROM handles WHERE handle_id = ? AND owner = ? AND state = 'active' AND onchain = 0`).bind(job.handleId, lower(job.args.owner!)),
       );
-      if (job.args.renameOf) stmts.push(...this.restoreStatements(job.args.renameOf, now));
+      if (job.args.renameOf) stmts.push(...this.restoreStatements(job.args.renameOf, job.id, now));
     }
     stmts.push(this.db.prepare(`UPDATE anchor_jobs SET state = 'failed', error = ?, updated_at = ? WHERE id = ?`).bind(reason, now, job.id));
     await this.db.batch(stmts);

@@ -114,6 +114,6 @@ export const LIMITS = {
   perInstall: 6,
   /** Claims per identity (a rename's claim counts). */
   claimsPerIdentity: 3,
-  /** Renames per identity (rule 7: at most once in 30 days). */
+  /** Renames per identity (rule 7: at most once in 30 days). One whose claim failed for good, giving the old label back, does not count. */
   renamesPerIdentity: 1,
 } as const;

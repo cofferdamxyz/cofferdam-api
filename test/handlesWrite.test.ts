@@ -870,6 +870,28 @@ describe('review round 1', () => {
     const [release] = (await w.registry.jobsOf(handleIdOf('ana'))).filter((j) => j.kind === 'release');
     expect(['cancelled', 'failed']).toContain(release!.state);
     expect(w.anchor.sent.map((s) => s.functionName)).toEqual(['claim']);
+    // A rename given back does not use up the one in 30 days; its claim still counts against the claims' limit.
+    const kinds = () => w.db.sqlite.prepare('SELECT kind FROM handle_events ORDER BY id').all().map((r) => (r as { kind: string }).kind);
+    expect(kinds()).toEqual(['claim', 'claim']);
+    const m = { ...message, newLabel: 'ana-c', newHandleId: handleIdOf('ana-c'), nonce: nonce(), expiresAt: BigInt(exp(w)) };
+    const again = await claimBody(w, 'ana-c', owner1, META1);
+    const retry = await w.post(
+      '/ana/rename',
+      {
+        newLabel: 'ana-c',
+        newOwner: owner1.address,
+        newMetaAddress: META1,
+        nonce: m.nonce,
+        expiresAt: Number(m.expiresAt),
+        signature: await signRegistry(owner0, 84532, 'RenameHandle', m),
+        claim: { nonce: again.nonce, expiresAt: again.expiresAt, signature: again.signature, serial: again.serial, ownerClaimSignature: again.ownerClaimSignature },
+        ...(await releaseSig(w, 'ana')),
+      },
+      { slow: true },
+    );
+    expect(retry.status).toBe(201);
+    // The one that stands counts.
+    expect(kinds()).toEqual(['claim', 'claim', 'rename', 'claim']);
   });
 
   it('refuses unfreeze after a veto even once the record advanced to another key', async () => {
