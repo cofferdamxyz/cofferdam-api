@@ -493,10 +493,12 @@ export class D1HandleRegistry {
       this.db.prepare(`UPDATE anchor_jobs SET state = 'cancelled', updated_at = ? WHERE handle_id = ? AND kind = 'release' AND state = 'queued'`).bind(now, oldHandleId),
       this.db
         .prepare(
+          // Only this claim's life of the label counts: one released and claimed again keeps its earlier jobs a while.
           `UPDATE handles SET state = 'active', updated_at = ? WHERE handle_id = ? AND state = 'releasing'
-           AND NOT EXISTS (SELECT 1 FROM anchor_jobs WHERE handle_id = ? AND kind IN ('release', 'apply') AND state IN ('sent', 'done'))`,
+           AND NOT EXISTS (SELECT 1 FROM anchor_jobs j WHERE j.handle_id = handles.handle_id AND j.kind IN ('release', 'apply')
+             AND j.state IN ('sent', 'done') AND j.created_at >= handles.created_at)`,
         )
-        .bind(now, oldHandleId, oldHandleId),
+        .bind(now, oldHandleId),
       this.db
         .prepare(
           `DELETE FROM handle_events WHERE kind = 'rename'

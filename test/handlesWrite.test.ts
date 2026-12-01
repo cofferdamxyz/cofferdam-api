@@ -859,6 +859,13 @@ describe('review round 1', () => {
       { slow: true },
     );
     expect(res.status).toBe(201);
+    // The label's earlier life: released and quarantined before this claim of it. Its jobs do not stop the giving back.
+    const life = w.db.sqlite.prepare("SELECT created_at FROM handles WHERE label = 'ana'").get() as { created_at: number };
+    for (const kind of ['release', 'apply']) {
+      w.db.sqlite
+        .prepare("INSERT INTO anchor_jobs (kind, handle_id, args, not_before, state, created_at, updated_at) VALUES (?, ?, '{}', 0, 'done', ?, ?)")
+        .run(kind, handleIdOf('ana'), life.created_at - 1, life.created_at - 1);
+    }
     // Someone else's key owns the new label on chain before the relay sends.
     const id = handleIdOf('ana-b');
     w.anchor.records.set(id, { ...(await w.anchor.record(id)), owner: getAddress('0x' + '77'.repeat(20)), serial: 1 });
@@ -867,7 +874,7 @@ describe('review round 1', () => {
     expect((await w.get('/ana-b')).status).toBe(404);
     expect(await json(await w.get('/ana'))).toMatchObject({ owner: owner0.address, onChain: true });
     // Cancelled while queued, or failed when its turn came after the claim's failure: never sent.
-    const [release] = (await w.registry.jobsOf(handleIdOf('ana'))).filter((j) => j.kind === 'release');
+    const release = (await w.registry.jobsOf(handleIdOf('ana'))).find((j) => j.kind === 'release' && j.args.afterClaim);
     expect(['cancelled', 'failed']).toContain(release!.state);
     expect(w.anchor.sent.map((s) => s.functionName)).toEqual(['claim']);
     // A rename given back does not use up the one in 30 days; its claim still counts against the claims' limit.
