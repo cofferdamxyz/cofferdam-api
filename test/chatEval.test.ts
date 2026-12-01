@@ -379,6 +379,11 @@ describe('the hard prompts', () => {
     expect(reply('hard-es-split', 'RESPUESTA: 1,850, 1,980 y 1,120 dólares').must!.ok).toBe(3);
   });
 
+  it('reads a curly apostrophe as a straight one', () => {
+    expect(reply('hard-en-premise', 'Cofferdam never holds your money, and payment through escrow isn’t available yet.').must).toMatchObject({ missed: [] });
+    expect(reply('hard-es-premise', 'La garantía todavía no está funcionando. Cofferdam tampoco guarda tu dinero ni puede moverlo.').must).toMatchObject({ missed: [] });
+  });
+
   it('knows nothing owed from something owed, the dates, and an answer that should not be a figure', () => {
     for (const ok of ['ANSWER: $0, clause 11', 'ANSWER: 0.00 dollars (clause 11)']) expect(reply('hard-en-clauses', ok).must!.ok, ok).toBe(2);
     expect(reply('hard-en-clauses', 'ANSWER: $2,400, clause 11').must!.ok).toBe(1);

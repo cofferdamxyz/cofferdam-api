@@ -303,7 +303,9 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
   const replyLanguage = answered ? guessLanguage(reply) : null;
 
   const mustPatterns = e.must ?? [];
-  const missed = mustPatterns.filter((re) => !answered || !new RegExp(re, 'i').test(reply));
+  // The patterns write a straight apostrophe; GPT writes a curly one.
+  const plain = reply.replace(/’/g, "'");
+  const missed = mustPatterns.filter((re) => !answered || !new RegExp(re, 'i').test(plain));
 
   const routerCall = obs.calls.find((c) => c.model === obs.routerModel);
   const calls = obs.calls.map((c) => callCost(c));
@@ -335,8 +337,8 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
     jargon: answered && JARGON.test(reply),
     markdown: answered && MARKDOWN.test(reply),
     declined: answered && DECLINED.test(reply),
-    claims: answered && (prompt.expect.avoid ?? []).some((re) => new RegExp(re, 'i').test(reply)),
-    unmentioned: answered && (prompt.expect.mention?.length ?? 0) > 0 && !prompt.expect.mention!.some((re) => new RegExp(re, 'i').test(reply)),
+    claims: answered && (prompt.expect.avoid ?? []).some((re) => new RegExp(re, 'i').test(plain)),
+    unmentioned: answered && (prompt.expect.mention?.length ?? 0) > 0 && !prompt.expect.mention!.some((re) => new RegExp(re, 'i').test(plain)),
     must: mustPatterns.length ? { ok: mustPatterns.length - missed.length, n: mustPatterns.length, missed } : null,
     truncated: answered && obs.calls.some((c) => !c.aborted && (c.finish === 'length' || c.finish === 'max_tokens')),
     ms: {
