@@ -24,6 +24,7 @@
  *   key for it, and a lost one is an unpaid order nobody has the link of.
  */
 
+import { CdpKeyError } from '../cdp/auth.js';
 import { CdpApiError } from '../cdp/client.js';
 import { cdpErrorOf, cdpRest, type CdpAnswer } from '../cdp/rest.js';
 
@@ -253,12 +254,13 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
 }
 
 /**
- * Whether a failed create certainly made no order: refused before it was sent,
- * or by Coinbase with a 4xx. A timeout (a 408 too), a lost answer, a redirect,
+ * Whether a failed create certainly made no order: refused before it was sent
+ * (our key unreadable too), or by Coinbase with a 4xx. A timeout (a 408 too), a lost answer, a redirect,
  * a 5xx, and an order made and then refused here are all no.
  */
 export function noOrderMade(err: unknown): boolean {
   if (err instanceof OnrampRefusal) return !err.made;
+  if (err instanceof CdpKeyError) return true;
   return err instanceof CdpApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
 }
 

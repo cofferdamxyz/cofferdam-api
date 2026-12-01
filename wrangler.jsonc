@@ -234,8 +234,8 @@
   // KYC_DO is the one object with every KYC record (workspace decision 0103;
   // services/kycDO.ts), reached only while KYC_ENABLED is "true". Its
   // migration, v8-kyc, is the founder's to deploy.
-  // ONRAMP_DO holds the card ramp's references and orders (decision 0103 rule
-  // 9; services/onrampDO.ts), reached only while ONRAMP_ENABLED is "true".
+  // ONRAMP_DO holds the card ramp's references, orders and places of the day
+  // (decision 0103 rule 9; services/onrampDO.ts), reached only while ONRAMP_ENABLED is "true".
   "durable_objects": {
     "bindings": [
       { "name": "BIND_BUNDLES_DO", "class_name": "BindBundleDO" },

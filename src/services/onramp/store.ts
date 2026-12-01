@@ -23,8 +23,8 @@
  * accepted orders", the founder, 2026-12-01), so no midnight gives six. A place
  * is taken before anything is asked of Coinbase, in one transaction, so
  * concurrent orders never pass the limit, and given back when there is surely
- * no order: the destination was not proven, or Coinbase refused it
- * (`noOrderMade`). It is kept when Coinbase may have made one (no answer, a
+ * no order: the destination was not proven, the request was never sent, or
+ * Coinbase refused it (`noOrderMade`). It is kept when Coinbase may have made one (no answer, a
  * 5xx), when it made one we refused (over the cap, a failed check), and for an
  * order never paid, or when it could not be given back. Nothing else frees one:
  * not the sweep of a reference or an order, and not a deletion of the person's

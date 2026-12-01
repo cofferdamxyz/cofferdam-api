@@ -673,24 +673,37 @@ describe('the orders of a day', () => {
     }
     const unmade = harness({ deps: { client: () => { throw new Error('no key'); } } });
     expect([(await unmade.order()).status, counted(unmade)]).toEqual([503, 0]);
+    // A key that cannot be read: nothing was sent.
+    const badKey = harness({ env: { CDP_ONRAMP_API_KEY_SECRET: 'not-a-key' } });
+    expect([(await badKey.order()).status, counted(badKey), badKey.cdp.seen.length]).toEqual([503, 0, 0]);
     // A card declined, a link left unpaid: counted.
     for (let i = 0; i < 3; i++) expect((await t.order()).status).toBe(200);
     t.store.db.prepare(`UPDATE onramp_orders SET status = 'failed'`).run();
     expect((await t.order()).status).toBe(429);
   });
 
-  it('are ended past a caller who drops, and before the answer', async () => {
+  it('are ended before the answer, by work the Worker is kept alive for', async () => {
     const t = unique(harness({ verifier: () => Promise.resolve(false) }));
     const free = t.store.free.bind(t.store);
+    let release = () => undefined as void;
+    const gate = new Promise<void>((r) => (release = r));
     vi.spyOn(t.store, 'free').mockImplementation(async (slot) => {
-      await new Promise((r) => setTimeout(r, 5));
+      await gate;
       return free(slot);
     });
     const kept: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void kept.push(p), passThroughOnException: () => undefined } as unknown as ExecutionContext;
-    expect((await t.order({}, { ctx })).status).toBe(403);
-    expect([counted(t), kept.length]).toEqual([0, 1]);
-    expect(await kept[0]).toBeUndefined();
+    // The caller is gone: only what the Worker was asked to wait for is awaited.
+    let ended = false;
+    let answered = false;
+    const answer = t.order({}, { ctx }).then((r) => ((answered = true), r));
+    await vi.waitFor(() => expect(kept).toHaveLength(1));
+    void kept[0]!.then(() => (ended = true));
+    await new Promise((r) => setTimeout(r, 20));
+    expect([ended, answered, counted(t)]).toEqual([false, false, 1]);
+    release();
+    expect([await kept[0], counted(t)]).toEqual([undefined, 0]);
+    expect((await answer).status).toBe(403);
   });
 
   it('say when the next place is free at the latest', async () => {
