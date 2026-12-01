@@ -30,8 +30,8 @@ export class OnrampDO extends DurableObject<Env> implements OnrampStore {
     return ref;
   }
 
-  async record(orderId: string, identity: string, status: OnrampStatus): Promise<void> {
-    recordOrder(this.ctx.storage.sql, orderId, identity, status, Date.now());
+  async record(orderId: string, identity: string, ref: string, status: OnrampStatus): Promise<void> {
+    recordOrder(this.ctx.storage.sql, orderId, identity, ref, status, Date.now());
     await this.#armSweep();
   }
 

@@ -31,7 +31,8 @@ export async function onrampIdentityOf(env: Pick<Env, 'ONRAMP_IDENTITY_KEY'>, ac
 /** The records as the Worker reaches them, through the object or directly in the tests. */
 export interface OnrampStore {
   ref(identity: string): Promise<string>;
-  record(orderId: string, identity: string, status: OnrampStatus): Promise<void>;
+  /** `ref` is the reference as sent. */
+  record(orderId: string, identity: string, ref: string, status: OnrampStatus): Promise<void>;
   row(orderId: string): Promise<OnrampRow | null>;
   follow(orderId: string, status: OnrampStatus): Promise<OnrampStatus | null>;
 }
@@ -43,7 +44,7 @@ export function onrampStoreOf(env: Pick<Env, 'ONRAMP_DO' | 'ENVIRONMENT'>): Onra
   const stub = () => ns.get(ns.idFromName(`onramp:${env.ENVIRONMENT}`));
   return {
     ref: (identity) => stub().ref(identity),
-    record: (orderId, identity, status) => stub().record(orderId, identity, status),
+    record: (orderId, identity, ref, status) => stub().record(orderId, identity, ref, status),
     row: (orderId) => stub().row(orderId),
     follow: (orderId, status) => stub().follow(orderId, status),
   };

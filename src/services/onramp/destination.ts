@@ -13,13 +13,22 @@
  * Coinbase. No address from a body is trusted, and there is no bypass, for a
  * test order either.
  *
- * Who builds it must hold: the address is the identity's own and never the
- * canonical account; it is at the next unused funding index, or the one a
- * lapsed order already linked; the statement names the provider, so it can be
- * replayed neither as an accept proof, nor as `RegisterAddress`
- * (`POST /v1/handles/:label/addresses`, whose arithmetic it can share), nor for
- * another ramp; and the address joins 0083 R10's map with role `funding` and
- * source `ramp`.
+ * Who builds it must hold (it is the only check on where the money goes: the
+ * session and its proof do not cover the body):
+ * - the address is recomputed from anchored keys, never from keys in the
+ *   proof; it is the identity's own, at the next unused funding index or the
+ *   one a lapsed order already linked; never a canonical account, a receive
+ *   address or a contract of ours or of the token;
+ * - the statement binds the provider, the account's identity, the address, the
+ *   chain the order is on (Base, whatever chain the session is on), an expiry
+ *   and a use that is claimed atomically, so two orders never share one proof;
+ *   after a failed order only the same address may follow;
+ * - its domain is its own, so it replays neither as an accept proof, nor as
+ *   `RegisterAddress` (`POST /v1/handles/:label/addresses`, whose arithmetic it
+ *   can share), nor for another ramp; a frozen or released key signs nothing;
+ * - the proof is bounded and read strictly, and no error or line carries it;
+ * - the address joins 0083 R10's map with role `funding` and source `ramp`, and
+ *   that map and these orders stay unjoinable by a read of either.
  */
 
 import type { Address } from 'viem';
@@ -37,7 +46,7 @@ export interface DestinationClaim {
 }
 
 export interface DestinationVerifier {
-  /** Whether the destination is proven; a throw refuses too (503). */
+  /** Exactly true when the destination is proven; anything else refuses, a throw too (503). */
   verify(claim: DestinationClaim): Promise<boolean>;
 }
 

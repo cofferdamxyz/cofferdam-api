@@ -196,6 +196,8 @@ export interface Env {
   ONRAMP_IP_RL?: RateLimit;
   ONRAMP_RL?: RateLimit;
   ONRAMP_WRITE_RL?: RateLimit;
+  /** The webhook's own, per IP and in all. */
+  ONRAMP_WEBHOOK_RL?: RateLimit;
   /**
    * Who signs and sends the relay's `handleOps` (E4): `key` (default,
    * `RELAYER_PRIVATE_KEY`) or `cdp` (the CDP account `RELAYER_CDP_ADDRESS`

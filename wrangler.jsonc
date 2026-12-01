@@ -346,7 +346,9 @@
     { "name": "ONRAMP_GLOBAL_RL", "namespace_id": "1136", "simple": { "limit": 120, "period": 60 } },
     { "name": "ONRAMP_IP_RL", "namespace_id": "1137", "simple": { "limit": 30, "period": 60 } },
     { "name": "ONRAMP_RL", "namespace_id": "1138", "simple": { "limit": 30, "period": 60 } },
-    { "name": "ONRAMP_WRITE_RL", "namespace_id": "1139", "simple": { "limit": 4, "period": 60 } }
+    { "name": "ONRAMP_WRITE_RL", "namespace_id": "1139", "simple": { "limit": 4, "period": 60 } },
+    // Its webhook, per IP and in all: several deliveries an order, from few addresses.
+    { "name": "ONRAMP_WEBHOOK_RL", "namespace_id": "1140", "simple": { "limit": 600, "period": 60 } }
   ],
 
   // ─────────────────────────────────────────────────────────────────

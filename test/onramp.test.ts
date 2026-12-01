@@ -102,7 +102,7 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
   return {
     db,
     ref: (identity) => Promise.resolve(refOf(sql, identity)),
-    record: async (orderId, identity, status) => recordOrder(sql, orderId, identity, status, NOW),
+    record: async (orderId, identity, ref, status) => recordOrder(sql, orderId, identity, ref, status, NOW),
     row: (orderId) => Promise.resolve(rowOf(sql, orderId)),
     follow: (orderId, status) => Promise.resolve(followOrder(sql, orderId, status, NOW)),
   };
@@ -302,10 +302,15 @@ describe('the destination', () => {
     expect(t.claims).toEqual([{ provider: 'cdp-onramp', account: expect.stringMatching(new RegExp(ACCOUNT, 'i')) as unknown, destination: TO, proof: { any: 1 }, now: NOW }]);
     const no = harness({ verifier: () => Promise.resolve(false) });
     expect(await no.order()).toMatchObject({ status: 403, body: { error: 'destination_not_proven' } });
+    // Nothing but true proves it.
+    for (const v of ['yes', 1, {}]) expect((await harness({ verifier: () => Promise.resolve(v as unknown as boolean) }).order()).status).toBe(403);
     const broken = harness({ verifier: () => Promise.reject(new Error(`bad ${TO}`)) });
     expect(await broken.order()).toMatchObject({ status: 503, body: { error: 'onramp_unavailable' } });
     for (const x of [no, broken]) expect(x.cdp.seen).toHaveLength(0);
     expect(lines.join('\n')).not.toContain(TO);
+    const named = harness({ verifier: () => Promise.reject(new RangeError(`bad ${TO}`)) });
+    await named.order();
+    expect(lines.at(-1)).toContain('RangeError');
   });
 
   it('is never the canonical account, the zero address or no address, whatever a proof says', async () => {
@@ -355,11 +360,13 @@ describe('an order', () => {
     const t = harness({ env: { CDP_ONRAMP_LIVE: 'true' } });
     expect((await t.order()).body.test).toBe(true);
     expect(String(t.cdp.seen[0]!.body!.partnerUserRef)).toMatch(/^sandbox-/);
-    // The one live configuration: no prefix and no fake sheet.
+    // The one live configuration (test/onrampLive.test.ts): no prefix and no fake sheet.
     const live = onrampConfigOf({ ...env, ENVIRONMENT: 'production', CDP_ONRAMP_LIVE: 'true' })!;
     expect(live.live).toBe(true);
     const cdp = fakeOnramp();
     expect((await createOnrampClient(live, { fetch: cdp.fetchFn }).create({ partnerUserRef: 'r-1', destination: TO, cents: 1000, paymentMethod: 'apple_pay' })).paymentLink).toBe(LINK);
+    await expect(createOnrampClient(live, { fetch: cdp.fetchFn }).create({ partnerUserRef: 'sandbox-1', destination: TO, cents: 1000, paymentMethod: 'apple_pay' })).rejects.toThrow(/no test order/);
+    expect(cdp.seen).toHaveLength(1);
     expect(onrampConfigOf({ ENVIRONMENT: 'production' })).toBeNull();
   });
 
@@ -431,9 +438,9 @@ describe('an order', () => {
     expect((await redirected.order()).status).toBe(503);
     expect(redirected.cdp.seen).toHaveLength(1);
     const client = createOnrampClient({ apiKeyId: 'k', apiKeySecret: key.apiKeySecret, live: false, webhookSecrets: [] }, { fetch: redirected.cdp.fetchFn });
-    await expect(client.read(ORDER, null)).rejects.toMatchObject({ errorType: 'redirect' });
+    await expect(client.read(ORDER, 'sandbox-1')).rejects.toMatchObject({ errorType: 'redirect' });
     redirected.cdp.state.reply = () => new Response(JSON.stringify({ order: { orderId: ORDER, status: 'constructor' } }), { status: 200 });
-    await expect(client.read(ORDER, null)).rejects.toThrow(/status CDP does not document/);
+    await expect(client.read(ORDER, 'sandbox-1')).rejects.toThrow(/status CDP does not document/);
   });
 
   it('answers a refusal of Coinbase by its type, never its words', async () => {
@@ -443,6 +450,13 @@ describe('an order', () => {
     expect(r).toMatchObject({ status: 422, body: { error: 'provider_refused', detail: 'guest_region_forbidden' } });
     t.cdp.state.reply = () => new Response('{"errorType":"Has Spaces 0x1111","errorMessage":"x"}', { status: 400 });
     expect((await t.order()).body).toEqual({ ok: false, error: 'provider_refused' });
+    // A person's own limits come as 429, where trying again cannot help; CDP's rate limit does not.
+    for (const type of ['guest_transaction_limit', 'guest_transaction_count']) {
+      t.cdp.state.reply = () => new Response(JSON.stringify({ errorType: type }), { status: 429 });
+      expect(await t.order()).toMatchObject({ status: 422, body: { error: 'provider_refused', detail: type } });
+    }
+    t.cdp.state.reply = () => new Response('{"errorType":"rate_limit_exceeded"}', { status: 429 });
+    expect((await t.order()).status).toBe(503);
     t.cdp.state.reply = () => new Response('{"errorType":"unauthorized","errorMessage":"key"}', { status: 401 });
     expect((await t.order()).status).toBe(503);
     expect(onrampErrorName(new CdpApiError(500, 'Bad 0x1', undefined, 'x'))).toBe('cdp_500_error');
@@ -479,6 +493,36 @@ describe('a status', () => {
   });
 });
 
+describe('the mode of an order', () => {
+  it('is its own: a switch turned since changes neither what is read nor what is said', async () => {
+    const t = harness();
+    // A live order, read on a plane that is live no more (a brake pulled while a card is charged).
+    await t.store.record(ORDER, (await onrampIdentityOf(t.env, ACCOUNT))!, 'live-ref', 'payment');
+    t.cdp.state.order = { partnerUserRef: 'live-ref', status: 'ONRAMP_ORDER_STATUS_COMPLETED' };
+    expect((await t.status()).body).toEqual({ ok: true, orderId: ORDER, status: 'completed', test: false });
+    expect((await t.deliver({ orderId: ORDER })).body).toEqual({ ok: true, applied: true });
+    // Coinbase leaving the reference out says nothing else.
+    t.cdp.state.order = { partnerUserRef: undefined };
+    expect((await t.status()).body.test).toBe(false);
+  });
+
+  it('survives its reference being swept while Coinbase was answering', async () => {
+    const t = harness();
+    const record = t.store.record.bind(t.store);
+    vi.spyOn(t.store, 'record').mockImplementationOnce((...args) => {
+      t.store.db.prepare('DELETE FROM onramp_refs').run();
+      return record(...args);
+    });
+    await t.order();
+    const first = t.cdp.seen[0]!.body!.partnerUserRef;
+    t.cdp.state.order = { orderId: '223e4567-e89b-12d3-a456-426614174000' };
+    await t.order();
+    expect(t.cdp.seen[1]!.body!.partnerUserRef).not.toBe(first);
+    t.cdp.state.order = { partnerUserRef: first };
+    expect((await t.status()).status).toBe(200);
+  });
+});
+
 describe('what is kept', () => {
   it('is the reference and the order row, and no address, amount, link, token, IP or account; no log line carries one either', async () => {
     const t = harness();
@@ -487,7 +531,7 @@ describe('what is kept', () => {
     const tables = t.store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[];
     expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs']);
     const columns = (n: string) => (t.store.db.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name);
-    expect([columns('onramp_refs'), columns('onramp_orders')]).toEqual([['identity', 'ref'], ['order_id', 'identity', 'status', 'created_at', 'updated_at']]);
+    expect([columns('onramp_refs'), columns('onramp_orders')]).toEqual([['identity', 'ref'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
     const rows = JSON.stringify(tables.map((x) => t.store.db.prepare(`SELECT * FROM ${x.name}`).all()));
     for (const text of [rows, lines.join('\n')]) {
       for (const v of [TO, '10.50', 'pay.coinbase', 'sessionToken', 'auth-token', IP, ACCOUNT.slice(2), '0xabc']) expect(text.toLowerCase()).not.toContain(v.toLowerCase());
@@ -503,14 +547,14 @@ describe('what is kept', () => {
     expect(refOf(sql, ALICE)).toBe(ref);
     expect(refOf(sql, BOB)).not.toBe(ref);
     expect(() => refOf(sql, '0xabc')).toThrow();
-    recordOrder(sql, ORDER, ALICE, 'verification', 1000);
-    expect(() => recordOrder(sql, ORDER, BOB, 'verification', 1000)).toThrow();
+    recordOrder(sql, ORDER, ALICE, `sandbox-${ref}`, 'verification', 1000);
+    expect(() => recordOrder(sql, ORDER, BOB, 'sandbox-x', 'verification', 1000)).toThrow();
     const walk: [OnrampStatus, OnrampStatus][] = [['payment', 'payment'], ['verification', 'payment'], ['processing', 'processing'], ['completed', 'completed'], ['failed', 'completed'], ['processing', 'completed']];
     for (const [said, kept] of walk) expect(followOrder(sql, ORDER, said, 2000)).toBe(kept);
-    recordOrder(sql, 'f'.repeat(36), ALICE, 'failed', 2000);
+    recordOrder(sql, 'f'.repeat(36), ALICE, 'sandbox-x', 'failed', 2000);
     expect(followOrder(sql, 'f'.repeat(36), 'completed', 2000)).toBe('failed');
     expect(followOrder(sql, '0'.repeat(36), 'completed', 2000)).toBeNull();
-    expect(rowOf(sql, ORDER)).toEqual({ identity: ALICE, ref, status: 'completed' });
+    expect(rowOf(sql, ORDER)).toEqual({ identity: ALICE, ref: `sandbox-${ref}`, status: 'completed' });
     expect(sweepOrders(sql, 2000 + ONRAMP_KEEP_MS - 1)).toBe(true);
     expect(db.prepare('SELECT identity FROM onramp_refs').all()).toEqual([{ identity: ALICE }]);
     expect(sweepOrders(sql, 2000 + ONRAMP_KEEP_MS)).toBe(false);
@@ -543,9 +587,9 @@ describe('OnrampDO', () => {
     const store = onrampStoreOf({ ENVIRONMENT: 'staging', ONRAMP_DO: ns })!;
     const ref = await store.ref(ALICE);
     expect(await store.ref(ALICE)).toBe(ref);
-    await store.record(ORDER, ALICE, 'verification');
+    await store.record(ORDER, ALICE, `sandbox-${ref}`, 'verification');
     expect(alarm).not.toBeNull();
-    expect(await store.row(ORDER)).toEqual({ identity: ALICE, ref, status: 'verification' });
+    expect(await store.row(ORDER)).toEqual({ identity: ALICE, ref: `sandbox-${ref}`, status: 'verification' });
     expect(await store.follow(ORDER, 'payment')).toBe('payment');
     expect(new Set(names)).toEqual(new Set(['onramp:staging']));
     alarm = null;
@@ -595,9 +639,10 @@ describe('the webhook', () => {
     expect((await t.send('/webhooks/cdp', 'x'.repeat(ONRAMP_MAX_WEBHOOK + 1), { token: null })).status).toBe(413);
     const seen: string[] = [];
     const record = limiter((k) => (seen.push(k), true));
-    await harness({ env: { ONRAMP_IP_RL: record, ONRAMP_GLOBAL_RL: record } }).deliver({ orderId: ORDER });
+    await harness({ env: { ONRAMP_WEBHOOK_RL: record } }).deliver({ orderId: ORDER });
     expect(seen).toEqual([`onramp-webhook-ip:${IP}`, 'onramp-webhook:global']);
-    for (const k of ['ONRAMP_IP_RL', 'ONRAMP_GLOBAL_RL'] as const) expect((await harness({ env: { [k]: limiter(() => false) } }).deliver({ orderId: ORDER })).status).toBe(429);
+    for (const refuse of ['onramp-webhook-ip', 'onramp-webhook:global']) expect((await harness({ env: { ONRAMP_WEBHOOK_RL: limiter((k) => !k.startsWith(refuse)) } }).deliver({ orderId: ORDER })).status).toBe(429);
+    expect((await harness({ env: { ONRAMP_IP_RL: limiter(() => false), ONRAMP_GLOBAL_RL: limiter(() => false) } }).deliver({ orderId: ORDER })).status).toBe(200);
   });
 });
 

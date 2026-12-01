@@ -31,7 +31,7 @@ import type { Env } from '../env.js';
 import { verifyCdpSignature } from '../services/activityStore.js';
 import { checkOnChainAuthority } from '../services/authorityCheck.js';
 import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
-import { createOnrampClient, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
+import { createOnrampClient, isTestRef, ONRAMP_PAYMENT_METHODS, onrampConfigOf, onrampErrorName, OnrampRefusal, purchaseCents, SANDBOX_PREFIX, type OnrampClient, type OnrampConfig, type OnrampPaymentMethod } from '../services/onramp/client.js';
 import { onrampEnabled, onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../services/onramp/config.js';
 import { destinationVerifierOf, type DestinationVerifier } from '../services/onramp/destination.js';
 import type { SessionTier } from '../services/sessionAttestation.js';
@@ -136,21 +136,21 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       return c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503);
     }
     try {
-      if (!(await verifier.verify({ provider: 'cdp-onramp', account: a.account, destination, proof, now: deps.now() }))) {
+      if ((await verifier.verify({ provider: 'cdp-onramp', account: a.account, destination, proof, now: deps.now() })) !== true) {
         log({ op: 'create', refused: 'destination_not_proven' });
         return c.json({ ok: false, error: 'destination_not_proven' }, 403);
       }
     } catch (err) {
-      return unavailable(c, 'create', new Error(errorName(err)));
+      return unavailable(c, 'create', err);
     }
 
     try {
       const ref = partnerRef(a.config, await a.store.ref(a.identity));
       const order = await deps.client(a.config).create({ partnerUserRef: ref, destination, cents, paymentMethod: paymentMethod as OnrampPaymentMethod, ...(locale === undefined ? {} : { locale: locale as string }) });
-      // First the row, then the link: no order can be paid that nothing tracks.
-      await a.store.record(order.orderId, a.identity, order.status);
-      log({ op: 'create', status: order.status, test: !a.config.live });
-      return c.json({ ok: true, orderId: order.orderId, status: order.status, test: !a.config.live, paymentLink: order.paymentLink, purchaseAmount: order.purchaseAmount, paymentTotal: order.paymentTotal });
+      // First the row, then the link: nothing can be paid before it is tracked.
+      await a.store.record(order.orderId, a.identity, ref, order.status);
+      log({ op: 'create', status: order.status, test: isTestRef(ref) });
+      return c.json({ ok: true, orderId: order.orderId, status: order.status, test: isTestRef(ref), paymentLink: order.paymentLink, purchaseAmount: order.purchaseAmount, paymentTotal: order.paymentTotal });
     } catch (err) {
       if (err instanceof OnrampRefusal) {
         log({ op: 'create', refused: err.code, ...(err.detail ? { detail: err.detail } : {}) });
@@ -169,11 +169,11 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       const row = await a.store.row(orderId);
       // Another identity's order answers as an unknown one, and Coinbase is not asked.
       if (!row || row.identity !== a.identity) return c.json({ ok: false, error: 'order_not_found' }, 404);
-      const order = await deps.client(a.config).read(orderId, row.ref === null ? null : partnerRef(a.config, row.ref));
+      const order = await deps.client(a.config).read(orderId, row.ref);
       if (!order) return c.json({ ok: false, error: 'order_not_found' }, 404);
       const status = (await a.store.follow(orderId, order.status)) ?? order.status;
       log({ op: 'status', status });
-      return c.json({ ok: true, orderId, status, test: !a.config.live });
+      return c.json({ ok: true, orderId, status, test: isTestRef(row.ref) });
     } catch (err) {
       return unavailable(c, 'status', err);
     }
@@ -183,10 +183,10 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
   routes.get('/webhooks/cdp', (c) => c.body(null, 200));
 
   routes.post('/webhooks/cdp', async (c) => {
-    // Buckets of their own, so a flood of deliveries takes nothing from the people's.
+    // A limiter of its own: Coinbase sends from a few addresses, several deliveries an order.
     const ip = c.req.header('cf-connecting-ip');
-    if (ip && (await overLimit(c.env.ONRAMP_IP_RL, `onramp-webhook-ip:${ip}`))) return rateLimited(c);
-    if (await overLimit(c.env.ONRAMP_GLOBAL_RL, 'onramp-webhook:global')) return rateLimited(c);
+    if (ip && (await overLimit(c.env.ONRAMP_WEBHOOK_RL, `onramp-webhook-ip:${ip}`))) return rateLimited(c);
+    if (await overLimit(c.env.ONRAMP_WEBHOOK_RL, 'onramp-webhook:global')) return rateLimited(c);
     const store = deps.store(c.env);
     const config = onrampConfigOf(c.env);
     if (!store || !config || config.webhookSecrets.length === 0) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
@@ -211,7 +211,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       const row = await store.row(orderId);
       if (!row) return c.json({ ok: true, applied: false });
       // A hint only: the order is read again, so a delivery's own status decides nothing.
-      const order = await deps.client(config).read(orderId, row.ref === null ? null : partnerRef(config, row.ref));
+      const order = await deps.client(config).read(orderId, row.ref);
       const applied = order ? (await store.follow(orderId, order.status)) !== null : false;
       log({ op: 'webhook', event, applied });
       return c.json({ ok: true, applied });

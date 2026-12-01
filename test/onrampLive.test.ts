@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * The one configuration of the card ramp that charges a card: a production
+ * plane with `CDP_ONRAMP_LIVE="true"`, on mocked HTTP. Its session is on Base,
+ * which no fixture token names, so the session check is a stub here and only
+ * here (`test/onramp.test.ts` runs the real one).
+ */
+
+import { Hono } from 'hono';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+
+import type { Env } from '../src/env.js';
+import { createOnrampRoutes } from '../src/routes/onramp.js';
+import { TIER } from '../src/services/ceremony.js';
+import { createOnrampClient, type OnrampStatus } from '../src/services/onramp/client.js';
+import type { OnrampRow } from '../src/services/onramp/store.js';
+import { testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
+
+const ACCOUNT = '0xabababababababababababababababababababab';
+const TO = '0x1111111111111111111111111111111111111111';
+const ORDER = '123e4567-e89b-12d3-a456-426614174000';
+const LINK = 'https://pay.coinbase.com/v2/api-onramp/embedded?sessionToken=abc';
+
+vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
+vi.mock('../src/services/sessionGate.js', () => ({
+  checkSession: () => Promise.resolve({ session: { accountAddress: ACCOUNT, chainId: 8453 }, tier: 'slow' }),
+  isRefusal: () => false,
+}));
+
+let key: TestKey;
+beforeAll(async () => {
+  key = await testKey();
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+});
+
+function plane(env: Partial<Env>) {
+  const sent: Record<string, unknown>[] = [];
+  const rows = new Map<string, OnrampRow>();
+  const fetchFn = ((_u: string, init: RequestInit) => {
+    const body = typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    if (body) sent.push(body);
+    const order = { orderId: ORDER, status: 'ONRAMP_ORDER_STATUS_PENDING_PAYMENT', paymentTotal: '10.5', paymentCurrency: 'USD', purchaseAmount: '10', purchaseCurrency: 'USDC', destinationAddress: TO, destinationNetwork: 'base', partnerUserRef: sent[0]?.partnerUserRef };
+    return Promise.resolve(new Response(JSON.stringify({ order, paymentLink: { url: LINK, paymentLinkType: 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' } }), { status: 200 }));
+  }) as unknown as typeof fetch;
+  const routes = createOnrampRoutes({
+    now: () => Date.now(),
+    authorityCheck: () => Promise.resolve({ status: 'active', authorityId: 0, module: ACCOUNT, tier: TIER.High }),
+    authorityMemo: { get: () => Promise.resolve(null), put: () => Promise.resolve() },
+    replayStore: () => null,
+    store: () => ({
+      ref: () => Promise.resolve('r-1'),
+      record: (id, identity, ref, status) => Promise.resolve(void rows.set(id, { identity, ref, status })),
+      row: (id) => Promise.resolve(rows.get(id) ?? null),
+      follow: (_id: string, status: OnrampStatus) => Promise.resolve(status),
+    }),
+    client: (config) => createOnrampClient(config, { fetch: fetchFn }),
+    destination: () => ({ verify: () => Promise.resolve(true) }),
+  });
+  const app = new Hono<{ Bindings: Env }>().route('/v1/onramp', routes);
+  const full = { ENVIRONMENT: 'production', ONRAMP_ENABLED: 'true', ONRAMP_IDENTITY_KEY: 'o'.repeat(40), CDP_ONRAMP_API_KEY_ID: 'k', CDP_ONRAMP_API_KEY_SECRET: key.apiKeySecret, ...env } as Env;
+  const send = async (path: string, body: unknown) => {
+    const res = await app.request(`https://cofferdam.xyz/v1/onramp${path}`, { method: 'POST', body: JSON.stringify(body) }, full);
+    return (await res.json()) as Record<string, unknown>;
+  };
+  return { sent, rows, order: () => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount: '10', paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
+}
+
+describe('a production plane', () => {
+  it('with CDP_ONRAMP_LIVE sends a real order and says so', async () => {
+    const t = plane({ CDP_ONRAMP_LIVE: 'true' });
+    expect(await t.order()).toMatchObject({ ok: true, test: false, paymentLink: LINK });
+    expect(t.sent[0]!.partnerUserRef).toBe('r-1');
+    expect(t.rows.get(ORDER)!.ref).toBe('r-1');
+    expect(await t.status()).toMatchObject({ ok: true, test: false });
+  });
+
+  it('without it sends a test one and says so', async () => {
+    for (const CDP_ONRAMP_LIVE of [undefined, 'false', 'TRUE']) {
+      const t = plane({ CDP_ONRAMP_LIVE });
+      expect(await t.order()).toMatchObject({ ok: true, test: true, paymentLink: `${LINK}&useGooglePaySandbox=true` });
+      expect(t.sent[0]!.partnerUserRef).toBe('sandbox-r-1');
+      expect(await t.status()).toMatchObject({ ok: true, test: true });
+    }
+  });
+});

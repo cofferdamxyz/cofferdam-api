@@ -5,10 +5,13 @@
  * What the plane keeps of the card ramp, and nothing else, as SQL for
  * `OnrampDO` (run on `node:sqlite` in the tests):
  *
- * - `identity → ref`: the random `partnerUserRef`, made once per identity and
- *   dropped with its last order. Never an account, a handle or a nullifier.
- * - `orderId → identity, status, created, updated`: so a status read answers
- *   the order's owner alone and a webhook finds its row.
+ * - `identity → ref`: the random part of `partnerUserRef`, made once per
+ *   identity and dropped with its last order. Never an account, a handle or a
+ *   nullifier.
+ * - `orderId → identity, sent reference, status, created, updated`: so a status
+ *   read answers the order's owner alone and a webhook finds its row. The
+ *   reference as sent says whether it was a test order, whatever the plane's
+ *   switch says later.
  *
  * Never the destination address, an amount, the payment link, a transaction
  * hash, an IP or `userAuthToken`. The identity is a keyed hash of the account
@@ -16,8 +19,10 @@
  * at Coinbase, so it is SOC 2 critical data (decision 0100 rule 3).
  *
  * A status only moves forward, and `completed` and `failed` are final. Rows go
- * `ONRAMP_KEEP_MS` after their last change, an abandoned order's too: Coinbase
- * never ends one.
+ * `ONRAMP_KEEP_MS` after their last change, an abandoned order's too, since
+ * Coinbase never ends one. How long a link stays payable is not documented: an
+ * order paid after its row went is tracked by Coinbase alone (the founder's
+ * ruling on the time, `docs/runbooks/cdp-onramp.md`).
  */
 
 import type { OnrampStatus } from './client.js';
@@ -37,6 +42,7 @@ export function migrateOnrampTables(sql: OnrampSql): void {
     `CREATE TABLE IF NOT EXISTS onramp_orders (
        order_id TEXT PRIMARY KEY,
        identity TEXT NOT NULL,
+       ref TEXT NOT NULL,
        status TEXT NOT NULL CHECK (status IN ('verification', 'payment', 'processing', 'completed', 'failed')),
        created_at INTEGER NOT NULL,
        updated_at INTEGER NOT NULL
@@ -54,19 +60,20 @@ export function refOf(sql: OnrampSql, identity: string, random: () => string = (
 }
 
 /** A new order's row. Throws when the order is another row's already: its link is then not answered. */
-export function recordOrder(sql: OnrampSql, orderId: string, identity: string, status: OnrampStatus, now: number): void {
-  sql.exec('INSERT INTO onramp_orders (order_id, identity, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', orderId, identity, status, now, now);
+export function recordOrder(sql: OnrampSql, orderId: string, identity: string, ref: string, status: OnrampStatus, now: number): void {
+  sql.exec('INSERT INTO onramp_orders (order_id, identity, ref, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)', orderId, identity, ref, status, now, now);
 }
 
 export interface OnrampRow {
   identity: string;
-  ref: string | null;
+  /** `partnerUserRef` as sent for this order. */
+  ref: string;
   status: OnrampStatus;
 }
 
 export function rowOf(sql: OnrampSql, orderId: string): OnrampRow | null {
-  const row = sql.exec('SELECT o.identity, o.status, r.ref FROM onramp_orders o LEFT JOIN onramp_refs r ON r.identity = o.identity WHERE o.order_id = ?', orderId).toArray()[0];
-  return row ? { identity: String(row.identity), ref: row.ref === null ? null : String(row.ref), status: String(row.status) as OnrampStatus } : null;
+  const row = sql.exec('SELECT identity, ref, status FROM onramp_orders WHERE order_id = ?', orderId).toArray()[0];
+  return row ? { identity: String(row.identity), ref: String(row.ref), status: String(row.status) as OnrampStatus } : null;
 }
 
 /** The order's status as Coinbase answered it, never backwards; the status kept, or null when there is no row. */

@@ -37,6 +37,9 @@ const ORDER_ID = /^[a-f0-9-]{36}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const CODE = /^[a-z0-9_]{1,64}$/;
 
+/** Whether a reference as sent is a test order's: Coinbase charges no card for it. */
+export const isTestRef = (ref: string) => ref.startsWith(SANDBOX_PREFIX);
+
 export type OnrampStatus = 'verification' | 'payment' | 'processing' | 'completed' | 'failed';
 
 const STATUS: Readonly<Record<string, OnrampStatus>> = {
@@ -144,8 +147,8 @@ export interface OnrampCreated extends OnrampOrder {
 
 export interface OnrampClient {
   create(input: OnrampCreate): Promise<OnrampCreated>;
-  /** The order, or null when CDP has none of that id. `partnerUserRef` must be the order's own when CDP names one. */
-  read(orderId: string, partnerUserRef: string | null): Promise<OnrampOrder | null>;
+  /** The order, or null when CDP has none of that id. `partnerUserRef` is the reference it was sent with, whatever the mode is now. */
+  read(orderId: string, partnerUserRef: string): Promise<OnrampOrder | null>;
 }
 
 export interface OnrampClientOptions {
@@ -168,12 +171,15 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
   /** An answer's refusal: the person's or the request's by type, anything else the provider's fault. */
   function refuse(answer: CdpAnswer): never {
     const err = cdpErrorOf(answer);
-    if (answer.status === 400) throw new OnrampRefusal('provider_refused', CODE.test(err.errorType) ? err.errorType : undefined);
+    // CDP answers a person's own limits under 429 too: trying again cannot help, unlike its rate limit.
+    const limit = answer.status === 429 && err.errorType.startsWith('guest_transaction_');
+    if (answer.status === 400 || limit) throw new OnrampRefusal('provider_refused', CODE.test(err.errorType) ? err.errorType : undefined);
     throw err;
   }
 
   function checkRef(ref: string): void {
-    if (!config.live && !ref.startsWith(SANDBOX_PREFIX)) throw new OnrampAnswerError('only test orders here');
+    if (!config.live && !isTestRef(ref)) throw new OnrampAnswerError('only test orders here');
+    if (config.live && isTestRef(ref)) throw new OnrampAnswerError('no test order on a live plane');
   }
 
   return {
@@ -228,7 +234,7 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
       if (answer.status >= 400) throw cdpErrorOf(answer);
       const order = orderOf(answer.parsed);
       if (order.orderId !== orderId) throw new OnrampAnswerError('another order than the one asked for');
-      if (partnerUserRef !== null && order.partnerUserRef !== undefined && order.partnerUserRef !== partnerUserRef) throw new OnrampAnswerError('an order under another reference');
+      if (order.partnerUserRef !== undefined && order.partnerUserRef !== partnerUserRef) throw new OnrampAnswerError('an order under another reference');
       return { orderId, status: order.status };
     },
   };
