@@ -18,7 +18,8 @@
  *   US$250 where a real card can be charged, US$25 everywhere else, by this
  *   plane's mode and never by the request (`onrampCapCents`): on the request,
  *   and on the answer before its link leaves here. Without the link nobody can
- *   pay.
+ *   pay. The day's dollars (`onrampDayCents`) follow the same mode; `store.ts`
+ *   counts them.
  * - **Two paths**, `POST /v2/onramp/orders` and `GET /v2/onramp/orders/{id}`,
  *   on CDP's one host. A create is never resent: CDP documents no idempotency
  *   key for it, and a lost one is an unpaid order nobody has the link of.
@@ -33,6 +34,9 @@ export const CDP_ONRAMP_TIMEOUT_MS = 15_000;
 /** What a card may pay for one order, fees included: US$250 where a real one can be charged, US$25 everywhere else. */
 export const ONRAMP_LIVE_CAP_CENTS = 25_000;
 export const ONRAMP_TEST_CAP_CENTS = 2_500;
+/** What cards may pay across the orders a person opens in 24 hours, fees included (the founder, 2026-12-01), by the same mode. */
+export const ONRAMP_LIVE_DAY_CENTS = 75_000;
+export const ONRAMP_TEST_DAY_CENTS = 7_500;
 /** Coinbase's own minimum, about US$1. */
 export const ONRAMP_MIN_CENTS = 100;
 export const SANDBOX_PREFIX = 'sandbox-';
@@ -95,6 +99,11 @@ export function onrampCapCents(config: Pick<OnrampConfig, 'live'>): number {
   return config.live === true ? ONRAMP_LIVE_CAP_CENTS : ONRAMP_TEST_CAP_CENTS;
 }
 
+/** The day's dollars of the plane's own mode: the low ones for anything but exactly live. */
+export function onrampDayCents(config: Pick<OnrampConfig, 'live'>): number {
+  return config.live === true ? ONRAMP_LIVE_DAY_CENTS : ONRAMP_TEST_DAY_CENTS;
+}
+
 /** A refusal of the request, with CDP's error type when it was CDP's. Never its message. */
 export class OnrampRefusal extends Error {
   constructor(
@@ -154,6 +163,8 @@ export interface OnrampCreated extends OnrampOrder {
   /** USDC, and what the card pays in USD, fees included. */
   purchaseAmount: string;
   paymentTotal: string;
+  /** The same total in cents, a part of one counted whole. */
+  totalCents: number;
 }
 
 export interface OnrampClient {
@@ -237,7 +248,7 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
       if (url.protocol !== 'https:' || url.host !== 'pay.coinbase.com' || url.username || url.password) throw new OnrampAnswerError('a link off pay.coinbase.com');
       // The fake payment sheet, for a test order.
       if (!config.live) url.searchParams.set(TEST_PARAM[input.paymentMethod], 'true');
-      return { orderId: order.orderId, status: order.status, paymentLink: url.toString(), purchaseAmount, paymentTotal: String(order.paymentTotal) };
+      return { orderId: order.orderId, status: order.status, paymentLink: url.toString(), purchaseAmount, paymentTotal: String(order.paymentTotal), totalCents: Math.ceil(total / 10_000) };
     },
 
     async read(orderId, partnerUserRef) {

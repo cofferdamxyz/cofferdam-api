@@ -23,10 +23,10 @@ import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { CdpApiError } from '../src/services/cdp/client.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_TEST_CAP_CENTS, noOrderMade, OnrampRefusal, onrampCapCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
+import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_LIVE_DAY_CENTS, ONRAMP_TEST_CAP_CENTS, ONRAMP_TEST_DAY_CENTS, noOrderMade, OnrampRefusal, onrampCapCents, onrampDayCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
 import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
-import { followOrder, freeSlot, migrateOnrampTables, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, sweepOrders, takeSlot, type OnrampSql } from '../src/services/onramp/store.js';
+import { followOrder, freeSlot, migrateOnrampTables, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, ONRAMP_SLOT_KEEP_MS, recordOrder, refOf, rowOf, settleSlot, sweepOrders, takeSlot, type OnrampSql } from '../src/services/onramp/store.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import { signedDelivery, testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
@@ -102,7 +102,8 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
   return {
     db,
     ref: (identity) => Promise.resolve(refOf(sql, identity, NOW)),
-    take: (identity) => Promise.resolve(takeSlot(sql, identity, NOW)),
+    take: async (identity, cents, dayCents) => takeSlot(sql, identity, cents, dayCents, NOW),
+    settle: async (slot, totalCents, dayCents) => settleSlot(sql, slot, totalCents, dayCents),
     free: async (slot) => freeSlot(sql, slot),
     record: async (orderId, identity, ref, status) => recordOrder(sql, orderId, identity, ref, status, NOW),
     row: (orderId) => Promise.resolve(rowOf(sql, orderId)),
@@ -611,33 +612,192 @@ describe('the orders of a day', () => {
     return t;
   };
 
-  it('are three for a person, and the fourth asks nothing of Coinbase or of the proof', async () => {
+  /** The dollars a person's places hold. */
+  const held = (t: ReturnType<typeof harness>) => t.store.db.prepare('SELECT cents FROM onramp_slots ORDER BY taken_at, rowid').all().map((r) => Number(r.cents));
+  const LIVE = ONRAMP_LIVE_DAY_CENTS;
+  const place = (sql: OnrampSql, who: string, at: number, cents = 0) => takeSlot(sql, who, cents, LIVE, at);
+
+  it('are six for a person, and the seventh asks nothing of Coinbase or of the proof', async () => {
     const t = unique(harness());
-    for (let i = 0; i < 3; i++) expect((await t.order()).status).toBe(200);
+    for (let i = 0; i < 6; i++) expect((await t.order()).status).toBe(200);
     const r = await t.order();
-    expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([429, { ok: false, error: 'daily_limit' }, '86400']);
-    expect([t.cdp.seen.length, t.claims.length, counted(t)]).toEqual([3, 3, 3]);
+    expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([429, { ok: false, error: 'daily_limit', detail: 'orders' }, '86400']);
+    expect([t.cdp.seen.length, t.claims.length, counted(t)]).toEqual([6, 6, 6]);
     expect(t.store.db.prepare('SELECT DISTINCT identity FROM onramp_slots').all()).toEqual([{ identity: await onrampIdentityOf(t.env, ACCOUNT) }]);
-    expect(lines.at(-1)).toContain('daily_limit');
+    expect(JSON.parse(lines.at(-1)!)).toEqual({ kind: 'onramp', op: 'create', refused: 'daily_limit', detail: 'orders', made: false });
     // A read still answers.
     const orderId = t.store.db.prepare('SELECT order_id FROM onramp_orders').get()!.order_id;
     t.cdp.state.id = () => String(orderId);
     expect((await t.status({ orderId })).status).toBe(200);
   });
 
-  it('are three however many start at once', async () => {
+  it('are six however many start at once', async () => {
     const t = unique(harness());
-    const all = await Promise.all(Array.from({ length: 8 }, () => t.order()));
-    expect(all.map((r) => r.status).sort()).toEqual([200, 200, 200, 429, 429, 429, 429, 429]);
-    expect(t.cdp.seen).toHaveLength(3);
+    t.cdp.state.order = { purchaseAmount: '5', paymentTotal: '5.40' };
+    const all = await Promise.all(Array.from({ length: 9 }, () => t.order({ purchaseAmount: '5' })));
+    expect(all.map((r) => r.status).sort()).toEqual([200, 200, 200, 200, 200, 200, 429, 429, 429]);
+    expect([t.cdp.seen.length, held(t)]).toEqual([6, [540, 540, 540, 540, 540, 540]]);
   });
 
   it('count under the identity hash, whatever account it came from; another hash has its own', () => {
     const { sql } = sqlite();
-    for (let i = 0; i < ONRAMP_DAILY_ORDERS; i++) expect(takeSlot(sql, ALICE, 1000 + i)).toHaveProperty('slot');
-    expect(takeSlot(sql, ALICE, 2000)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
-    expect(takeSlot(sql, BOB, 2000)).toHaveProperty('slot');
-    expect(() => takeSlot(sql, '0xabc', 1000)).toThrow();
+    for (let i = 0; i < ONRAMP_DAILY_ORDERS; i++) expect(place(sql, ALICE, 1000 + i, 1000)).toHaveProperty('slot');
+    expect(place(sql, ALICE, 2000)).toEqual({ over: 'orders', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(place(sql, BOB, 2000, LIVE)).toHaveProperty('slot');
+    expect(() => place(sql, '0xabc', 1000)).toThrow();
+  });
+
+  it('pay US$750 where a real card can be charged and US$75 elsewhere, by the plane mode alone', async () => {
+    expect([ONRAMP_LIVE_DAY_CENTS, ONRAMP_TEST_DAY_CENTS, ONRAMP_DAILY_ORDERS]).toEqual([75_000, 7_500, 6]);
+    const env = { CDP_ONRAMP_API_KEY_ID: 'k', CDP_ONRAMP_API_KEY_SECRET: key.apiKeySecret };
+    const dayOf = (e: object) => onrampDayCents(onrampConfigOf({ ...env, ...e })!);
+    expect(dayOf({ ENVIRONMENT: 'production', CDP_ONRAMP_LIVE: 'true' })).toBe(75_000);
+    for (const e of [{ ENVIRONMENT: 'production' }, { ENVIRONMENT: 'staging', CDP_ONRAMP_LIVE: 'true' }, { CDP_ONRAMP_LIVE: 'true' }, {}]) expect([e, dayOf(e)]).toEqual([e, 7_500]);
+    for (const live of [undefined, null, 'true', 1, {}]) expect(onrampDayCents({ live: live as unknown as boolean })).toBe(7_500);
+  });
+
+  it('hold the day to the last cent, on the purchase before Coinbase is asked and on the card total before the link', async () => {
+    const run = async (amounts: [string, string][]) => {
+      const t = unique(harness());
+      const said: unknown[] = [];
+      for (const [purchaseAmount, paymentTotal] of amounts) {
+        t.cdp.state.order = { purchaseAmount, paymentTotal };
+        const r = await t.order({ purchaseAmount });
+        expect(r.status === 200).toBe(JSON.stringify(r.body).includes('pay.coinbase'));
+        said.push(r.status === 200 ? 200 : [r.status, r.body, r.headers.get('retry-after')]);
+      }
+      return { said, asked: t.cdp.seen.length, held: held(t), rows: Number(t.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()!.n) };
+    };
+    const full: [string, string] = ['24', '25'];
+    const no = [429, { ok: false, error: 'daily_limit', detail: 'amount' }, '86400'];
+    // US$75.00 fits; a cent more does not, and is refused before Coinbase when the purchase alone passes it.
+    expect(await run([full, full, ['24', '25.00']])).toEqual({ said: [200, 200, 200], asked: 3, held: [2500, 2500, 2500], rows: 3 });
+    expect(await run([full, full, ['24', '25'], ['1', '1']])).toEqual({ said: [200, 200, 200, no], asked: 3, held: [2500, 2500, 2500], rows: 3 });
+    expect(await run([full, full, ['23', '24'], ['1', '1.00']])).toEqual({ said: [200, 200, 200, 200], asked: 4, held: [2500, 2500, 2400, 100], rows: 4 });
+    // Its purchase fits and its total does not, by a cent or by a millionth of a dollar: withheld, no row, its purchase kept.
+    for (const total of ['1.01', '1.000001']) expect(await run([full, full, ['23', '24'], ['1', total]])).toEqual({ said: [200, 200, 200, no], asked: 4, held: [2500, 2500, 2400, 100], rows: 3 });
+    // A total under the purchase leaves the difference.
+    expect(await run([full, full, ['24', '23.99'], ['1', '1']])).toEqual({ said: [200, 200, 200, 200], asked: 4, held: [2500, 2500, 2399, 100], rows: 4 });
+    // Too large for what is left, where a smaller one fits.
+    expect(await run([full, full, ['10', '10.50'], ['20', '21'], ['13', '14']])).toEqual({ said: [200, 200, 200, no, 200], asked: 4, held: [2500, 2500, 1050, 1400], rows: 4 });
+  });
+
+  it('take four orders of US$179 live, which a reserve of the cap would not', () => {
+    const { sql } = sqlite();
+    for (let i = 0; i < 4; i++) {
+      const p = place(sql, ALICE, 1000 + i, 17_000) as { slot: string };
+      expect(settleSlot(sql, p.slot, 17_900, LIVE)).toEqual({ settled: true });
+    }
+    expect(place(sql, ALICE, 2000, 3_400)).toHaveProperty('slot');
+    expect(place(sql, ALICE, 2000, 1)).toEqual({ over: 'amount', retryAt: 1000 + ONRAMP_DAY_MS });
+  });
+
+  it('never pass the dollars however many start at once: not all the purchases, nor all the totals', async () => {
+    const t = unique(harness());
+    t.cdp.state.order = { purchaseAmount: '20', paymentTotal: '21' };
+    let release = () => undefined as void;
+    const answers = new Promise<void>((r) => (release = r));
+    const settle = t.store.settle.bind(t.store);
+    vi.spyOn(t.store, 'settle').mockImplementation(async (...a) => (await answers, settle(...a)));
+    const all = Promise.all(Array.from({ length: 5 }, () => t.order({ purchaseAmount: '20' })));
+    await vi.waitFor(() => expect(t.cdp.seen).toHaveLength(3));
+    expect(held(t)).toEqual([2000, 2000, 2000]);
+    release();
+    expect((await all).map((r) => r.status).sort()).toEqual([200, 200, 200, 429, 429]);
+    expect(held(t)).toEqual([2100, 2100, 2100]);
+
+    // Three whose purchases fit and whose totals do not: one settles, and what the withheld keep leaves room for no other.
+    const u = unique(harness());
+    u.cdp.state.order = { purchaseAmount: '24.50', paymentTotal: '25' };
+    u.store.db.prepare('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)').run('old', (await onrampIdentityOf(u.env, ACCOUNT))!, 100, NOW - 5000);
+    const three = await Promise.all([1, 2, 3].map(() => u.order({ purchaseAmount: '24.50' })));
+    expect(three.map((r) => r.status).sort()).toEqual([200, 429, 429]);
+    expect(held(u).sort()).toEqual([100, 2450, 2450, 2500]);
+    expect(u.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()).toEqual({ n: 1 });
+    const withheld = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.made === true);
+    expect(withheld).toEqual(Array(2).fill({ kind: 'onramp', op: 'create', refused: 'daily_limit', detail: 'amount', made: true }));
+  });
+
+  it('leave the link here when the total cannot be settled, and count the purchase', async () => {
+    const t = unique(harness());
+    vi.spyOn(t.store, 'settle').mockRejectedValueOnce(new Error('down'));
+    const r = await t.order();
+    expect([r.status, r.body, held(t)]).toEqual([503, { ok: false, error: 'onramp_unavailable' }, [1000]]);
+    expect(t.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()).toEqual({ n: 0 });
+    // Its place gone from under it: nothing to settle, so no link.
+    const take = t.store.take.bind(t.store);
+    vi.spyOn(t.store, 'take').mockImplementationOnce(async (...a) => {
+      const p = await take(...a);
+      t.store.db.exec('DELETE FROM onramp_slots');
+      return p;
+    });
+    expect((await t.order()).status).toBe(503);
+  });
+
+  it('keep the purchase of an order of unknown fate, and free the dollars of one surely not made', async () => {
+    for (const [status, dollars] of [[500, [1000]], [408, [1000]], [409, [1000]], [400, []]] as const) {
+      const t = unique(harness());
+      t.cdp.state.reply = () => new Response('{"errorType":"x"}', { status });
+      await t.order();
+      expect([status, held(t)]).toEqual([status, dollars]);
+    }
+    const over = unique(harness());
+    over.cdp.state.order = { paymentTotal: '25.01' };
+    expect([(await over.order()).status, held(over)]).toEqual([422, [1000]]);
+  });
+
+  it('follow the mode of the plane now: what a person spent in the other one counts', () => {
+    // Live, then not: the live dollars are over the test day until they go.
+    const { sql } = sqlite();
+    place(sql, ALICE, 1000, 8_000);
+    expect(takeSlot(sql, ALICE, 100, ONRAMP_TEST_DAY_CENTS, 2000)).toEqual({ over: 'amount', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(takeSlot(sql, ALICE, 100, ONRAMP_TEST_DAY_CENTS, 1000 + ONRAMP_DAY_MS)).toHaveProperty('slot');
+    // Not live, then live: the test dollars count.
+    const { sql: other } = sqlite();
+    for (let i = 0; i < 3; i++) expect(takeSlot(other, ALICE, 2_500, ONRAMP_TEST_DAY_CENTS, 1000 + i)).toHaveProperty('slot');
+    expect(takeSlot(other, ALICE, 100, ONRAMP_TEST_DAY_CENTS, 2000)).toHaveProperty('over', 'amount');
+    expect(place(other, ALICE, 2000, LIVE - 7_499)).toHaveProperty('over', 'amount');
+    expect(place(other, ALICE, 2000, LIVE - 7_500)).toHaveProperty('slot');
+    // A switch between the place and its total: the limit of the one who settles.
+    const { sql: turned, db } = sqlite();
+    const p = place(turned, ALICE, 1000, 7_000) as { slot: string };
+    expect(settleSlot(turned, p.slot, 7_400, ONRAMP_TEST_DAY_CENTS)).toEqual({ settled: true });
+    expect(() => settleSlot(turned, p.slot, 7_501, ONRAMP_TEST_DAY_CENTS)).toThrow();
+    expect(db.prepare('SELECT cents FROM onramp_slots').get()).toEqual({ cents: 7_400 });
+  });
+
+  it('take whole cents within the day only, so no odd number compares as fitting', () => {
+    const { sql, db } = sqlite();
+    const p = place(sql, ALICE, 1000, 100) as { slot: string };
+    for (const [cents, day] of [[NaN, LIVE], [-1, LIVE], [0.5, LIVE], [Infinity, Infinity], [100, NaN], [100, Infinity], [LIVE + 1, LIVE], ['100', LIVE], [undefined, LIVE], [100, undefined]] as [number, number][]) {
+      expect(() => takeSlot(sql, ALICE, cents, day, 1000)).toThrow(/whole/);
+      expect(() => settleSlot(sql, p.slot, cents, day)).toThrow(/whole/);
+    }
+    expect(() => settleSlot(sql, 'none', 100, LIVE)).toThrow(/no such place/);
+    expect(db.prepare('SELECT cents FROM onramp_slots').all()).toEqual([{ cents: 100 }]);
+  });
+
+  it('settle against the day of their own place, though it ended while Coinbase was answering', () => {
+    const { sql } = sqlite();
+    place(sql, ALICE, 1000, 50_000);
+    const p = place(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1, 25_000) as { slot: string };
+    // The sweep comes in between and takes nothing from under it.
+    sweepOrders(sql, 1000 + ONRAMP_DAY_MS + 15_000);
+    expect(settleSlot(sql, p.slot, 25_001, LIVE)).toEqual({ retryAt: 1000 + ONRAMP_DAY_MS });
+    const next = place(sql, ALICE, 1000 + ONRAMP_DAY_MS, 25_000) as { slot: string };
+    expect(settleSlot(sql, next.slot, 50_000, LIVE)).toEqual({ settled: true });
+  });
+
+  it('say when both limits leave room again', () => {
+    const { sql } = sqlite();
+    for (const [i, cents] of [10_000, 30_000, 5_000, 5_000, 5_000, 5_000].entries()) place(sql, ALICE, 1000 + i, cents);
+    // Six places: the first gone is room for the count, and the second for the dollars.
+    expect(place(sql, ALICE, 2000, 25_000)).toEqual({ over: 'orders', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(place(sql, ALICE, 2000, 25_001)).toEqual({ over: 'orders', retryAt: 1001 + ONRAMP_DAY_MS });
+    const { sql: two } = sqlite();
+    for (const [i, cents] of [10_000, 30_000, 30_000].entries()) place(two, ALICE, 1000 + i, cents);
+    expect(place(two, ALICE, 2000, 15_000)).toEqual({ over: 'amount', retryAt: 1000 + ONRAMP_DAY_MS });
+    expect(place(two, ALICE, 2000, 15_001)).toEqual({ over: 'amount', retryAt: 1001 + ONRAMP_DAY_MS });
   });
 
   it('do not count what Coinbase refused, and count what it made or may have made, whatever becomes of it', async () => {
@@ -671,7 +831,7 @@ describe('the orders of a day', () => {
     expect([noOrderMade(new OnrampRefusal('over_cap')), noOrderMade(new OnrampRefusal('over_cap', undefined, true)), noOrderMade(new Error('x'))]).toEqual([true, false, false]);
     for (const verifier of [() => Promise.resolve(false), () => Promise.reject(new Error('down'))]) {
       const no = harness({ verifier });
-      for (let i = 0; i < 4; i++) expect((await no.order()).status).not.toBe(429);
+      for (let i = 0; i < 8; i++) expect((await no.order()).status).not.toBe(429);
       expect(counted(no)).toBe(0);
     }
     const unmade = harness({ deps: { client: () => { throw new Error('no key'); } } });
@@ -680,7 +840,7 @@ describe('the orders of a day', () => {
     const badKey = harness({ env: { CDP_ONRAMP_API_KEY_SECRET: 'not-a-key' } });
     expect([(await badKey.order()).status, counted(badKey), badKey.cdp.seen.length]).toEqual([503, 0, 0]);
     // A card declined, a link left unpaid: counted.
-    for (let i = 0; i < 3; i++) expect((await t.order()).status).toBe(200);
+    for (let i = 0; i < 6; i++) expect((await t.order()).status).toBe(200);
     t.store.db.prepare(`UPDATE onramp_orders SET status = 'failed'`).run();
     expect((await t.order()).status).toBe(429);
   });
@@ -712,7 +872,7 @@ describe('the orders of a day', () => {
   it('say when the next place is free at the latest', async () => {
     for (const [inMs, said] of [[90_500, '91'], [1, '1'], [-5_000, '1']] as const) {
       const t = harness();
-      vi.spyOn(t.store, 'take').mockResolvedValue({ retryAt: NOW + inMs });
+      vi.spyOn(t.store, 'take').mockResolvedValue({ over: 'orders', retryAt: NOW + inMs });
       expect((await t.order()).headers.get('retry-after')).toBe(said);
     }
   });
@@ -732,39 +892,45 @@ describe('the orders of a day', () => {
   it('are of the 24 hours before, to the millisecond, and no midnight resets them', () => {
     const { sql } = sqlite();
     const late = Date.UTC(2026, 11, 1, 23, 59);
-    for (const at of [late - 1000, late, late]) takeSlot(sql, ALICE, at);
-    expect(takeSlot(sql, ALICE, late + 120_000)).toEqual({ retryAt: late - 1000 + ONRAMP_DAY_MS });
-    expect(takeSlot(sql, ALICE, late - 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
-    expect(takeSlot(sql, ALICE, late - 1000 + ONRAMP_DAY_MS)).toHaveProperty('slot');
-    expect(takeSlot(sql, ALICE, late - 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: late + ONRAMP_DAY_MS });
+    for (const at of [late - 1000, late, late, late, late, late]) place(sql, ALICE, at);
+    expect(place(sql, ALICE, late + 120_000)).toEqual({ over: 'orders', retryAt: late - 1000 + ONRAMP_DAY_MS });
+    expect(place(sql, ALICE, late - 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
+    expect(place(sql, ALICE, late - 1000 + ONRAMP_DAY_MS)).toHaveProperty('slot');
+    expect(place(sql, ALICE, late - 1000 + ONRAMP_DAY_MS)).toEqual({ over: 'orders', retryAt: late + ONRAMP_DAY_MS });
     // A clock set back frees nothing.
-    expect(takeSlot(sql, ALICE, late - 60_000)).toHaveProperty('retryAt');
+    expect(place(sql, ALICE, late - 60_000)).toHaveProperty('retryAt');
+    // Nor the dollars, to the millisecond.
+    place(sql, BOB, late, LIVE);
+    expect(place(sql, BOB, late + ONRAMP_DAY_MS - 1, 1)).toEqual({ over: 'amount', retryAt: late + ONRAMP_DAY_MS });
+    expect(place(sql, BOB, late - 60_000, 1)).toHaveProperty('retryAt');
+    expect(place(sql, BOB, late + ONRAMP_DAY_MS, LIVE)).toHaveProperty('slot');
   });
 
   it('outlive the reference, the order rows and the sweep, and go after their day', () => {
     const { sql, db } = sqlite();
     refOf(sql, ALICE, 0);
-    for (let i = 0; i < 3; i++) takeSlot(sql, ALICE, 1000);
-    const one = takeSlot(sql, BOB, 1000) as { slot: string };
+    for (let i = 0; i < 6; i++) place(sql, ALICE, 1000);
+    const one = place(sql, BOB, 1000, LIVE) as { slot: string };
     freeSlot(sql, one.slot);
-    expect(takeSlot(sql, BOB, 1000)).not.toEqual(one);
+    expect(place(sql, BOB, 1000, LIVE)).not.toEqual(one);
     db.exec('DELETE FROM onramp_refs; DELETE FROM onramp_orders');
     expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS - 1)).toBe(true);
-    expect(takeSlot(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
-    expect(sweepOrders(sql, 1000 + ONRAMP_DAY_MS)).toBe(false);
+    expect(place(sql, ALICE, 1000 + ONRAMP_DAY_MS - 1)).toHaveProperty('retryAt');
+    expect(sweepOrders(sql, 1000 + ONRAMP_SLOT_KEEP_MS - 1)).toBe(true);
+    expect(sweepOrders(sql, 1000 + ONRAMP_SLOT_KEEP_MS)).toBe(false);
     expect(db.prepare('SELECT * FROM onramp_slots').all()).toEqual([]);
   });
 });
 
 describe('what is kept', () => {
-  it('is the reference and the order row, and no address, amount, link, token, IP or account; no log line carries one either', async () => {
+  it('is the reference, the order row and the place with its dollars, and no address, order amount, link, token, IP or account; no log line carries one either', async () => {
     const t = harness();
     const r = await t.order();
     await t.status();
     const tables = t.store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[];
     expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs', 'onramp_slots']);
     const columns = (n: string) => (t.store.db.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name);
-    expect([columns('onramp_slots'), columns('onramp_refs'), columns('onramp_orders')]).toEqual([['slot', 'identity', 'taken_at'], ['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
+    expect([columns('onramp_slots'), columns('onramp_refs'), columns('onramp_orders')]).toEqual([['slot', 'identity', 'cents', 'taken_at'], ['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
     const rows = JSON.stringify(tables.map((x) => t.store.db.prepare(`SELECT * FROM ${x.name}`).all()));
     for (const text of [rows, lines.join('\n')]) {
       for (const v of [TO, '10.50', 'pay.coinbase', 'sessionToken', 'auth-token', IP, ACCOUNT.slice(2), '0xabc']) expect(text.toLowerCase()).not.toContain(v.toLowerCase());
@@ -850,12 +1016,14 @@ describe('OnrampDO', () => {
     // The order is gone and its reference was asked for today.
     expect([alarm !== null, db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()]).toEqual([true, { n: 0 }]);
     db.prepare('UPDATE onramp_refs SET asked_at = 0').run();
-    // The day's places, through the object: taken at once, three and no more, and given back.
+    // The day's places, through the object: taken at once, six and no more, settled and given back.
     alarm = null;
-    const places = await Promise.all([1, 2, 3, 4].map(() => store.take(BOB)));
-    expect([alarm !== null, places.filter((p) => 'slot' in p).length]).toEqual([true, 3]);
+    const places = await Promise.all(Array.from({ length: 8 }, () => store.take(BOB, 10_000, 75_000)));
+    expect([alarm !== null, places.filter((p) => 'slot' in p).length]).toEqual([true, 6]);
+    expect(await store.settle((places[0] as { slot: string }).slot, 25_000, 75_000)).toEqual({ settled: true });
+    expect(await store.settle((places[1] as { slot: string }).slot, 10_001, 75_000)).toHaveProperty('retryAt');
     await store.free((places[0] as { slot: string }).slot);
-    expect(await store.take(BOB)).toHaveProperty('slot');
+    expect(await store.take(BOB, 25_000, 75_000)).toHaveProperty('slot');
     db.prepare('UPDATE onramp_slots SET taken_at = 0').run();
     alarm = null;
     await object.alarm();

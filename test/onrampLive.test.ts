@@ -36,7 +36,8 @@ beforeAll(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 
-function plane(env: Partial<Env>, total = '10.5') {
+function plane(env: Partial<Env>, total = '10.5', settles = Infinity) {
+  const days: [number, number][] = [];
   const sent: Record<string, unknown>[] = [];
   const rows = new Map<string, OnrampRow>();
   const claims: RampClaim[] = [];
@@ -53,7 +54,8 @@ function plane(env: Partial<Env>, total = '10.5') {
     replayStore: () => null,
     store: () => ({
       ref: () => Promise.resolve('r-1'),
-      take: () => Promise.resolve({ slot: 's' }),
+      take: (_identity, cents, dayCents) => (days.push([cents, dayCents]), Promise.resolve({ slot: 's' })),
+      settle: (_slot, totalCents, dayCents) => (days.push([totalCents, dayCents]), Promise.resolve(totalCents > settles ? { retryAt: Date.now() } : { settled: true })),
       free: () => Promise.resolve(),
       record: (id, identity, ref, status) => Promise.resolve(void rows.set(id, { identity, ref, status })),
       row: (id) => Promise.resolve(rows.get(id) ?? null),
@@ -68,7 +70,7 @@ function plane(env: Partial<Env>, total = '10.5') {
     const res = await app.request(`https://cofferdam.xyz/v1/onramp${path}`, { method: 'POST', body: JSON.stringify(body) }, full);
     return (await res.json()) as Record<string, unknown>;
   };
-  return { sent, rows, claims, order: (purchaseAmount = '10') => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount, paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
+  return { sent, rows, claims, days, order: (purchaseAmount = '10') => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount, paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
 }
 
 describe('a production plane', () => {
@@ -92,6 +94,17 @@ describe('a production plane', () => {
     expect(await plane({}, '25').order('25')).toMatchObject({ ok: true, test: true });
     expect(await plane({}, '25.01').order('25')).toEqual({ ok: false, error: 'over_cap' });
     expect(await plane({}, '25').order('25.01')).toEqual({ ok: false, error: 'bad_amount' });
+  });
+
+  it('counts the day to US$750 with it and to US$75 without it, the purchase then the card total', async () => {
+    for (const [env, day] of [[{ CDP_ONRAMP_LIVE: 'true' }, 75_000], [{}, 7_500]] as const) {
+      const t = plane(env, '10.501');
+      expect(await t.order()).toMatchObject({ ok: true });
+      expect(t.days).toEqual([[1000, day], [1051, day]]);
+      const withheld = plane(env, '10.5', 1049);
+      expect(await withheld.order()).toEqual({ ok: false, error: 'daily_limit', detail: 'amount' });
+      expect(withheld.rows.size).toBe(0);
+    }
   });
 
   it('without it sends a test one and says so', async () => {

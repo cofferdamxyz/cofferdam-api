@@ -12,7 +12,7 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env.js';
 import type { OnrampStatus } from './onramp/client.js';
 import type { OnrampStore } from './onramp/config.js';
-import { followOrder, freeSlot, migrateOnrampTables, recordOrder, refOf, rowOf, sweepOrders, takeSlot, type OnrampPlace, type OnrampRow } from './onramp/store.js';
+import { followOrder, freeSlot, migrateOnrampTables, recordOrder, refOf, rowOf, settleSlot, sweepOrders, takeSlot, type OnrampPlace, type OnrampRow, type OnrampSettled } from './onramp/store.js';
 
 const SWEEP_EVERY_MS = 24 * 60 * 60 * 1000;
 
@@ -30,10 +30,14 @@ export class OnrampDO extends DurableObject<Env> implements OnrampStore {
     return ref;
   }
 
-  async take(identity: string): Promise<OnrampPlace> {
-    const place = this.ctx.storage.transactionSync(() => takeSlot(this.ctx.storage.sql, identity, Date.now()));
+  async take(identity: string, cents: number, dayCents: number): Promise<OnrampPlace> {
+    const place = this.ctx.storage.transactionSync(() => takeSlot(this.ctx.storage.sql, identity, cents, dayCents, Date.now()));
     await this.#armSweep();
     return place;
+  }
+
+  async settle(slot: string, totalCents: number, dayCents: number): Promise<OnrampSettled> {
+    return this.ctx.storage.transactionSync(() => settleSlot(this.ctx.storage.sql, slot, totalCents, dayCents));
   }
 
   async free(slot: string): Promise<void> {
