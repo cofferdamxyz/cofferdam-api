@@ -348,7 +348,7 @@
     { "name": "KYC_RL", "namespace_id": "1134", "simple": { "limit": 30, "period": 60 } },
     { "name": "KYC_WRITE_RL", "namespace_id": "1135", "simple": { "limit": 6, "period": 60 } },
     // /v1/onramp (the same decision; off unless ONRAMP_ENABLED), as KYC's: the
-    // brake, the per-IP ceiling, status reads, and 4 orders a minute.
+    // brake, the per-IP ceiling, status reads, and 4 orders a minute (each one quote: their only bound).
     { "name": "ONRAMP_GLOBAL_RL", "namespace_id": "1136", "simple": { "limit": 120, "period": 60 } },
     { "name": "ONRAMP_IP_RL", "namespace_id": "1137", "simple": { "limit": 30, "period": 60 } },
     { "name": "ONRAMP_RL", "namespace_id": "1138", "simple": { "limit": 30, "period": 60 } },

@@ -27,7 +27,9 @@
  * `ONRAMP_DAILY_ORDERS` in 24 hours, and the cards pay at most `onrampDayCents`
  * across them (`429 daily_limit`, its `detail` `orders` or `amount`, or
  * `total` for an order Coinbase made whose link is withheld: its place is
- * spent). An order is counted at its card total and recorded before its link is
+ * spent and its dollars are not). Each order is quoted first (`isQuote`), and a
+ * quote over the cap (`422 over_cap`, `quote`) or the day costs nothing. An
+ * order is counted at its card total and recorded before its link is
  * answered. A log line carries the operation and a code,
  * never an account, an address, an amount, an order or a link.
  */
@@ -165,7 +167,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     locale: string | undefined;
   }
 
-  /** The day's limit, and when there is room as the places stand now; fees may still not fit under `amount`. */
+  /** The day's limit, and when there is room as the places stand now for what was asked (before the quote, the purchase without its fees). */
   function dailyLimit(c: OnrampContext, detail: 'orders' | 'amount' | 'total', retryAt: number): Response {
     log({ op: 'create', refused: 'daily_limit', detail });
     c.header('retry-after', String(Math.max(1, Math.ceil((retryAt - deps.now()) / 1000))));
@@ -175,6 +177,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
   async function openOrder(c: OnrampContext, a: Admitted, { destination, proof, cents, paymentMethod, locale }: Asked): Promise<Response> {
     /** The place to give back: none while nothing is held, or once Coinbase may have made the order. */
     let held: string | null = null;
+    let slot: string | null = null;
     let asked = false;
     try {
       const verifier = await deps.destination(c.env);
@@ -186,21 +189,27 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
       const claim: RampClaim = { provider: ONRAMP_PROVIDER, providerRef: ref, account: a.account, destination, chainId: ONRAMP_CHAIN_ID, test: isTestRef(ref), proof, now: deps.now() };
       // Never the canonical account (decision 0059), whatever a verifier says, but for the staging lane.
       if (destination === a.account && !isCanonicalTest(c.env, claim)) return c.json({ ok: false, error: 'bad_destination' }, 400);
-      // Before the proof, so an order past the limit spends no statement.
+      // Before the proof, so a day already full spends no statement and asks no quote. It holds nothing.
       const dayCents = onrampDayCents(a.config);
-      const place = await a.store.take(a.identity, cents, dayCents);
-      if (!('slot' in place)) return dailyLimit(c, place.over, place.retryAt);
-      held = place.slot;
+      const full = await a.store.noRoom(a.identity, cents, dayCents);
+      if (full) return dailyLimit(c, full.over, full.retryAt);
       const verdict = await verifier.verify(claim);
       if (verdict.proven !== true) {
         log({ op: 'create', refused: 'destination_not_proven', detail: verdict.reason });
         return verdict.reason === 'unbuilt' ? c.json({ ok: false, error: 'destination_proof_unbuilt' }, 503) : c.json({ ok: false, error: 'destination_not_proven', detail: verdict.reason }, 403);
       }
       const client = deps.client(a.config);
+      const asking = { partnerUserRef: ref, destination, cents, paymentMethod, ...(locale === undefined ? {} : { locale }) };
+      // The card's total with fees, before there is an order: a refusal here, or none to read, has cost nothing.
+      const quote = await client.quote(asking);
+      // The day's room is looked at again and taken in one step, at that total, so two quoted at once pass on no same dollar.
+      const place = await a.store.take(a.identity, Math.max(cents, quote.totalCents), dayCents);
+      if (!('slot' in place)) return dailyLimit(c, place.over, place.retryAt);
+      held = slot = place.slot;
       asked = true;
-      const order = await client.create({ partnerUserRef: ref, destination, cents, paymentMethod, ...(locale === undefined ? {} : { locale }) });
+      const order = await client.create(asking);
       held = null;
-      // The card's total is known only now. Over the day's dollars, the link stays here, so nobody can pay.
+      // The order's own total, which the quote does not bind. Over the day's dollars, the link stays here, so nobody can pay.
       const settled = await a.store.settle(place.slot, order.totalCents, dayCents);
       if (!('settled' in settled)) return dailyLimit(c, 'total', settled.retryAt);
       // First the row, then the link: nothing can be paid before it is tracked.
@@ -210,6 +219,8 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     } catch (err) {
       if (asked && !noOrderMade(err)) held = null;
       if (err instanceof OnrampRefusal) {
+        // Made and over the cap: withheld, so its place stays and its dollars go. Left as they are if that fails, the safe side.
+        if (err.made && slot !== null) await a.store.withhold(slot).catch((e: unknown) => log({ op: 'withhold', error: errorName(e) }));
         log({ op: 'create', refused: err.code, ...(err.detail ? { detail: err.detail } : {}) });
         return c.json({ ok: false, error: err.code, ...(err.detail ? { detail: err.detail } : {}) }, 422);
       }

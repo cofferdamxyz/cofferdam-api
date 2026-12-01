@@ -5,7 +5,7 @@
 
 import type { Env } from '../../env.js';
 import type { OnrampStatus } from './client.js';
-import type { OnrampPlace, OnrampRow, OnrampSettled } from './store.js';
+import type { OnrampNoRoom, OnrampPlace, OnrampRow, OnrampSettled } from './store.js';
 
 /** The whole surface: `/v1/onramp/*` is a 404 unless this is exactly `"true"`. */
 export function onrampEnabled(env: Pick<Env, 'ONRAMP_ENABLED'>): boolean {
@@ -34,10 +34,14 @@ export async function onrampIdentityOf(env: Pick<Env, 'ONRAMP_IDENTITY_KEY'>, ac
 /** The records as the Worker reaches them, through the object or directly in the tests. */
 export interface OnrampStore {
   ref(identity: string): Promise<string>;
-  /** A place among the identity's orders of the day, its purchase amount reserved, or which limit it passes. */
+  /** Which of the day's limits an order of these cents passes now, or null. Holds nothing. */
+  noRoom(identity: string, cents: number, dayCents: number): Promise<OnrampNoRoom | null>;
+  /** A place among the identity's orders of the day, its quoted total reserved, or which limit it passes. */
   take(identity: string, cents: number, dayCents: number): Promise<OnrampPlace>;
-  /** The place's dollars become the card's total, never under the purchase, and its day starts now; or the link is withheld. */
+  /** The place's dollars become the card's total, never under the quote, and its day starts now; or the link is withheld and they are none. */
   settle(slot: string, totalCents: number, dayCents: number): Promise<OnrampSettled>;
+  /** The place kept, its dollars none: an order whose link never leaves. */
+  withhold(slot: string): Promise<void>;
   free(slot: string): Promise<void>;
   /** `ref` is the reference as sent. */
   record(orderId: string, identity: string, ref: string, status: OnrampStatus): Promise<void>;
@@ -52,8 +56,10 @@ export function onrampStoreOf(env: Pick<Env, 'ONRAMP_DO' | 'ENVIRONMENT'>): Onra
   const stub = () => ns.get(ns.idFromName(`onramp:${env.ENVIRONMENT}`));
   return {
     ref: (identity) => stub().ref(identity),
+    noRoom: (identity, cents, dayCents) => stub().noRoom(identity, cents, dayCents),
     take: (identity, cents, dayCents) => stub().take(identity, cents, dayCents),
     settle: (slot, totalCents, dayCents) => stub().settle(slot, totalCents, dayCents),
+    withhold: (slot) => stub().withhold(slot),
     free: (slot) => stub().free(slot),
     record: (orderId, identity, ref, status) => stub().record(orderId, identity, ref, status),
     row: (orderId) => stub().row(orderId),

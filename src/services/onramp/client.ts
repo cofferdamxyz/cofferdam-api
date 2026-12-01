@@ -17,9 +17,14 @@
  * - **A cap** on what the card pays, fees included (the founder, 2026-11-30):
  *   US$250 where a real card can be charged, US$25 everywhere else, by this
  *   plane's mode and never by the request (`onrampCapCents`): on the request,
- *   and on the answer before its link leaves here. Without the link nobody can
- *   pay. The day's dollars (`onrampDayCents`) follow the same mode; `store.ts`
- *   counts them.
+ *   on the quote, and on the order's answer before its link leaves here. Without
+ *   the link nobody can pay. The day's dollars (`onrampDayCents`) follow the same
+ *   mode; `store.ts` counts them.
+ * - **A quote first** (`isQuote: true`; the founder, 2026-12-01): the order's
+ *   own request, which makes nothing (Coinbase's reference and its Headless
+ *   Onramp overview, read 2026-12-01: pricing fields only, no link). Coinbase binds no order to
+ *   it, so the order's total is checked again. The destination is proven before
+ *   either names it.
  * - **Two paths**, `POST /v2/onramp/orders` and `GET /v2/onramp/orders/{id}`,
  *   on CDP's one host. A create is never resent: CDP documents no idempotency
  *   key for it, and a lost one is an unpaid order nobody has the link of.
@@ -109,7 +114,7 @@ export class OnrampRefusal extends Error {
   constructor(
     readonly code: 'over_cap' | 'provider_refused',
     readonly detail?: string,
-    /** Whether Coinbase had made the order when we refused it. */
+    /** Whether Coinbase had made the order when we refused it, its total known and its link dropped. */
     readonly made = false,
   ) {
     super(code);
@@ -168,6 +173,8 @@ export interface OnrampCreated extends OnrampOrder {
 }
 
 export interface OnrampClient {
+  /** What the card would pay, fees included, in cents, a part of one counted whole. Makes no order. */
+  quote(input: OnrampCreate): Promise<{ totalCents: number }>;
   create(input: OnrampCreate): Promise<OnrampCreated>;
   /** The order, or null when CDP has none of that id. `partnerUserRef` is the reference it was sent with, whatever the mode is now. */
   read(orderId: string, partnerUserRef: string): Promise<OnrampOrder | null>;
@@ -206,24 +213,52 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
     if (config.live && isTestRef(ref)) throw new OnrampAnswerError('no test order on a live plane');
   }
 
+  const purchaseAmountOf = (cents: number) => `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, '0')}`;
+
+  /** The order's request, or its quote's: one body, so the two cannot differ but in `isQuote`. */
+  async function ask(input: OnrampCreate, isQuote: boolean): Promise<CdpAnswer> {
+    checkRef(input.partnerUserRef);
+    if (!ADDRESS.test(input.destination)) throw new OnrampAnswerError('a destination is an EVM address');
+    if (!Number.isSafeInteger(input.cents) || input.cents < ONRAMP_MIN_CENTS || input.cents > capCents) throw new OnrampRefusal('over_cap');
+    const answer = await call('POST', '/v2/onramp/orders', {
+      partnerUserRef: input.partnerUserRef,
+      destinationAddress: input.destination,
+      destinationNetwork: 'base',
+      purchaseCurrency: 'USDC',
+      purchaseAmount: purchaseAmountOf(input.cents),
+      paymentCurrency: 'USD',
+      paymentMethod: METHOD[input.paymentMethod],
+      isQuote,
+      ...(input.locale ? { locale: input.locale } : {}),
+    });
+    if (answer.status >= 400) refuse(answer);
+    return answer;
+  }
+
   return {
+    async quote(input) {
+      const answer = await ask(input, true);
+      const order = isRecord(answer.parsed) ? answer.parsed.order : undefined;
+      if (!isRecord(order)) throw new OnrampAnswerError('no quote');
+      // A quote carries no link: with one it may be an order, and its link goes nowhere.
+      if (isRecord(answer.parsed) && answer.parsed.paymentLink != null) throw new OnrampAnswerError('a quote with a link');
+      const is = (k: string, want: string) => typeof order[k] === 'string' && (order[k] as string).toLowerCase() === want.toLowerCase();
+      // Only the pricing fields are documented for a quote: those are required, the rest must not disagree.
+      if (!is('purchaseCurrency', 'USDC') || !is('paymentCurrency', 'USD')) throw new OnrampAnswerError('a quote for something else than asked');
+      for (const [k, want] of [['destinationAddress', input.destination], ['destinationNetwork', 'base']] as const) {
+        if (order[k] != null && !is(k, want)) throw new OnrampAnswerError('a quote for something else than asked');
+      }
+      if (order.partnerUserRef != null && order.partnerUserRef !== input.partnerUserRef) throw new OnrampAnswerError('a quote under another reference');
+      const bought = micros(order.purchaseAmount);
+      const total = micros(order.paymentTotal);
+      if (bought === null || total === null || bought !== input.cents * 10_000) throw new OnrampAnswerError('a quote of another amount');
+      if (total > capCents * 10_000) throw new OnrampRefusal('over_cap', 'quote');
+      return { totalCents: Math.ceil(total / 10_000) };
+    },
+
     async create(input) {
-      checkRef(input.partnerUserRef);
-      if (!ADDRESS.test(input.destination)) throw new OnrampAnswerError('a destination is an EVM address');
-      if (!Number.isSafeInteger(input.cents) || input.cents < ONRAMP_MIN_CENTS || input.cents > capCents) throw new OnrampRefusal('over_cap');
-      const purchaseAmount = `${Math.floor(input.cents / 100)}.${String(input.cents % 100).padStart(2, '0')}`;
-      const answer = await call('POST', '/v2/onramp/orders', {
-        partnerUserRef: input.partnerUserRef,
-        destinationAddress: input.destination,
-        destinationNetwork: 'base',
-        purchaseCurrency: 'USDC',
-        purchaseAmount,
-        paymentCurrency: 'USD',
-        paymentMethod: METHOD[input.paymentMethod],
-        isQuote: false,
-        ...(input.locale ? { locale: input.locale } : {}),
-      });
-      if (answer.status >= 400) refuse(answer);
+      const answer = await ask(input, false);
+      const purchaseAmount = purchaseAmountOf(input.cents);
       const order = orderOf(answer.parsed);
 
       // Everything the person is about to pay for, against what was asked, before the link leaves.
@@ -235,7 +270,7 @@ export function createOnrampClient(config: OnrampConfig, options: OnrampClientOp
       const bought = micros(order.purchaseAmount);
       const total = micros(order.paymentTotal);
       if (bought === null || total === null || bought !== input.cents * 10_000) throw new OnrampAnswerError('an order of another amount');
-      if (total > capCents * 10_000) throw new OnrampRefusal('over_cap', undefined, true);
+      if (total > capCents * 10_000) throw new OnrampRefusal('over_cap', 'total', true);
 
       const link = isRecord(answer.parsed) ? answer.parsed.paymentLink : undefined;
       if (!isRecord(link) || link.paymentLinkType !== 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' || typeof link.url !== 'string') throw new OnrampAnswerError('no embedded-order link');

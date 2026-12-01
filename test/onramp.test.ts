@@ -26,7 +26,7 @@ import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import { createOnrampClient, ONRAMP_LIVE_CAP_CENTS, ONRAMP_LIVE_DAY_CENTS, ONRAMP_TEST_CAP_CENTS, ONRAMP_TEST_DAY_CENTS, noOrderMade, OnrampRefusal, onrampCapCents, onrampDayCents, onrampConfigOf, onrampErrorName, purchaseCents, type OnrampConfig, type OnrampStatus } from '../src/services/onramp/client.js';
 import { onrampIdentityOf, onrampStoreOf, type OnrampStore } from '../src/services/onramp/config.js';
 import { rampVerifierOf, type RampClaim, type RampVerdict } from '../src/services/ramp/verifier.js';
-import { followOrder, freeSlot, migrateOnrampTables, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, settleSlot, sweepOrders, takeSlot, type OnrampSql } from '../src/services/onramp/store.js';
+import { followOrder, freeSlot, migrateOnrampTables, noRoom, ONRAMP_DAILY_ORDERS, ONRAMP_DAY_MS, ONRAMP_KEEP_MS, ONRAMP_REF_KEEP_MS, recordOrder, refOf, rowOf, settleSlot, sweepOrders, takeSlot, withholdSlot, type OnrampSql } from '../src/services/onramp/store.js';
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import { signedDelivery, testKey, type TestKey } from './fixtures/kyc/fakeCdpCustomers.js';
@@ -102,8 +102,10 @@ function memoryStore(): OnrampStore & { db: DatabaseSync } {
   return {
     db,
     ref: (identity) => Promise.resolve(refOf(sql, identity, NOW)),
+    noRoom: async (identity, cents, dayCents) => noRoom(sql, identity, cents, dayCents, NOW),
     take: async (identity, cents, dayCents) => takeSlot(sql, identity, cents, dayCents, NOW),
     settle: async (slot, totalCents, dayCents) => settleSlot(sql, slot, totalCents, dayCents, NOW),
+    withhold: async (slot) => withholdSlot(sql, slot),
     free: async (slot) => freeSlot(sql, slot),
     record: async (orderId, identity, ref, status) => recordOrder(sql, orderId, identity, ref, status, NOW),
     row: (orderId) => Promise.resolve(rowOf(sql, orderId)),
@@ -121,18 +123,31 @@ interface Seen {
 
 /** A fake Onramp: answers as CDP's reference says, with whatever a test changes. */
 function fakeOnramp() {
+  /** Orders made and read, the quotes before them, and everything. */
   const seen: Seen[] = [];
+  const quotes: Seen[] = [];
+  const all: Seen[] = [];
   const state = {
     status: 'ONRAMP_ORDER_STATUS_PENDING_VERIFICATION',
     order: {} as Record<string, unknown>,
     link: {} as Record<string, unknown>,
     reply: null as null | (() => Response),
+    /** A quote's pricing fields: without a change, the purchase with no fee. */
+    quote: {} as Record<string, unknown>,
+    quoteReply: null as null | (() => Response),
     id: () => ORDER,
   };
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status });
   const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
-    seen.push({ method: init?.method ?? 'GET', url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body, redirect: init?.redirect });
+    const call = { method: init?.method ?? 'GET', url: String(input), headers: (init?.headers ?? {}) as Record<string, string>, body, redirect: init?.redirect };
+    all.push(call);
+    if (body?.isQuote === true) {
+      quotes.push(call);
+      if (state.quoteReply) return Promise.resolve(state.quoteReply());
+      return Promise.resolve(json({ order: { paymentTotal: body.purchaseAmount, paymentSubtotal: body.purchaseAmount, paymentCurrency: 'USD', purchaseAmount: body.purchaseAmount, purchaseCurrency: 'USDC', fees: [], exchangeRate: '1', ...state.quote } }, 201));
+    }
+    seen.push(call);
     if (state.reply) return Promise.resolve(state.reply());
     const asked = seen.find((s) => s.method === 'POST')?.body ?? {};
     const order = {
@@ -154,7 +169,7 @@ function fakeOnramp() {
     if (init?.method === 'GET') return Promise.resolve(json({ order }));
     return Promise.resolve(json({ order, paymentLink: { url: LINK, paymentLinkType: 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER', ...state.link }, userAuthToken: 'auth-token-never-kept' }, 201));
   }) as typeof fetch;
-  return { seen, state, fetchFn };
+  return { seen, quotes, all, state, fetchFn };
 }
 
 function harness(opts: { env?: Partial<Env>; authority?: AuthorityCheck; verifier?: 'none' | ((c: RampClaim) => Promise<boolean>); deps?: Partial<OnrampRouteDeps> } = {}) {
@@ -230,7 +245,7 @@ describe('the flag', () => {
       expect((await t.status()).status).toBe(404);
       expect((await t.deliver({ orderId: ORDER })).status).toBe(404);
       expect((await t.send('/webhooks/cdp', null, { method: 'GET', token: null })).status).toBe(404);
-      expect(t.cdp.seen).toHaveLength(0);
+      expect(t.cdp.all).toHaveLength(0);
     }
   });
 
@@ -251,7 +266,7 @@ describe('the gate', () => {
     expect((await t.order({ account: TO })).status).toBe(401);
     expect(await harness({ authority: { status: 'not_found' } }).order()).toMatchObject({ status: 401, body: { reason: 'authority' } });
     expect(await harness({ env: { ENVIRONMENT: 'production' } }).order()).toMatchObject({ status: 401, body: { reason: 'chain' } });
-    expect(t.cdp.seen).toHaveLength(0);
+    expect(t.cdp.all).toHaveLength(0);
     expect((await t.order()).status).toBe(200);
     expect((await t.status()).status).toBe(200);
   });
@@ -265,7 +280,7 @@ describe('the gate', () => {
     for (const f of ['phoneNumber', 'email', 'ssnLast4', 'dateOfBirth']) expect(ONRAMP_REFUSED_FIELDS).toContain(f);
     expect(await t.order({ other: 'x' })).toMatchObject({ status: 400, body: { error: 'bad_request' } });
     expect((await t.send('/orders', JSON.stringify({ account: ACCOUNT, proof: 'x'.repeat(ONRAMP_MAX_BODY) }))).status).toBe(413);
-    expect(t.cdp.seen).toHaveLength(0);
+    expect(t.cdp.all).toHaveLength(0);
     expect(t.claims).toHaveLength(0);
   });
 
@@ -299,7 +314,7 @@ describe('the destination', () => {
     const t = harness({ verifier: 'none' });
     expect(await t.order()).toMatchObject({ status: 503, body: { error: 'destination_proof_unbuilt' } });
     expect(await t.order({ proof: undefined })).toMatchObject({ status: 503 });
-    expect(t.cdp.seen).toHaveLength(0);
+    expect(t.cdp.all).toHaveLength(0);
     expect(t.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_refs').get()).toEqual({ n: 0 });
   });
 
@@ -314,7 +329,7 @@ describe('the destination', () => {
     for (const v of ['yes', 1, {}]) expect((await harness({ verifier: () => Promise.resolve(v as unknown as boolean) }).order()).status).toBe(403);
     const broken = harness({ verifier: () => Promise.reject(new Error(`bad ${TO}`)) });
     expect(await broken.order()).toMatchObject({ status: 503, body: { error: 'onramp_unavailable' } });
-    for (const x of [no, broken]) expect(x.cdp.seen).toHaveLength(0);
+    for (const x of [no, broken]) expect(x.cdp.all).toHaveLength(0);
     expect(lines.join('\n')).not.toContain(TO);
     const named = harness({ verifier: () => Promise.reject(new RangeError(`bad ${TO}`)) });
     await named.order();
@@ -348,9 +363,9 @@ describe('the staging lane (0100 rule 5: the canonical account, for testing only
     for (const RAMP_CANONICAL_TEST of [undefined, 'false', 'TRUE', '1']) {
       const off = lane({ RAMP_CANONICAL_TEST });
       expect((await off.order({ destination: ACCOUNT, proof: undefined })).status).toBe(503);
-      expect(off.cdp.seen).toHaveLength(0);
+      expect(off.cdp.all).toHaveLength(0);
     }
-    expect(t.cdp.seen).toHaveLength(0);
+    expect(t.cdp.all).toHaveLength(0);
   });
 
   it('is refused under production and any other environment, whatever the flag says', async () => {
@@ -407,9 +422,9 @@ describe('an order', () => {
       const cdp = fakeOnramp();
       const client = createOnrampClient(config, { fetch: cdp.fetchFn });
       for (const partnerUserRef of ['user-1', 'Sandbox-1', ' sandbox-1', '']) {
-        await expect(client.create({ partnerUserRef, destination: TO, cents: 1000, paymentMethod: 'apple_pay' })).rejects.toThrow(/only test orders/);
+        for (const op of ['create', 'quote'] as const) await expect(client[op]({ partnerUserRef, destination: TO, cents: 1000, paymentMethod: 'apple_pay' })).rejects.toThrow(/only test orders/);
       }
-      expect(cdp.seen).toHaveLength(0);
+      expect(cdp.all).toHaveLength(0);
     }
     const t = harness({ env: { CDP_ONRAMP_LIVE: 'true' } });
     expect((await t.order()).body.test).toBe(true);
@@ -431,17 +446,17 @@ describe('an order', () => {
       expect(purchaseCents(v, 2500)).toBeNull();
       const t = harness();
       expect(await t.order({ purchaseAmount: v })).toMatchObject({ status: 400, body: { error: 'bad_amount' } });
-      expect(t.cdp.seen).toHaveLength(0);
+      expect(t.cdp.all).toHaveLength(0);
     }
     const t = harness();
     t.cdp.state.order = { paymentTotal: '25.000001', purchaseAmount: '24.50' };
-    expect(await t.order({ purchaseAmount: '24.50' })).toMatchObject({ status: 422, body: { error: 'over_cap' } });
+    expect(await t.order({ purchaseAmount: '24.50' })).toMatchObject({ status: 422, body: { error: 'over_cap', detail: 'total' } });
     expect(JSON.stringify(t.store.db.prepare('SELECT * FROM onramp_orders').all())).toBe('[]');
     const config: OnrampConfig = { apiKeyId: 'k', apiKeySecret: key.apiKeySecret, live: false, webhookSecrets: [] };
     for (const cents of [0, 99, 2501, 10.5, NaN, Infinity]) {
       const cdp = fakeOnramp();
-      await expect(createOnrampClient(config, { fetch: cdp.fetchFn }).create({ partnerUserRef: 'sandbox-1', destination: TO, cents, paymentMethod: 'apple_pay' })).rejects.toMatchObject({ code: 'over_cap' });
-      expect(cdp.seen).toHaveLength(0);
+      for (const op of ['create', 'quote'] as const) await expect(createOnrampClient(config, { fetch: cdp.fetchFn })[op]({ partnerUserRef: 'sandbox-1', destination: TO, cents, paymentMethod: 'apple_pay' })).rejects.toMatchObject({ code: 'over_cap', made: false });
+      expect(cdp.all).toHaveLength(0);
     }
   });
 
@@ -547,6 +562,197 @@ describe('an order', () => {
   });
 });
 
+describe('the quote before an order (the founder, 2026-12-01)', () => {
+  const kept = (t: ReturnType<typeof harness>) => JSON.stringify(['onramp_slots', 'onramp_orders'].map((n) => t.store.db.prepare(`SELECT * FROM ${n}`).all()));
+  const cents = (t: ReturnType<typeof harness>) => t.store.db.prepare('SELECT cents FROM onramp_slots ORDER BY rowid').all().map((r) => Number(r.cents));
+
+  it('is the same request as the order, after the proof, and says isQuote', async () => {
+    const t = harness();
+    expect((await t.order({ locale: 'en-US' })).status).toBe(200);
+    expect(t.cdp.all.map((s) => [s.method, s.url, s.body!.isQuote])).toEqual([true, false].map((q) => ['POST', 'https://api.cdp.coinbase.com/platform/v2/onramp/orders', q]));
+    expect({ ...t.cdp.quotes[0]!.body, isQuote: false }).toEqual(t.cdp.seen[0]!.body);
+    const no = harness({ verifier: () => Promise.resolve(false) });
+    expect([(await no.order()).status, no.cdp.all.length]).toEqual([403, 0]);
+  });
+
+  it('over the cap refuses, makes no order, holds no place and counts no money, however often', async () => {
+    const t = harness();
+    t.cdp.state.quote = { paymentTotal: '25.000001' };
+    for (let i = 0; i < 8; i++) {
+      const r = await t.order({ purchaseAmount: '24.50' });
+      expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([422, { ok: false, error: 'over_cap', detail: 'quote' }, null]);
+    }
+    expect([t.cdp.seen.length, t.cdp.quotes.length, kept(t)]).toEqual([0, 8, '[[],[]]']);
+    // The last cent of it is an order.
+    Object.assign(t.cdp.state, { quote: { paymentTotal: '25' }, order: { purchaseAmount: '24.50', paymentTotal: '25' } });
+    expect([(await t.order({ purchaseAmount: '24.50' })).status, cents(t)]).toEqual([200, [2500]]);
+  });
+
+  it('over what is left of the day refuses the same way, by the total with fees', async () => {
+    const t = harness();
+    t.cdp.state.id = () => crypto.randomUUID();
+    t.store.db.prepare('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)').run('old', (await onrampIdentityOf(t.env, ACCOUNT))!, 6_450, NOW - 60_000);
+    // The purchase fits and its fees do not, by a millionth of a dollar, which counts a cent.
+    t.cdp.state.quote = { paymentTotal: '10.500001' };
+    const r = await t.order();
+    expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([429, { ok: false, error: 'daily_limit', detail: 'amount' }, '86340']);
+    expect([t.cdp.seen.length, cents(t)]).toEqual([0, [6_450]]);
+    t.cdp.state.quote = { paymentTotal: '10.50' };
+    expect([(await t.order()).status, cents(t)]).toEqual([200, [6_450, 1_050]]);
+    // Nothing is left: no proof spent and no quote asked.
+    const before = [t.cdp.all.length, t.claims.length];
+    expect((await t.order({ purchaseAmount: '1' })).body.detail).toBe('amount');
+    expect([t.cdp.all.length, t.claims.length]).toEqual(before);
+  });
+
+  it('two at once pass on no same dollar: the total quoted is taken in one step', async () => {
+    const t = harness();
+    t.cdp.state.id = () => crypto.randomUUID();
+    t.cdp.state.quote = { paymentTotal: '25' };
+    t.cdp.state.order = { purchaseAmount: '20', paymentTotal: '25' };
+    const real = t.store.take.bind(t.store);
+    let release = () => undefined as void;
+    const all = new Promise<void>((r) => (release = r));
+    const take = vi.spyOn(t.store, 'take').mockImplementation(async (...a) => (await all, real(...a)));
+    const orders = Promise.all(Array.from({ length: 5 }, () => t.order({ purchaseAmount: '20' })));
+    // All five are quoted while the day is empty.
+    await vi.waitFor(() => expect(t.cdp.quotes).toHaveLength(5));
+    await vi.waitFor(() => expect(take).toHaveBeenCalledTimes(5));
+    expect([t.cdp.seen.length, cents(t)]).toEqual([0, []]);
+    release();
+    expect((await orders).map((r) => r.status).sort()).toEqual([200, 200, 200, 429, 429]);
+    expect([t.cdp.seen.length, cents(t)]).toEqual([3, [2500, 2500, 2500]]);
+  });
+
+  it('that fails, is missing or is not one refuses the order at no cost', async () => {
+    const answer = (body: unknown, status = 201) => () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
+    const good = { paymentTotal: '10.50', paymentCurrency: 'USD', purchaseAmount: '10.00', purchaseCurrency: 'USDC' };
+    const cases: [string, number, () => Response][] = [
+      ['no answer', 503, () => { throw new TypeError('network'); }],
+      ['empty', 503, answer('')],
+      ['no JSON', 503, answer('<html>')],
+      ['no order', 503, answer({})],
+      ['null', 503, answer('null')],
+      ['a list', 503, answer({ order: [good] })],
+      ...[500, 503, 408, 409, 401, 404, 307].map((s): [string, number, () => Response] => [String(s), 503, answer({ errorType: 'x' }, s)]),
+      ['refused', 422, answer({ errorType: 'guest_region_forbidden' }, 400)],
+      ['a person limit', 422, answer({ errorType: 'guest_transaction_limit' }, 429)],
+      ['a rate limit', 503, answer({ errorType: 'rate_limit_exceeded' }, 429)],
+      ...Object.entries({ paymentTotal: [undefined, null, 10.5, '', '-1', '1e1', 'NaN', '1,000', '10.5000001', '9999999'], paymentCurrency: [undefined, 'EUR', 1], purchaseAmount: [undefined, 10, '10.01', '9.99'], purchaseCurrency: [undefined, 'ETH'], destinationAddress: ['0x2222222222222222222222222222222222222222', 7], destinationNetwork: ['ethereum'], partnerUserRef: ['sandbox-other'] }).flatMap(([k, vs]) => vs.map((v): [string, number, () => Response] => [`${k} ${String(v)}`, 503, answer({ order: { ...good, [k]: v } })])),
+      ['a quote with a link', 503, answer({ order: good, paymentLink: { url: LINK, paymentLinkType: 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' } })],
+    ];
+    for (const [name, status, reply] of cases) {
+      const t = harness();
+      t.cdp.state.quoteReply = reply;
+      const r = await t.order();
+      expect([name, r.status, r.body.ok, t.cdp.seen.length, t.cdp.quotes.length, kept(t)]).toEqual([name, status, false, 0, 1, '[[],[]]']);
+      expect(JSON.stringify(r.body)).not.toContain('pay.coinbase');
+    }
+    const t = harness();
+    t.cdp.state.quoteReply = answer({ order: good, paymentLink: null });
+    expect((await t.order()).status).toBe(200);
+    // All the rest of a quote that agrees is taken too.
+    t.cdp.state.quoteReply = answer({ order: { ...good, orderId: ORDER, status: 'x', destinationAddress: TO.toUpperCase().replace('0X', '0x'), destinationNetwork: 'base' } });
+    t.cdp.state.id = () => crypto.randomUUID();
+    expect((await t.order()).status).toBe(200);
+  });
+
+  it('does not stand in for the order: its own total is checked against the cap and the day', async () => {
+    const t = harness();
+    t.cdp.state.id = () => crypto.randomUUID();
+    t.cdp.state.quote = { paymentTotal: '24' };
+    t.cdp.state.order = { purchaseAmount: '20', paymentTotal: '25.01' };
+    expect([(await t.order({ purchaseAmount: '20' })).body, cents(t)]).toEqual([{ ok: false, error: 'over_cap', detail: 'total' }, [0]]);
+    t.cdp.state.order = { purchaseAmount: '20', paymentTotal: '24.50' };
+    expect([(await t.order({ purchaseAmount: '20' })).status, cents(t)]).toEqual([200, [0, 2450]]);
+    // The price fell: the quoted total counts.
+    t.cdp.state.order = { purchaseAmount: '20', paymentTotal: '21' };
+    expect([(await t.order({ purchaseAmount: '20' })).status, cents(t)]).toEqual([200, [0, 2450, 2400]]);
+    // A quote under the purchase reserves the purchase.
+    t.cdp.state.quote = { paymentTotal: '1' };
+    t.cdp.state.order = { purchaseAmount: '20', paymentTotal: '20' };
+    const take = vi.spyOn(t.store, 'take');
+    await t.order({ purchaseAmount: '20' });
+    expect(take.mock.lastCall![1]).toBe(2000);
+  });
+
+  it('is bounded by the limiter of the route alone: refusals cost no place', async () => {
+    const t = harness({ env: { ONRAMP_WRITE_RL: limiter(() => false) } });
+    expect([(await t.order()).status, t.cdp.all.length]).toEqual([429, 0]);
+  });
+});
+
+describe('a withheld order (the founder, 2026-12-01)', () => {
+  const cents = (t: ReturnType<typeof harness>) => t.store.db.prepare('SELECT cents FROM onramp_slots ORDER BY rowid').all().map((r) => Number(r.cents));
+  const WITHHELD = '999e4567-e89b-12d3-a456-426614174000';
+  const SECRET_LINK = 'https://pay.coinbase.com/v2/api-onramp/embedded?sessionToken=withheld';
+
+  for (const over of ['total', 'cap'] as const) {
+    it(`over the ${over === 'cap' ? 'cap' : 'day'} keeps its place and counts no money, and no path gives its link`, async () => {
+      const t = harness();
+      const prior = over === 'total' ? 6_500 : 0;
+      if (prior) t.store.db.prepare('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)').run('old', (await onrampIdentityOf(t.env, ACCOUNT))!, prior, NOW - 1000);
+      const before = prior ? [prior] : [];
+      Object.assign(t.cdp.state, { id: () => WITHHELD, order: { paymentTotal: over === 'cap' ? '25.01' : '10.01' }, link: { url: SECRET_LINK } });
+      const answers: unknown[] = [];
+      const r = await t.order();
+      answers.push(r.body);
+      expect(r.body).toEqual({ ok: false, error: over === 'cap' ? 'over_cap' : 'daily_limit', detail: 'total' });
+      expect(cents(t)).toEqual([...before, 0]);
+      // A status read of it answers as an unknown order's, and asks Coinbase nothing: it has no row.
+      const asked = t.cdp.all.length;
+      const read = await t.status({ orderId: WITHHELD });
+      answers.push(read.body);
+      expect([read.status, t.cdp.all.length]).toEqual([404, asked]);
+      const told = await t.deliver({ orderId: WITHHELD, eventType: 'onramp.transaction.updated', paymentLink: { url: SECRET_LINK } });
+      answers.push(told.body);
+      expect([told.body, t.cdp.all.length]).toEqual([{ ok: true, applied: false }, asked]);
+      answers.push((await t.send('/link', { account: ACCOUNT }, { token: fx.fast })).body);
+      // Asked again, under the same reference, it is quoted and made anew with a place of its own; its dollars are free for it.
+      Object.assign(t.cdp.state, { id: () => ORDER, order: {}, link: {} });
+      t.cdp.state.order = { paymentTotal: '10' };
+      const again = await t.order();
+      answers.push(again.body);
+      expect([again.status, again.body.orderId, again.body.paymentLink]).toEqual([200, ORDER, `${LINK}&useApplePaySandbox=true`]);
+      expect(t.cdp.seen.filter((s) => s.method === 'POST').map((s) => s.body!.partnerUserRef)).toEqual(Array(2).fill(t.cdp.seen[0]!.body!.partnerUserRef));
+      expect(cents(t)).toEqual([...before, 0, 1000]);
+      const everything = JSON.stringify([answers, lines, ['onramp_refs', 'onramp_orders', 'onramp_slots'].map((n) => t.store.db.prepare(`SELECT * FROM ${n}`).all())]);
+      for (const never of ['sessionToken=withheld', WITHHELD]) expect(everything).not.toContain(never);
+    });
+  }
+
+  it('given again by Coinbase for a later request, its link leaves only once counted', async () => {
+    const t = harness();
+    t.cdp.state.order = { paymentTotal: '25.01' };
+    await t.order();
+    // The same order id and link, now under the cap: it is a place and dollars of its own before it leaves.
+    t.cdp.state.order = { paymentTotal: '11' };
+    expect([(await t.order()).status, cents(t)]).toEqual([200, [0, 1100]]);
+  });
+
+  it('counts among the six', async () => {
+    const t = harness();
+    t.cdp.state.id = () => crypto.randomUUID();
+    t.cdp.state.order = { paymentTotal: '25.01' };
+    for (let i = 0; i < 6; i++) expect((await t.order()).status).toBe(422);
+    expect([(await t.order()).body.detail, t.cdp.seen.length, cents(t)]).toEqual(['orders', 6, [0, 0, 0, 0, 0, 0]]);
+  });
+
+  it('happens once to a place still open: one settled keeps its dollars, and one withheld settles no more', () => {
+    const { sql, db } = sqlite();
+    const a = takeSlot(sql, ALICE, 1000, 75_000, 1000) as { slot: string };
+    expect(settleSlot(sql, a.slot, 1100, 75_000, 1000)).toEqual({ settled: true });
+    withholdSlot(sql, a.slot);
+    freeSlot(sql, a.slot);
+    for (const cents of [1100, 75_000]) expect(() => settleSlot(sql, a.slot, cents, 75_000, 1000)).toThrow(/no such place/);
+    const b = takeSlot(sql, ALICE, 1000, 75_000, 1000) as { slot: string };
+    withholdSlot(sql, b.slot);
+    expect(() => settleSlot(sql, b.slot, 1000, 75_000, 1000)).toThrow(/no such place/);
+    freeSlot(sql, b.slot);
+    expect(db.prepare('SELECT cents FROM onramp_slots ORDER BY rowid').all()).toEqual([{ cents: 1100 }, { cents: 0 }]);
+  });
+});
+
 describe('a status', () => {
   it('answers the owner alone, and asks Coinbase only for the owner', async () => {
     const t = harness();
@@ -622,7 +828,7 @@ describe('the orders of a day', () => {
     for (let i = 0; i < 6; i++) expect((await t.order()).status).toBe(200);
     const r = await t.order();
     expect([r.status, r.body, r.headers.get('retry-after')]).toEqual([429, { ok: false, error: 'daily_limit', detail: 'orders' }, '86400']);
-    expect([t.cdp.seen.length, t.claims.length, counted(t)]).toEqual([6, 6, 6]);
+    expect([t.cdp.seen.length, t.cdp.quotes.length, t.claims.length, counted(t)]).toEqual([6, 6, 6, 6]);
     expect(t.store.db.prepare('SELECT DISTINCT identity FROM onramp_slots').all()).toEqual([{ identity: await onrampIdentityOf(t.env, ACCOUNT) }]);
     expect(JSON.parse(lines.at(-1)!)).toEqual({ kind: 'onramp', op: 'create', refused: 'daily_limit', detail: 'orders' });
     // A read still answers.
@@ -656,7 +862,7 @@ describe('the orders of a day', () => {
     for (const live of [undefined, null, 'true', 1, {}]) expect(onrampDayCents({ live: live as unknown as boolean })).toBe(7_500);
   });
 
-  it('hold the day to the last cent, on the purchase before Coinbase is asked and on the card total before the link', async () => {
+  it('hold the day to the last cent, before Coinbase is asked and on the card total before the link', async () => {
     const run = async (amounts: [string, string][]) => {
       const t = unique(harness());
       const said: unknown[] = [];
@@ -675,9 +881,9 @@ describe('the orders of a day', () => {
     expect(await run([full, full, ['24', '25.00']])).toEqual({ said: [200, 200, 200], asked: 3, held: [2500, 2500, 2500], rows: 3 });
     expect(await run([full, full, ['24', '25'], ['1', '1']])).toEqual({ said: [200, 200, 200, no], asked: 3, held: [2500, 2500, 2500], rows: 3 });
     expect(await run([full, full, ['23', '24'], ['1', '1.00']])).toEqual({ said: [200, 200, 200, 200], asked: 4, held: [2500, 2500, 2400, 100], rows: 4 });
-    // Its purchase fits and its total does not, by a cent or by a millionth of a dollar: withheld, no row, its purchase kept.
-    for (const total of ['1.01', '1.000001']) expect(await run([full, full, ['23', '24'], ['1', total]])).toEqual({ said: [200, 200, 200, withheld], asked: 4, held: [2500, 2500, 2400, 100], rows: 3 });
-    // A total under the purchase counts the purchase, whatever Coinbase says.
+    // Its quote fits and its total does not, by a cent or by a millionth of a dollar: withheld, no row, its place kept and no dollars, so the same purchase fits after.
+    for (const total of ['1.01', '1.000001']) expect(await run([full, full, ['23', '24'], ['1', total], ['1', '1']])).toEqual({ said: [200, 200, 200, withheld, 200], asked: 5, held: [2500, 2500, 2400, 0, 100], rows: 4 });
+    // A total under the quote counts the quote, whatever Coinbase says.
     for (const total of ['23.99', '0', '0.00']) expect(await run([full, full, ['24', total], ['1', '1'], ['1', '1']])).toEqual({ said: [200, 200, 200, 200, no], asked: 4, held: [2500, 2500, 2400, 100], rows: 4 });
     // Too large for what is left, where a smaller one fits.
     expect(await run([full, full, ['10', '10.50'], ['20', '21'], ['13', '14']])).toEqual({ said: [200, 200, 200, no, 200], asked: 4, held: [2500, 2500, 1050, 1400], rows: 4 });
@@ -707,19 +913,19 @@ describe('the orders of a day', () => {
     expect((await all).map((r) => r.status).sort()).toEqual([200, 200, 200, 429, 429]);
     expect(held(t)).toEqual([2100, 2100, 2100]);
 
-    // Three whose purchases fit and whose totals do not: one settles, and what the withheld keep leaves room for no other.
+    // Three whose quotes fit and whose totals do not: the first is withheld, and its dollars leave room for the other two.
     const u = unique(harness());
     u.cdp.state.order = { purchaseAmount: '24.50', paymentTotal: '25' };
     u.store.db.prepare('INSERT INTO onramp_slots (slot, identity, cents, taken_at) VALUES (?, ?, ?, ?)').run('old', (await onrampIdentityOf(u.env, ACCOUNT))!, 100, NOW - 5000);
     const three = await Promise.all([1, 2, 3].map(() => u.order({ purchaseAmount: '24.50' })));
-    expect(three.map((r) => r.status).sort()).toEqual([200, 429, 429]);
-    expect(held(u).sort()).toEqual([100, 2450, 2450, 2500]);
-    expect(u.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()).toEqual({ n: 1 });
+    expect(three.map((r) => r.status).sort()).toEqual([200, 200, 429]);
+    expect(held(u).sort((x, y) => x - y)).toEqual([0, 100, 2500, 2500]);
+    expect(u.store.db.prepare('SELECT COUNT(*) AS n FROM onramp_orders').get()).toEqual({ n: 2 });
     const withheld = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.detail === 'total');
-    expect(withheld).toEqual(Array(2).fill({ kind: 'onramp', op: 'create', refused: 'daily_limit', detail: 'total' }));
+    expect(withheld).toEqual(Array(1).fill({ kind: 'onramp', op: 'create', refused: 'daily_limit', detail: 'total' }));
   });
 
-  it('leave the link here when the total cannot be settled, and count the purchase', async () => {
+  it('leave the link here when the total cannot be settled, and count the quote', async () => {
     const t = unique(harness());
     vi.spyOn(t.store, 'settle').mockRejectedValueOnce(new Error('down'));
     const r = await t.order();
@@ -735,16 +941,27 @@ describe('the orders of a day', () => {
     expect((await t.order()).status).toBe(503);
   });
 
-  it('keep the purchase of an order of unknown fate, and free the dollars of one surely not made', async () => {
-    for (const [status, dollars] of [[500, [1000]], [408, [1000]], [409, [1000]], [400, []]] as const) {
+  it('keep the quoted total of an order of unknown fate, and free the dollars of one surely not made or withheld over the cap', async () => {
+    for (const [status, dollars] of [[500, [1031]], [408, [1031]], [409, [1031]], [400, []]] as const) {
       const t = unique(harness());
+      t.cdp.state.quote = { paymentTotal: '10.301' };
       t.cdp.state.reply = () => new Response('{"errorType":"x"}', { status });
       await t.order();
       expect([status, held(t)]).toEqual([status, dollars]);
     }
+    // No answer, a redirect, an answer that is not the order asked for: its fate, or what it says, is not known.
+    for (const change of [{ reply: () => { throw new TypeError('network'); } }, { reply: () => new Response(null, { status: 307 }) }, { order: { destinationNetwork: 'ethereum' } }, { order: { paymentTotal: 'x' } }, { link: { url: 'http://pay.coinbase.com/x' } }]) {
+      const t = unique(harness());
+      Object.assign(t.cdp.state, { quote: { paymentTotal: '10.301' } }, change);
+      expect([(await t.order()).status, held(t)]).toEqual([503, [1031]]);
+    }
     const over = unique(harness());
     over.cdp.state.order = { paymentTotal: '25.01' };
-    expect([(await over.order()).status, held(over)]).toEqual([422, [1000]]);
+    const r = await over.order();
+    expect([r.status, r.body, held(over)]).toEqual([422, { ok: false, error: 'over_cap', detail: 'total' }, [0]]);
+    // When even that cannot be written, the dollars stay, and nothing is answered but the refusal.
+    vi.spyOn(over.store, 'withhold').mockRejectedValueOnce(new Error('down'));
+    expect([(await over.order()).body.error, held(over), lines.some((l) => l === JSON.stringify({ kind: 'onramp', op: 'withhold', error: 'Error' }))]).toEqual(['over_cap', [0, 1000], true]);
   });
 
   it('follow the mode of the plane now: what a person spent in the other one counts', () => {
@@ -763,8 +980,8 @@ describe('the orders of a day', () => {
     const { sql: turned, db } = sqlite();
     const p = place(turned, ALICE, 1000, 7_000) as { slot: string };
     expect(settleSlot(turned, p.slot, 7_400, ONRAMP_TEST_DAY_CENTS, 1000)).toEqual({ settled: true });
-    expect(() => settleSlot(turned, p.slot, 7_501, ONRAMP_TEST_DAY_CENTS, 1000)).toThrow();
-    expect(db.prepare('SELECT cents FROM onramp_slots').get()).toEqual({ cents: 7_400 });
+    expect(() => settleSlot(turned, (place(turned, BOB, 1000, 7_000) as { slot: string }).slot, 7_501, ONRAMP_TEST_DAY_CENTS, 1000)).toThrow();
+    expect(db.prepare('SELECT cents FROM onramp_slots WHERE slot = ?').get(p.slot)).toEqual({ cents: 7_400 });
   });
 
   it('take whole cents within the day only, so no odd number compares as fitting', () => {
@@ -791,7 +1008,8 @@ describe('the orders of a day', () => {
     // One that ended its day while Coinbase was answering is no reason to withhold.
     place(sql, BOB, 1000, 50_000);
     const p = place(sql, BOB, 1000 + DAY - 1, 25_000) as { slot: string };
-    expect(settleSlot(sql, p.slot, 25_001, LIVE, 1000 + DAY - 1)).toEqual({ retryAt: 1000 + DAY });
+    const early = place(sql, BOB, 1000 + DAY - 1, 0) as { slot: string };
+    expect(settleSlot(sql, early.slot, 1, LIVE, 1000 + DAY - 1)).toEqual({ retryAt: 1000 + DAY });
     expect(settleSlot(sql, p.slot, 25_001, LIVE, 1000 + DAY)).toEqual({ settled: true });
     sweepOrders(sql, 1000 + DAY);
     // Past its own day, not swept, its room may be another's: it settles no more.
@@ -800,8 +1018,9 @@ describe('the orders of a day', () => {
     expect(() => settleSlot(stale, old.slot, 20_000, LIVE, 1000 + DAY)).toThrow(/no such place/);
     expect(settleSlot(stale, old.slot, 20_000, LIVE, 1000 + DAY - 1)).toEqual({ settled: true });
     // A clock set back moves no place back.
-    expect(settleSlot(sql, p.slot, 25_001, LIVE, 5)).toEqual({ settled: true });
-    expect(db.prepare('SELECT taken_at, cents FROM onramp_slots WHERE slot = ?').get(p.slot)).toEqual({ taken_at: 1000 + DAY, cents: 25_001 });
+    const back = place(sql, BOB, 1000 + DAY, 100) as { slot: string };
+    expect(settleSlot(sql, back.slot, 101, LIVE, 5)).toEqual({ settled: true });
+    expect(db.prepare('SELECT taken_at, cents FROM onramp_slots WHERE slot = ?').get(back.slot)).toEqual({ taken_at: 1000 + DAY, cents: 101 });
   });
 
   it('say a withheld order apart, and when its total has room', () => {
@@ -810,12 +1029,15 @@ describe('the orders of a day', () => {
     // The purchase fits when the first is gone; with its fees it does not.
     expect(place(sql, ALICE, 2000, 24_500)).toEqual({ over: 'amount', retryAt: 1000 + ONRAMP_DAY_MS });
     const p = place(sql, ALICE, 1000 + ONRAMP_DAY_MS, 24_500) as { slot: string };
-    expect(settleSlot(sql, p.slot, 25_000, LIVE, 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: 1002 + ONRAMP_DAY_MS });
-    expect(db.prepare('SELECT cents, taken_at FROM onramp_slots WHERE slot = ?').get(p.slot)).toEqual({ cents: 24_500, taken_at: 1000 + ONRAMP_DAY_MS });
+    // Withheld it counts nothing, so its total has room as soon as the next place goes.
+    expect(settleSlot(sql, p.slot, 25_000, LIVE, 1000 + ONRAMP_DAY_MS)).toEqual({ retryAt: 1001 + ONRAMP_DAY_MS });
+    expect(db.prepare('SELECT cents, taken_at FROM onramp_slots WHERE slot = ?').get(p.slot)).toEqual({ cents: 0, taken_at: 1000 + ONRAMP_DAY_MS });
+    expect(place(sql, ALICE, 1001 + ONRAMP_DAY_MS, 25_000)).toHaveProperty('slot');
     // By its total, where its purchase would have room sooner.
-    for (const [i, cents] of [24_500, 15_800, 10_000].entries()) place(sql, BOB, 1000 + i, cents);
+    for (const [i, cents] of [400, 25_000, 24_900].entries()) place(sql, BOB, 1000 + i, cents);
     const q = place(sql, BOB, 2000, 24_500) as { slot: string };
-    expect(settleSlot(sql, q.slot, 25_000, LIVE, 2000)).toEqual({ retryAt: 1001 + ONRAMP_DAY_MS });
+    expect(settleSlot(sql, q.slot, 25_200, LIVE, 2000)).toEqual({ retryAt: 1001 + ONRAMP_DAY_MS });
+    expect(place(sql, BOB, 2001, 24_700)).toHaveProperty('slot');
   });
 
   it('say when both limits leave room again', () => {
@@ -868,7 +1090,7 @@ describe('the orders of a day', () => {
     expect([(await unmade.order()).status, counted(unmade)]).toEqual([503, 0]);
     // A key that cannot be read: nothing was sent.
     const badKey = harness({ env: { CDP_ONRAMP_API_KEY_SECRET: 'not-a-key' } });
-    expect([(await badKey.order()).status, counted(badKey), badKey.cdp.seen.length]).toEqual([503, 0, 0]);
+    expect([(await badKey.order()).status, counted(badKey), badKey.cdp.all.length]).toEqual([503, 0, 0]);
     // A card declined, a link left unpaid: counted.
     for (let i = 0; i < 6; i++) expect((await t.order()).status).toBe(200);
     t.store.db.prepare(`UPDATE onramp_orders SET status = 'failed'`).run();
@@ -876,7 +1098,8 @@ describe('the orders of a day', () => {
   });
 
   it('are ended before the answer, by work the Worker is kept alive for', async () => {
-    const t = unique(harness({ verifier: () => Promise.resolve(false) }));
+    const t = unique(harness());
+    t.cdp.state.reply = () => new Response('{"errorType":"guest_region_forbidden"}', { status: 400 });
     const free = t.store.free.bind(t.store);
     let release = () => undefined as void;
     const gate = new Promise<void>((r) => (release = r));
@@ -896,27 +1119,33 @@ describe('the orders of a day', () => {
     expect([ended, answered, counted(t)]).toEqual([false, false, 1]);
     release();
     expect([await kept[0], counted(t)]).toEqual([undefined, 0]);
-    expect((await answer).status).toBe(403);
+    expect((await answer).status).toBe(422);
   });
 
-  it('say when the next place is free at the latest', async () => {
+  it('say when there is room, in whole seconds and never under one', async () => {
     for (const [inMs, said] of [[90_500, '91'], [1, '1'], [-5_000, '1']] as const) {
       const t = harness();
       vi.spyOn(t.store, 'take').mockResolvedValue({ over: 'orders', retryAt: NOW + inMs });
       expect((await t.order()).headers.get('retry-after')).toBe(said);
+      expect(t.cdp.seen).toHaveLength(0);
     }
   });
 
   it('count when the place cannot be given back, and refuse when it cannot be taken', async () => {
-    const t = unique(harness({ verifier: () => Promise.resolve(false) }));
+    const t = unique(harness());
+    t.cdp.state.reply = () => new Response('{}', { status: 400 });
     vi.spyOn(t.store, 'free').mockRejectedValue(new Error('down'));
-    expect((await t.order()).status).toBe(403);
+    expect((await t.order()).status).toBe(422);
     expect(counted(t)).toBe(1);
     expect(lines.at(-1)).toBe(JSON.stringify({ kind: 'onramp', op: 'free', error: 'Error' }));
     const shut = harness();
     vi.spyOn(shut.store, 'take').mockRejectedValue(new Error('down'));
     expect((await shut.order()).status).toBe(503);
     expect(shut.cdp.seen).toHaveLength(0);
+    // Nor asked for a quote when the day cannot be read.
+    const blind = harness();
+    vi.spyOn(blind.store, 'noRoom').mockRejectedValue(new Error('down'));
+    expect([(await blind.order()).status, blind.cdp.all.length, blind.claims.length]).toEqual([503, 0, 0]);
   });
 
   it('are of the 24 hours before, to the millisecond, and no midnight resets them', () => {
@@ -959,7 +1188,7 @@ describe('what is kept', () => {
     const tables = t.store.db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name`).all() as { name: string }[];
     expect(tables.map((x) => x.name)).toEqual(['onramp_orders', 'onramp_refs', 'onramp_slots']);
     const columns = (n: string) => (t.store.db.prepare(`PRAGMA table_info(${n})`).all() as { name: string }[]).map((c) => c.name);
-    expect([columns('onramp_slots'), columns('onramp_refs'), columns('onramp_orders')]).toEqual([['slot', 'identity', 'cents', 'taken_at'], ['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
+    expect([columns('onramp_slots'), columns('onramp_refs'), columns('onramp_orders')]).toEqual([['slot', 'identity', 'cents', 'taken_at', 'open'], ['identity', 'ref', 'asked_at'], ['order_id', 'identity', 'ref', 'status', 'created_at', 'updated_at']]);
     const rows = JSON.stringify(tables.map((x) => t.store.db.prepare(`SELECT * FROM ${x.name}`).all()));
     for (const text of [rows, lines.join('\n')]) {
       for (const v of [TO, '10.50', 'pay.coinbase', 'sessionToken', 'auth-token', IP, ACCOUNT.slice(2), '0xabc']) expect(text.toLowerCase()).not.toContain(v.toLowerCase());
@@ -1056,8 +1285,19 @@ describe('OnrampDO', () => {
     expect(await store.settle(first, 25_000, 75_000)).toEqual({ settled: true });
     expect(takenAt()).toBeGreaterThanOrEqual(before + 60_000);
     expect(await store.settle((places[1] as { slot: string }).slot, 10_001, 75_000)).toHaveProperty('retryAt');
-    await store.free((places[0] as { slot: string }).slot);
-    expect(await store.take(BOB, 25_000, 75_000)).toHaveProperty('slot');
+    // A settled place is not given back, nor withheld; one still open is, its place kept.
+    const cents = () => db.prepare("SELECT cents FROM onramp_slots WHERE identity = ? ORDER BY rowid").all(BOB).map((r) => Number(r.cents));
+    await store.free(first);
+    await store.withhold(first);
+    expect(cents()).toEqual([25_000, 0, 10_000, 10_000, 10_000, 10_000]);
+    await store.withhold((places[2] as { slot: string }).slot);
+    expect(cents()).toEqual([25_000, 0, 0, 10_000, 10_000, 10_000]);
+    expect(await store.noRoom(BOB, 20_000, 75_000)).toMatchObject({ over: 'orders' });
+    await store.free((places[3] as { slot: string }).slot);
+    expect(await store.noRoom(BOB, 30_001, 75_000)).toMatchObject({ over: 'amount' });
+    expect(await store.noRoom(BOB, 30_000, 75_000)).toBeNull();
+    expect(cents()).toHaveLength(5);
+    expect(await store.take(BOB, 30_000, 75_000)).toHaveProperty('slot');
     db.prepare('UPDATE onramp_slots SET taken_at = 0').run();
     alarm = null;
     await object.alarm();

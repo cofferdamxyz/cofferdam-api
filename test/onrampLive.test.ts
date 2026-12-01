@@ -36,13 +36,19 @@ beforeAll(async () => {
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 
-function plane(env: Partial<Env>, total = '10.5', settles = Infinity) {
+function plane(env: Partial<Env>, total = '10.5', settles = Infinity, quoted?: string) {
+  const quotes: Record<string, unknown>[] = [];
+  const withheld: string[] = [];
   const days: [number, number][] = [];
   const sent: Record<string, unknown>[] = [];
   const rows = new Map<string, OnrampRow>();
   const claims: RampClaim[] = [];
   const fetchFn = ((_u: string, init: RequestInit) => {
     const body = typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
+    if (body?.isQuote) {
+      quotes.push(body);
+      return Promise.resolve(new Response(JSON.stringify({ order: { paymentTotal: quoted ?? body.purchaseAmount, paymentCurrency: 'USD', purchaseAmount: body.purchaseAmount, purchaseCurrency: 'USDC' } }), { status: 201 }));
+    }
     if (body) sent.push(body);
     const order = { orderId: ORDER, status: 'ONRAMP_ORDER_STATUS_PENDING_PAYMENT', paymentTotal: total, paymentCurrency: 'USD', purchaseAmount: body?.purchaseAmount, purchaseCurrency: 'USDC', destinationAddress: TO, destinationNetwork: 'base', partnerUserRef: sent[0]?.partnerUserRef };
     return Promise.resolve(new Response(JSON.stringify({ order, paymentLink: { url: LINK, paymentLinkType: 'PAYMENT_LINK_TYPE_EMBEDDED_ORDER' } }), { status: 200 }));
@@ -54,8 +60,10 @@ function plane(env: Partial<Env>, total = '10.5', settles = Infinity) {
     replayStore: () => null,
     store: () => ({
       ref: () => Promise.resolve('r-1'),
+      noRoom: () => Promise.resolve(null),
       take: (_identity, cents, dayCents) => (days.push([cents, dayCents]), Promise.resolve({ slot: 's' })),
       settle: (_slot, totalCents, dayCents) => (days.push([totalCents, dayCents]), Promise.resolve(totalCents > settles ? { retryAt: Date.now() } : { settled: true })),
+      withhold: (slot) => (withheld.push(slot), Promise.resolve()),
       free: () => Promise.resolve(),
       record: (id, identity, ref, status) => Promise.resolve(void rows.set(id, { identity, ref, status })),
       row: (id) => Promise.resolve(rows.get(id) ?? null),
@@ -70,7 +78,7 @@ function plane(env: Partial<Env>, total = '10.5', settles = Infinity) {
     const res = await app.request(`https://cofferdam.xyz/v1/onramp${path}`, { method: 'POST', body: JSON.stringify(body) }, full);
     return (await res.json()) as Record<string, unknown>;
   };
-  return { sent, rows, claims, days, order: (purchaseAmount = '10') => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount, paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
+  return { sent, quotes, withheld, rows, claims, days, order: (purchaseAmount = '10') => send('/orders', { account: ACCOUNT, destination: TO, proof: {}, purchaseAmount, paymentMethod: 'google_pay' }), status: () => send('/orders/status', { account: ACCOUNT, orderId: ORDER }) };
 }
 
 describe('a production plane', () => {
@@ -87,20 +95,27 @@ describe('a production plane', () => {
     const live = { CDP_ONRAMP_LIVE: 'true' };
     expect(await plane(live, '250').order('249.99')).toMatchObject({ ok: true });
     expect(await plane(live, '250').order('250')).toMatchObject({ ok: true });
-    expect(await plane(live, '250.000001').order('250')).toEqual({ ok: false, error: 'over_cap' });
+    const made = plane(live, '250.000001');
+    expect(await made.order('250')).toEqual({ ok: false, error: 'over_cap', detail: 'total' });
+    expect(made.withheld).toEqual(['s']);
+    for (const [env, quoted, buy] of [[live, '250.000001', '250'], [{}, '25.01', '25']] as const) {
+      const quotedOver = plane(env, buy, Infinity, quoted);
+      expect(await quotedOver.order(buy)).toEqual({ ok: false, error: 'over_cap', detail: 'quote' });
+      expect([quotedOver.quotes.length, quotedOver.sent.length, quotedOver.days.length, quotedOver.withheld.length]).toEqual([1, 0, 0, 0]);
+    }
     const over = plane(live, '250');
     expect(await over.order('250.01')).toEqual({ ok: false, error: 'bad_amount' });
-    expect(over.sent).toHaveLength(0);
+    expect([over.sent.length, over.quotes.length]).toEqual([0, 0]);
     expect(await plane({}, '25').order('25')).toMatchObject({ ok: true, test: true });
-    expect(await plane({}, '25.01').order('25')).toEqual({ ok: false, error: 'over_cap' });
+    expect(await plane({}, '25.01').order('25')).toEqual({ ok: false, error: 'over_cap', detail: 'total' });
     expect(await plane({}, '25').order('25.01')).toEqual({ ok: false, error: 'bad_amount' });
   });
 
-  it('counts the day to US$750 with it and to US$75 without it, the purchase then the card total', async () => {
+  it('counts the day to US$750 with it and to US$75 without it, the quoted total then the order\'s', async () => {
     for (const [env, day] of [[{ CDP_ONRAMP_LIVE: 'true' }, 75_000], [{}, 7_500]] as const) {
-      const t = plane(env, '10.501');
+      const t = plane(env, '10.501', Infinity, '10.301');
       expect(await t.order()).toMatchObject({ ok: true });
-      expect(t.days).toEqual([[1000, day], [1051, day]]);
+      expect(t.days).toEqual([[1031, day], [1051, day]]);
       const withheld = plane(env, '10.5', 1049);
       expect(await withheld.order()).toEqual({ ok: false, error: 'daily_limit', detail: 'total' });
       expect(withheld.rows.size).toBe(0);
