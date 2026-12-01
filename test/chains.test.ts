@@ -9,7 +9,9 @@
  * reaches a node.
  */
 
-import { encodeAbiParameters, type Address } from 'viem';
+import { readFileSync } from 'node:fs';
+
+import { encodeAbiParameters, type Address, type Hex } from 'viem';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { chainContext, chainRpcUrl, mainnetEnabled, type ChainEnv } from '../src/chain/chains.js';
@@ -53,10 +55,14 @@ const MAINNET_MODULE: Address = '0x1111111111111111111111111111111111111111';
 /** A mainnet table as the test generation would give it (never the plane's default). */
 const TEST_TABLES = {
   ...DEPLOYMENTS_BY_CHAIN,
-  8453: { WebAuthnPasskeyAuthority: { address: MAINNET_MODULE } } satisfies ChainDeployments,
+  8453: {
+    WebAuthnPasskeyAuthority: { address: MAINNET_MODULE },
+    CofferdamAccountFactory4337: { address: MAINNET_MODULE, accountCodes: SEPOLIA_DEPLOYMENTS.CofferdamAccountFactory4337.accountCodes },
+  } satisfies ChainDeployments,
 };
 
-const ACCOUNT: Address = '0x80967a159A00dcabe2DeAF86b68249acfc45C265';
+/** A real account of the Sepolia factory, with its code. */
+const { account: ACCOUNT, code: CODE } = JSON.parse(readFileSync(new URL('./fixtures/account/baseSepolia.json', import.meta.url), 'utf8')) as { account: Address; code: Hex };
 const att = (chainId: number): PasskeySession =>
   ({
     accountAddress: ACCOUNT,
@@ -110,7 +116,7 @@ describe('checkOnChainAuthority per chain', () => {
   });
 
   it('reads Sepolia exactly as before, from a string or an env', async () => {
-    clients.sepolia.getCode.mockResolvedValue('0x60');
+    clients.sepolia.getCode.mockResolvedValue(CODE);
     clients.sepolia.readContract.mockImplementation(active(SEPOLIA_DEPLOYMENTS.WebAuthnPasskeyAuthority.address));
     expect(await checkOnChainAuthority(att(84532), 'https://sepolia.example')).toMatchObject({ status: 'active', authorityId: 0 });
     expect(await checkOnChainAuthority(att(84532), OFF)).toMatchObject({ status: 'active' });
@@ -123,7 +129,7 @@ describe('checkOnChainAuthority per chain', () => {
   });
 
   it('reads mainnet through BASE_RPC_URL against the mainnet module once on and deployed', async () => {
-    clients.base.getCode.mockResolvedValue('0x60');
+    clients.base.getCode.mockResolvedValue(CODE);
     clients.base.readContract.mockImplementation(active(MAINNET_MODULE));
     expect(await checkOnChainAuthority(att(8453), ON, TEST_TABLES)).toMatchObject({ status: 'active', module: MAINNET_MODULE });
     expect(clients.baseUrls).toEqual(['http://127.0.0.1:8546']);
@@ -132,6 +138,37 @@ describe('checkOnChainAuthority per chain', () => {
     // The Sepolia module is not a mainnet authority.
     clients.base.readContract.mockImplementation(active(SEPOLIA_DEPLOYMENTS.WebAuthnPasskeyAuthority.address));
     expect(await checkOnChainAuthority(att(8453), ON, TEST_TABLES)).toEqual({ status: 'not_found' });
+  });
+
+  it('refuses a contract that answers as an active High and is not our account, before asking it anything', async () => {
+    clients.sepolia.getCode.mockResolvedValue('0x60');
+    clients.sepolia.readContract.mockImplementation(active(SEPOLIA_DEPLOYMENTS.WebAuthnPasskeyAuthority.address));
+    expect(await checkOnChainAuthority(att(84532), 'https://sepolia.example')).toEqual({ status: 'not_our_account' });
+    expect(await checkOnChainAuthority(att(84532), OFF)).toEqual({ status: 'not_our_account' });
+    // A real account's code at another address.
+    clients.sepolia.getCode.mockResolvedValue(CODE);
+    expect(await checkOnChainAuthority({ ...att(84532), accountAddress: MAINNET_MODULE }, OFF)).toEqual({ status: 'not_our_account' });
+    expect(clients.sepolia.readContract).not.toHaveBeenCalled();
+    for (const none of ['0x', undefined]) {
+      clients.sepolia.getCode.mockResolvedValue(none);
+      expect(await checkOnChainAuthority(att(84532), OFF)).toEqual({ status: 'account_not_deployed' });
+    }
+  });
+
+  it('serves no chain whose factory pins no account code, without a read', async () => {
+    const factory = { address: MAINNET_MODULE };
+    for (const CofferdamAccountFactory4337 of [undefined, factory, { ...factory, accountCodes: [] }]) {
+      const tables = { ...DEPLOYMENTS_BY_CHAIN, 8453: { WebAuthnPasskeyAuthority: factory, CofferdamAccountFactory4337 } };
+      expect(await checkOnChainAuthority(att(8453), ON, tables)).toEqual({ status: 'chain_unsupported', chainId: 8453 });
+    }
+    expect(clients.base.getCode).not.toHaveBeenCalled();
+  });
+
+  it("leaves the origin to the caller for a local fork's tables alone", async () => {
+    const tables = { ...DEPLOYMENTS_BY_CHAIN, 8453: { ...TEST_TABLES[8453], CofferdamAccountFactory4337: { address: MAINNET_MODULE, accountCodes: 'caller_checks' as const } } };
+    clients.base.getCode.mockResolvedValue('0x60');
+    clients.base.readContract.mockImplementation(active(MAINNET_MODULE));
+    expect(await checkOnChainAuthority(att(8453), ON, tables)).toMatchObject({ status: 'active' });
   });
 
   it('keeps a pass on one chain from answering for the other in the five-minute memo', () => {

@@ -15,7 +15,22 @@
  * dependency-free with respect to the contracts package.
  */
 
-import type { Address } from 'viem';
+import type { Address, Hex } from 'viem';
+
+/**
+ * The runtime code of a factory's accounts (`services/accountCode.ts`): the
+ * values its paymaster holds as `ACCOUNT_CODE_HASH`, `ACCOUNT_CODE_SIZE` and
+ * `MASK_OFFSETS` (uint16s packed from the low bits), derived by
+ * `base-contracts/scripts/lib/paymaster.ts`.
+ */
+export interface AccountCode {
+  /** keccak256 of the runtime code with the words at `maskOffsets` zeroed. */
+  readonly hash: Hex;
+  /** Bytes. */
+  readonly size: number;
+  /** Byte offsets of the per-account 32-byte words. */
+  readonly maskOffsets: readonly number[];
+}
 
 export interface ContractDeployment {
   /** EIP-55 checksum address. */
@@ -37,6 +52,14 @@ export interface ContractDeployment {
   readonly kind?: string;
   /** WebAuthn authority only: whether assertions must carry the UV bit (always true). */
   readonly requireUserVerification?: boolean;
+  /**
+   * An account factory alone: the code its accounts run, and an earlier
+   * factory's after it where this generation's modules still serve those
+   * accounts. A factory without it serves no session (`chain_unsupported`).
+   * `'caller_checks'` is a local fork's (`services/testRelay.ts`), whose one
+   * reader, the pepper route, proves the account's origin itself.
+   */
+  readonly accountCodes?: readonly AccountCode[] | 'caller_checks';
 }
 
 /** Base Sepolia chain id. */
@@ -161,6 +184,8 @@ export const SEPOLIA_DEPLOYMENTS = {
   /** CREATE2 factory for per-user `CofferdamAccount4337` instances; pins the NullifierRegistry above and both registries below. */
   CofferdamAccountFactory4337: {
     address: '0xbfe7c71A3D423316bc8B7C40858eC6B9736847E2',
+    // The paymaster's below, read on chain 2026-12-01: every account the factory had deployed (7) runs it.
+    accountCodes: [{ hash: '0x60d36d9c25d50ef94e52e7026774a011cec3a1e35da94dd453b6c55f35b3a644', size: 20341, maskOffsets: [19446, 19500] }],
   },
   /** Authority modules an account may install (`MODULE_REGISTRY` of the factory). */
   CofferdamModuleRegistry: {

@@ -510,6 +510,7 @@ describe("a fork's contracts", () => {
     expect(tables[8453].WebAuthnPasskeyAuthority!.address.toLowerCase()).toBe(module.toLowerCase());
     expect(tables[84532]).toBe(DEPLOYMENTS_BY_CHAIN[84532]);
     expect(tables[8453].CofferdamAccountFactory4337!.address.toLowerCase()).toBe(factory);
+    expect(tables[8453].CofferdamAccountFactory4337!.accountCodes).toBe('caller_checks');
     expect(Object.keys(tables[8453]).sort()).toEqual(['CofferdamAccountFactory4337', 'WebAuthnPasskeyAuthority']);
     for (const off of [
       { ENVIRONMENT: 'staging' },

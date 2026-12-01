@@ -18,6 +18,7 @@ import { getAddress, type Address } from 'viem';
 
 import { chainContext, type ChainEnv } from '../chain/chains.js';
 import { BASE_SEPOLIA_CHAIN_ID, DEPLOYMENTS_BY_CHAIN, passkeyModuleFor, type ChainDeployments, type PlaneChainId } from '../chain/deployments.js';
+import { runsAccountCode } from './accountCode.js';
 import { encodePasskeyConfig, type PasskeySession } from './sessionAttestation.js';
 
 /** Authority-registry read surface of `CofferdamAccount4337`. */
@@ -48,6 +49,7 @@ export type AuthorityCheck =
   | { status: 'active'; authorityId: number; module: Address; tier: number }
   | { status: 'not_found' }
   | { status: 'account_not_deployed' }
+  | { status: 'not_our_account' }
   | { status: 'chain_unsupported'; chainId: number }
   | { status: 'check_failed'; message: string };
 
@@ -75,7 +77,9 @@ export async function checkOnChainAuthority(
   }
   const chain = chainContext(env, att.chainId, tables ?? DEPLOYMENTS_BY_CHAIN);
   const module = chain && passkeyModuleFor(chain.deployments, att.alg);
-  if (!chain || !module) {
+  // No pin is no account to recognise: refused, never skipped.
+  const accountCodes = chain?.deployments.CofferdamAccountFactory4337?.accountCodes;
+  if (!chain || !module || !accountCodes?.length) {
     return { status: 'chain_unsupported', chainId: att.chainId };
   }
   try {
@@ -84,6 +88,7 @@ export async function checkOnChainAuthority(
 
     const code = await client.getCode({ address });
     if (!code || code === '0x') return { status: 'account_not_deployed' };
+    if (accountCodes !== 'caller_checks' && !runsAccountCode(code, address, accountCodes)) return { status: 'not_our_account' };
 
     const expectedConfig = encodePasskeyConfig(att.publicKey).toLowerCase();
     const expectedModule = module.toLowerCase();
@@ -93,7 +98,7 @@ export async function checkOnChainAuthority(
       functionName: 'authorityCount',
     });
 
-    // A contract that is not ours may claim any number: no account of ours comes near the cap.
+    // No account of ours comes near the cap.
     for (let id = 0n; id < count && id < MAX_AUTHORITIES_READ; id++) {
       const [authorityModule, tier, active, config] = await client.readContract({
         address,

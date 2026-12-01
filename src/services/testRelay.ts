@@ -65,8 +65,10 @@ function testDeployments(raw: string | undefined): { factory: Address; registry:
 
 /**
  * The deployments a local plane reads a fork's accounts by (the pepper route's
- * checks of an account), in development alone and behind the test relay's own
- * switches; undefined, the plane's defaults, everywhere else.
+ * checks of an account, which prove its origin: nothing pins a fork's code, so
+ * only a route that does may read by these; a pass is remembered as any other,
+ * five minutes, on that local plane), in development alone and behind the test
+ * relay's own switches; undefined, the plane's defaults, everywhere else.
  */
 export function forkTables(env: TestRelayEnv & { ENVIRONMENT?: string }): Readonly<Record<PlaneChainId, ChainDeployments>> | undefined {
   if (env.ENVIRONMENT !== 'development' || !mainnetEnabled(env) || env.AA_MAINNET_TEST_RELAY !== 'true') return undefined;
@@ -81,7 +83,7 @@ export function forkTables(env: TestRelayEnv & { ENVIRONMENT?: string }): Readon
   if (typeof address !== 'string' || !isAddress(address)) return undefined;
   const test = testDeployments(env.BASE_MAINNET_TEST_DEPLOYMENTS);
   if (!test) return undefined;
-  return { ...DEPLOYMENTS_BY_CHAIN, [BASE_MAINNET_CHAIN_ID]: { WebAuthnPasskeyAuthority: { address: getAddress(address) }, CofferdamAccountFactory4337: { address: test.factory } } };
+  return { ...DEPLOYMENTS_BY_CHAIN, [BASE_MAINNET_CHAIN_ID]: { WebAuthnPasskeyAuthority: { address: getAddress(address) }, CofferdamAccountFactory4337: { address: test.factory, accountCodes: 'caller_checks' } } };
 }
 
 /** The test relay's configuration, or null while any switch is off or any address is missing. */

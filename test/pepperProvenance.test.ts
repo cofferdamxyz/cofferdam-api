@@ -3,6 +3,8 @@
 
 /** Whether an account is our factory's (`services/pepper/provenance.ts`), and the cap on an account's authorities. */
 
+import { readFileSync } from 'node:fs';
+
 import { ContractFunctionExecutionError, ContractFunctionRevertedError, HttpRequestError, encodeAbiParameters, keccak256, type Address, type Hex } from 'viem';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +19,7 @@ import type * as Chains from '../src/chain/chains.js';
 import { DEPLOYMENTS_BY_CHAIN } from '../src/chain/deployments.js';
 import { accountProvenance, isSalt } from '../src/services/pepper/provenance.js';
 
+const real = JSON.parse(readFileSync(new URL('./fixtures/account/baseSepolia.json', import.meta.url), 'utf8')) as { account: Address; code: Hex };
 const FACTORY = DEPLOYMENTS_BY_CHAIN[84532].CofferdamAccountFactory4337!.address;
 const MODULE: Address = '0x1111111111111111111111111111111111111111';
 const FAKE: Address = '0x2222222222222222222222222222222222222222';
@@ -125,14 +128,14 @@ describe('the authority check', () => {
   it('reads so many authorities and no more, whatever a contract claims', async () => {
     let reads = 0;
     node.client = {
-      getCode: () => Promise.resolve('0x60'),
+      getCode: () => Promise.resolve(real.code),
       readContract: ({ functionName }: { functionName: string }) => {
         if (functionName === 'authorityCount') return Promise.resolve(2n ** 255n);
         reads += 1;
         return Promise.resolve([MODULE, 1, true, '0x']);
       },
     };
-    const att = { accountAddress: FAKE, chainId: 84532, alg: 'p256', publicKey: { qx: `0x${'1'.repeat(64)}`, qy: `0x${'2'.repeat(64)}` } };
+    const att = { accountAddress: real.account, chainId: 84532, alg: 'p256', publicKey: { qx: `0x${'1'.repeat(64)}`, qy: `0x${'2'.repeat(64)}` } };
     expect(await checkOnChainAuthority(att as never, {})).toEqual({ status: 'not_found' });
     expect(BigInt(reads)).toBe(MAX_AUTHORITIES_READ);
   });

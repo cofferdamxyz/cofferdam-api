@@ -3,10 +3,11 @@
 
 /**
  * Whether an account was deployed by the chain's Cofferdam factory (the review
- * of 2026-12-01). The authority check asks the account for its authorities, and
- * any contract can answer as one of ours would, at the cost of a clone; a quota
- * per account is worth only what an account costs. So the pepper asks this
- * first.
+ * of 2026-12-01). A quota per account is worth only what an account costs, and
+ * the authority check then took any contract that answered as one of ours
+ * would. It has required our account code since (`accountCode.ts`); this proves
+ * the factory itself, and on a local fork, whose code nothing pins, it is the
+ * only proof.
  *
  * The factory's address for an account is CREATE2 over its first authority, that
  * authority's permission and a salt. The phone sends the salt; the account
