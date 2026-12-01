@@ -165,7 +165,7 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     locale: string | undefined;
   }
 
-  /** The day's limit, and when there is room at the latest; fees may still not fit under `amount`. */
+  /** The day's limit, and when there is room as the places stand now; fees may still not fit under `amount`. */
   function dailyLimit(c: OnrampContext, detail: 'orders' | 'amount' | 'total', retryAt: number): Response {
     log({ op: 'create', refused: 'daily_limit', detail });
     c.header('retry-after', String(Math.max(1, Math.ceil((retryAt - deps.now()) / 1000))));

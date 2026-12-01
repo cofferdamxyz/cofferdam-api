@@ -778,7 +778,7 @@ describe('the orders of a day', () => {
     expect(db.prepare('SELECT cents FROM onramp_slots').all()).toEqual([{ cents: 100 }]);
   });
 
-  it('count from when the link leaves, so no 24 hours of links pass the limit', () => {
+  it('count from when they settle, so no 24 hours of them pass the limit', () => {
     const { sql, db } = sqlite();
     const DAY = ONRAMP_DAY_MS;
     const late = 20_000;
@@ -794,6 +794,11 @@ describe('the orders of a day', () => {
     expect(settleSlot(sql, p.slot, 25_001, LIVE, 1000 + DAY - 1)).toEqual({ retryAt: 1000 + DAY });
     expect(settleSlot(sql, p.slot, 25_001, LIVE, 1000 + DAY)).toEqual({ settled: true });
     sweepOrders(sql, 1000 + DAY);
+    // Past its own day, not swept, its room may be another's: it settles no more.
+    const { sql: stale } = sqlite();
+    const old = place(stale, ALICE, 1000, 20_000) as { slot: string };
+    expect(() => settleSlot(stale, old.slot, 20_000, LIVE, 1000 + DAY)).toThrow(/no such place/);
+    expect(settleSlot(stale, old.slot, 20_000, LIVE, 1000 + DAY - 1)).toEqual({ settled: true });
     // A clock set back moves no place back.
     expect(settleSlot(sql, p.slot, 25_001, LIVE, 5)).toEqual({ settled: true });
     expect(db.prepare('SELECT taken_at, cents FROM onramp_slots WHERE slot = ?').get(p.slot)).toEqual({ taken_at: 1000 + DAY, cents: 25_001 });

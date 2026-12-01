@@ -36,7 +36,7 @@ export interface OnrampStore {
   ref(identity: string): Promise<string>;
   /** A place among the identity's orders of the day, its purchase amount reserved, or which limit it passes. */
   take(identity: string, cents: number, dayCents: number): Promise<OnrampPlace>;
-  /** The place's dollars become the card's total, or the link is withheld. */
+  /** The place's dollars become the card's total, never under the purchase, and its day starts now; or the link is withheld. */
   settle(slot: string, totalCents: number, dayCents: number): Promise<OnrampSettled>;
   free(slot: string): Promise<void>;
   /** `ref` is the reference as sent. */

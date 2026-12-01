@@ -34,14 +34,14 @@
  * - **The dollars** are the purchase amount when the place is taken, since the
  *   card's total is known only from Coinbase's answer. `settleSlot` then sets
  *   them to that total, rounded up to a cent and never under the purchase, and
- *   counts the place from that moment, before the link leaves. A total that
+ *   counts the place from that moment, just before the link leaves. A total that
  *   does not fit beside the rest leaves the link withheld. So in one mode the
- *   links handed out in any 24 hours never total more than its limit. An order
+ *   orders settled in any 24 hours never total more than its limit. An order
  *   never settled (unknown, refused by us, withheld) keeps the purchase amount,
  *   the safe side: its link never left, so nobody can pay it.
  *
- * Nothing else frees a place: not an order's status (Coinbase never
- * ends an abandoned one), not the sweep of a reference or an
+ * Nothing else frees a place: not an order's status (Coinbase documents
+ * no end for an abandoned one), not the sweep of a reference or an
  * order, and not a deletion of the person's records, if one is ever built. A
  * new `ONRAMP_IDENTITY_KEY` restarts every count, since it changes every
  * identity here.
@@ -103,7 +103,7 @@ export function refOf(sql: OnrampSql, identity: string, now: number, random: () 
 
 /** Which of the day's limits an order passes. */
 export type OnrampOver = 'orders' | 'amount';
-/** When a place is refused, its purchase amount fits at `retryAt` at the latest; the card's total, with fees, may still not. */
+/** When a place is refused, its purchase amount fits at `retryAt` as the places stand now: one still being opened, or opened later, moves it. */
 export type OnrampPlace = { slot: string } | { over: OnrampOver; retryAt: number };
 export type OnrampSettled = { settled: true } | { retryAt: number };
 
@@ -148,14 +148,15 @@ export function takeSlot(sql: OnrampSql, identity: string, cents: number, dayCen
 
 /**
  * The place's dollars become what the card pays, never under the purchase, and
- * its day starts now, as the link leaves, if that fits with the others of the
+ * its day starts now, just before the link leaves, if that fits with the others of the
  * day; else it stays as reserved and the link must not leave. Run in a
  * transaction.
  */
 export function settleSlot(sql: OnrampSql, slot: string, totalCents: number, dayCents: number, now: number): OnrampSettled {
   checkCents(totalCents, dayCents);
   const own = sql.exec('SELECT identity, cents, taken_at FROM onramp_slots WHERE slot = ?', slot).toArray()[0];
-  if (!own) throw new Error('onramp: no such place');
+  // Past its day it counts no more, swept or not: others may have taken its room.
+  if (!own || now - Number(own.taken_at) >= ONRAMP_DAY_MS) throw new Error('onramp: no such place');
   // Never back, when the clock is.
   const at = Math.max(Number(own.taken_at), now);
   const reserved = Number(own.cents);
