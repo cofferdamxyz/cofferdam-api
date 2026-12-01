@@ -51,8 +51,8 @@ function sandbox(taxAttestation: boolean): { deps: KycDeps; adapter: KycAdapter 
 }
 
 const created: { adapter: KycAdapter; profileId: string }[] = [];
-let n = 0;
-const identity = () => (++n).toString(16).padStart(64, '0');
+/** Random, so no run resumes another's customers (a start's key comes from the identity). */
+const identity = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('hex');
 const acceptedAt = () => new Date(Date.now() - 5_000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 
 /** Verification is asynchronous: read again until the status leaves `pending` or the time runs out. */

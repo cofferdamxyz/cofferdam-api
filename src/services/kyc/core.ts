@@ -35,6 +35,7 @@ import {
   type KycNext,
   type KycRecord,
   type KycRequestContext,
+  type KycSubmitHooks,
   type KycSubject,
   type KycView,
   type KycWebhookRequest,
@@ -161,6 +162,18 @@ async function freshBeforeDelete(deps: KycDeps, identity: string, current: KycRe
   return (await save(deps, identity, current.adapter, current.taxIdCountry, view)).record;
 }
 
+/** Question 16's claim, for an adapter whose provider does not deduplicate; nothing while the flag is off. */
+function hooksOf(deps: KycDeps, adapter: KycAdapter, identity: string, taxIdCountry: string): KycSubmitHooks {
+  const uniqueness = adapter.dedupesTaxId ? null : (deps.uniqueness ?? null);
+  if (!uniqueness) return {};
+  return {
+    beforeSend: async (taxId) => {
+      if (taxId === null) return;
+      if (!(await deps.store.claimTag(identity, await uniqueness.tag(taxIdCountry, taxId)))) throw new KycInputError('tax_id_in_use');
+    },
+  };
+}
+
 export interface StartInput {
   subject: KycSubject;
   taxIdCountry: string;
@@ -169,13 +182,13 @@ export interface StartInput {
 }
 
 /**
- * A UUID v4 from the adapter, the country, the identity's keyed hash and n: a
- * start whose answer was lost, the object's memory with it, is the same
+ * A UUID v4 from the adapter, the country, the identity's keyed hash, n and
+ * the request's body: a start whose answer was lost, the object's memory with it, is the same
  * request to the provider when it is tried again, and nothing is stored for
  * it. The provider sees a hash of a keyed hash.
  */
-async function startKey(adapter: KycAdapterId, country: string, identity: string, n: number): Promise<string> {
-  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`cofferdam-kyc-start-v1\u0000${adapter}\u0000${country}\u0000${identity}\u0000${n}`)));
+async function startKey(adapter: KycAdapterId, country: string, identity: string, n: number, body: string): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(`cofferdam-kyc-start-v1\u0000${adapter}\u0000${country}\u0000${identity}\u0000${n}\u0000${body}`)));
   d[6] = (d[6]! & 0x0f) | 0x40;
   d[8] = (d[8]! & 0x3f) | 0x80;
   const h = hex(d.slice(0, 16).buffer);
@@ -201,7 +214,11 @@ export async function startKyc(deps: KycDeps, identity: string, input: StartInpu
   if (current?.status === 'blocked') return { record: current, next: NONE };
   if (current && current.adapter === adapter.id && current.taxIdCountry === country) {
     const view = await adapter.status(current.profileId);
-    if (view) return save(deps, identity, adapter.id, country, view);
+    if (view) {
+      // What the person sent would go nowhere: a mistake in it is corrected by forgetting and starting again.
+      if (input.input !== undefined && view.status !== 'approved' && view.status !== 'blocked') throw new KycInputError('already_started');
+      return save(deps, identity, adapter.id, country, view);
+    }
     // Gone at the provider: a new profile follows.
   } else if (current) {
     if (current.status === 'approved') throw new KycInputError('already_verified');
@@ -212,7 +229,7 @@ export async function startKyc(deps: KycDeps, identity: string, input: StartInpu
     // Best effort: the abandoned profile holds the person's data at its provider.
     await old?.remove?.(current.profileId).catch(() => undefined);
   }
-  const view = await adapter.start({ taxIdCountry: country, input: input.input, idempotencyKey: (n) => startKey(adapter.id, country, identity, n) }, ctx);
+  const view = await adapter.start({ taxIdCountry: country, input: input.input, idempotencyKey: (n, body) => startKey(adapter.id, country, identity, n, body) }, ctx, hooksOf(deps, adapter, identity, country));
   // A provider that reuses a profile by tax id answers the one another identity holds: refused, and left alone.
   const holder = await deps.store.identityOf(adapter.id, view.profileId);
   if (holder && holder !== identity) throw new KycInputError('tax_id_in_use');
@@ -237,16 +254,7 @@ export async function submitKyc(deps: KycDeps, identity: string, input: unknown,
   const adapter = deps.router.byId(current.adapter);
   if (!adapter?.submit) throw new KycInputError('not_supported');
 
-  const uniqueness = adapter.dedupesTaxId ? null : (deps.uniqueness ?? null);
-  const view = await adapter.submit(current.profileId, input, ctx, {
-    beforeSend: uniqueness
-      ? async (taxId) => {
-          if (taxId === null) return;
-          const tag = await uniqueness.tag(current.taxIdCountry, taxId);
-          if (!(await deps.store.claimTag(identity, tag))) throw new KycInputError('tax_id_in_use');
-        }
-      : undefined,
-  });
+  const view = await adapter.submit(current.profileId, input, ctx, hooksOf(deps, adapter, identity, current.taxIdCountry));
   return save(deps, identity, current.adapter, current.taxIdCountry, view);
 }
 

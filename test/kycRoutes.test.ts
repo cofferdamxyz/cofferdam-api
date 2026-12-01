@@ -18,7 +18,7 @@ import { hexToBytes, sha256, type Address, type Hex } from 'viem';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Env } from '../src/env.js';
-import { createKycRoutes, KYC_MAX_BODY, KYC_MAX_WEBHOOK } from '../src/routes/kyc.js';
+import { createKycRoutes, KYC_MAX_BODY, KYC_MAX_WEBHOOK, sessionChain } from '../src/routes/kyc.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { CdpApiError } from '../src/services/cdp/client.js';
 import { TIER } from '../src/services/ceremony.js';
@@ -231,6 +231,23 @@ describe('the gate', () => {
     for (const form of [null, [], 'x']) expect((await u.send('/start', { ...body, form })).status).toBe(400);
     // CDP needs none.
     expect(await t.send('/start', { account: ACCOUNT, taxIdCountry: 'US', form: {} })).toMatchObject({ status: 400, body: { error: 'bad_fields', fields: ['form'] } });
+  });
+
+  it('a start with a form reads the authority live, as a submit does', async () => {
+    const start = vi.fn<KycPort['start']>();
+    const t = harness({ authority: (n) => (n === 1 ? HIGH : { status: 'not_found' }) });
+    expect((await t.send('/status', { account: ACCOUNT })).status).toBe(200); // remembered
+    const spy = vi.spyOn(t.engine, 'start').mockImplementation(start);
+    expect((await t.send('/start', { account: ACCOUNT, taxIdCountry: 'US', form: {} })).status).toBe(401);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('serves Base Sepolia on development and staging, and Base otherwise', async () => {
+    for (const ENVIRONMENT of ['development', 'staging'] as const) {
+      expect(sessionChain({ ENVIRONMENT })).toBe(84532);
+      expect((await harness({ env: { ENVIRONMENT } }).send('/status', { account: ACCOUNT })).status).toBe(200);
+    }
+    expect(sessionChain({ ENVIRONMENT: 'production' })).toBe(8453);
   });
 
   it('takes a session of the chain the environment serves only', async () => {
@@ -641,6 +658,13 @@ describe('the port', () => {
       ['hint', 'a', 'b'],
       ['check', 'a', 'b'],
     ]);
+  });
+
+  it('names the object by its environment', async () => {
+    const names: string[] = [];
+    const ns = { idFromName: (n: string) => (names.push(n), n), get: () => ({ status: () => Promise.resolve('ok') }) } as unknown as Env['KYC_DO'];
+    for (const ENVIRONMENT of ['staging', 'production'] as const) await kycPortOf({ ENVIRONMENT, KYC_DO: ns })!.status('id');
+    expect(names).toEqual(['kyc:staging', 'kyc:production']);
   });
 });
 

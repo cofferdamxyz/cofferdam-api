@@ -81,8 +81,8 @@ export const CDP_KYC_CAPABILITY = 'transferStablecoin';
 
 export const CDP_CUSTOMERS_TIMEOUT_MS = 15_000;
 
-/** Derived keys tried on a start (each forget within CDP's 24 hours uses one up), then a random one. */
-const START_KEYS = 5;
+/** Keys tried on a start: each forget within CDP's 24 hours uses one up. Past them a start waits, rather than open a customer no later try could find. */
+const START_KEYS = 20;
 
 /** The only paths this adapter may call. */
 const CUSTOMER_PATH = /^\/v2\/customers(?:\/customer_[0-9a-f-]{36})?$/;
@@ -553,11 +553,11 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
     async start(req, ctx) {
       if (req.input !== undefined) throw new KycInputError('bad_fields', ['form']);
       const ip = requesterIp(ctx);
-      for (let n = 0; n <= START_KEYS; n++) {
-        // The create is the same bytes every time and carries nothing of the person, so a kept key always fits it and
-        // answers the customer an earlier try made; the capability and the IP follow on that customer.
-        const key = n < START_KEYS ? await req.idempotencyKey(n) : crypto.randomUUID();
-        const made = await request('POST', '/v2/customers', { type: 'individual', individual: {} }, key);
+      // The create is the same bytes every time and carries nothing of the person, so a key always fits it and answers
+      // the customer an earlier try made; the capability and the IP follow on that customer.
+      const empty = { type: 'individual', individual: {} };
+      for (let n = 0; n < START_KEYS; n++) {
+        const made = await request('POST', '/v2/customers', empty, await req.idempotencyKey(n, JSON.stringify(empty)));
         const id = stringField(made.parsed, 'customerId');
         if (made.status === 404 || !id || !CUSTOMER_ID.test(id)) throw new KycProviderError('CDP answered a create without a customer');
         const asked = await request('PUT', `/v2/customers/${id}`, { capabilities: capabilities(), compliance: { requesterIpAddress: ip } }).catch(refusal);
@@ -565,7 +565,7 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
         if (asked.status === 404) continue;
         return sameCustomer(id, viewOfCustomer(asked.parsed));
       }
-      throw new KycProviderError('CDP opened no customer');
+      throw new KycProviderError('every start key answers a deleted customer');
     },
 
     async submit(profileId: string, input: unknown, ctx: KycRequestContext, hooks?: KycSubmitHooks) {

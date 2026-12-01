@@ -23,7 +23,7 @@
  * `claimTag` and the profile index are atomic across identities.
  */
 
-import { KYC_ADAPTER_IDS, KYC_STATUSES, type KycAdapterId, type KycRecord, type KycStatus } from './types.js';
+import { KYC_STATUSES, type KycAdapterId, type KycRecord, type KycStatus } from './types.js';
 
 /** The slice of `ctx.storage.sql` the store uses. */
 export interface KycSql {
@@ -77,8 +77,7 @@ function rowToRecord(row: Record<string, unknown> | undefined): KycRecord | null
   const adapter = String(row.adapter) as KycAdapterId;
   const status = String(row.status) as KycStatus;
   if (!KYC_STATUSES.includes(status)) return null;
-  // A blocked row stays one under an adapter id this build no longer knows.
-  if (!KYC_ADAPTER_IDS.includes(adapter) && status !== 'blocked') return null;
+  // A row under an adapter id this build does not know is a record too: its caller fails closed (`unknown_adapter`), never overwrites it.
   return {
     adapter,
     profileId: String(row.profile_id),

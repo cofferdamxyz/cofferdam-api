@@ -51,7 +51,7 @@ function setup(overrides: Partial<CdpCustomersConfig> = {}) {
 
 /** A start as the core makes it, under one identity's keys. */
 const start = (adapter: KycAdapter, ip = IP, input?: unknown) =>
-  adapter.start({ taxIdCountry: 'US', input, idempotencyKey: (n) => Promise.resolve(`00000000-0000-4000-8000-00000000000${n}`) }, { requesterIp: ip });
+  adapter.start({ taxIdCountry: 'US', input, idempotencyKey: (n) => Promise.resolve(`00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`) }, { requesterIp: ip });
 
 const w9 = { isExemptBackupWithholding: false, edeliveryConsent: true, acceptedAt: ISO_NOW };
 const tos = [{ versionId: TOS_VERSION, language: 'en', acceptedAt: ISO_NOW }];
@@ -325,16 +325,39 @@ describe('cdp-customers: transport', () => {
     expect(cdp.customers.size).toBe(1);
   });
 
-  it('opens a new customer once the old one is deleted, past the derived keys too', async () => {
+  it('opens a new customer once the old one is deleted, and past the keys it waits rather than orphan one', async () => {
     const { cdp, adapter } = setup();
     const ids = new Set<string>();
-    for (let n = 0; n < 8; n++) {
+    for (let n = 0; n < 20; n++) {
       const { profileId } = await start(adapter);
       ids.add(profileId);
       await adapter.remove!(profileId);
     }
-    expect(ids.size).toBe(8);
+    expect(ids.size).toBe(20);
+    await expect(start(adapter)).rejects.toBeInstanceOf(KycProviderError);
+    expect(cdp.customers.size).toBe(20);
     expect(cdp.problems).toEqual([]);
+  });
+
+  it('finds the customer of a lost start after a forget too', async () => {
+    const { cdp, adapter } = setup();
+    for (let n = 0; n < 2; n++) await adapter.remove!((await start(adapter)).profileId);
+    cdp.loseNextCreate(() => new Response('{}', { status: 409 }));
+    await expect(start(adapter)).rejects.toBeInstanceOf(CdpApiError);
+    await start(adapter);
+    expect([...cdp.customers.values()].filter((c) => !c.deleted)).toHaveLength(1);
+  });
+
+  it('a refused capability request is the provider refusing, on one customer', async () => {
+    const { cdp, adapter } = setup();
+    const { fetchFn } = cdp;
+    const refused = cdpCustomersAdapter(
+      { apiKeyId: KEY_ID, apiKeySecret: key.apiKeySecret, baseUrl: CDP_CUSTOMERS_SANDBOX_BASE, webhookSecrets: [], taxAttestation: false, allowLive: false },
+      { now: () => NOW_MS, fetch: ((u: string, i: RequestInit) => (i.method === 'PUT' ? Promise.resolve(new Response('{"errorType":"invalid_request"}', { status: 400 })) : fetchFn(u, i))) as typeof fetch },
+    );
+    await expect(start(refused)).rejects.toMatchObject({ code: 'provider_refused', detail: 'invalid_request' });
+    expect(cdp.customers.size).toBe(1);
+    expect((await start(adapter)).profileId).toBe([...cdp.customers.keys()][0]);
   });
 
   it('needs nothing of the person to start', async () => {

@@ -14,9 +14,10 @@
  * The form passes through this object's memory and is never stored. A start
  * is the same request to the provider each time it is tried (its key comes
  * from the identity), so a lost answer, a hang-up, an eviction or a failed
- * write leaves one profile that the next try finds. What is left: a start
- * lost and not tried again within the provider's idempotency window, which at
- * CDP leaves a customer with nothing in it, not even an IP.
+ * write leaves one profile that the next try finds, while the provider still
+ * remembers the keys up to it (24 hours at CDP from the first of them). What
+ * is left: a start lost and not tried again within that. At CDP that customer
+ * holds nothing of the form, and at most the capability and the person's IP.
  */
 
 import { CdpKeyError } from '../cdp/auth.js';

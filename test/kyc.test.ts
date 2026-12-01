@@ -194,18 +194,80 @@ describe('the record of rule 2', () => {
     const seen: unknown[] = [];
     const start = w.pods.adapter.start.bind(w.pods.adapter);
     w.pods.adapter.start = async (req, ctx) => {
-      seen.push(req.input, req.taxIdCountry, await req.idempotencyKey(0), await req.idempotencyKey(0), await req.idempotencyKey(1));
+      seen.push(req.input, req.taxIdCountry, await req.idempotencyKey(0, 'a'), await req.idempotencyKey(0, 'a'), await req.idempotencyKey(1, 'a'), await req.idempotencyKey(0, 'b'));
       return start(req, ctx);
     };
     await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'br', input: { taxId: 'magic' } }, CTX);
-    const [input, country, k0, again, k1] = seen;
+    const [input, country, k0, again, k1, other] = seen;
     expect([input, country]).toEqual([{ taxId: 'magic' }, 'BR']);
     expect(k0).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(again).toBe(k0);
-    expect(k1).not.toBe(k0);
+    expect(new Set([k0, k1, other]).size).toBe(3);
     await startKyc(w.deps, BOB, { subject: 'individual', taxIdCountry: 'BR' }, CTX);
-    expect(seen[7]).not.toBe(k0);
+    expect(seen[8]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(seen[8]).not.toBe(k0);
     expect(JSON.stringify(w.db.prepare('SELECT * FROM kyc_records').all())).not.toContain('magic');
+  });
+
+  it('keys a start by the adapter and the country too', async () => {
+    const keys: string[] = [];
+    for (const [id, country] of [['pods-hosted', 'BR'], ['pods-hosted', 'MX'], ['avenia-mxn', 'MX']] as const) {
+      const stub = stubAdapter(id, country);
+      const start = stub.adapter.start.bind(stub.adapter);
+      stub.adapter.start = async (req, ctx) => {
+        keys.push(await req.idempotencyKey(0, 'x'));
+        return start(req, ctx);
+      };
+      await startKyc({ store: sqlKycStore(sqlite().sql), router: kycRouter([stub.adapter]) }, ALICE, { subject: 'individual', taxIdCountry: country }, CTX);
+    }
+    expect(new Set(keys).size).toBe(3);
+  });
+
+  it('refuses a form once a check is under way, and a form at the start claims its tax id', async () => {
+    const w = world();
+    const input = { subject: 'individual' as const, taxIdCountry: 'BR', input: { taxId: '1' } };
+    await startKyc(w.deps, ALICE, input, CTX);
+    await expect(startKyc(w.deps, ALICE, input, CTX)).rejects.toMatchObject({ code: 'already_started' });
+    expect(await forgetKyc(w.deps, ALICE)).toBe(true);
+    expect((await startKyc(w.deps, ALICE, input, CTX)).record.status).toBe('pending');
+
+    const uniqueness = await uniquenessOf({ KYC_UNIQUENESS_ENABLED: 'true', KYC_UNIQUENESS_KEY: 'k'.repeat(40) });
+    const u = world({ uniqueness });
+    const start = u.pods.adapter.start.bind(u.pods.adapter);
+    const taking: KycAdapter = { ...u.pods.adapter, dedupesTaxId: false, start: async (req, ctx, hooks) => (await hooks?.beforeSend?.('123'), start(req, ctx)) };
+    const deps = { ...u.deps, router: kycRouter([taking]) };
+    await startKyc(deps, ALICE, input, CTX);
+    await expect(startKyc(deps, BOB, input, CTX)).rejects.toMatchObject({ code: 'tax_id_in_use' });
+  });
+
+  it('finds again the profile the same identity already holds', async () => {
+    const w = world();
+    const first = await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'BR' }, CTX);
+    const { profileId } = first.record;
+    w.pods.set(profileId, null); // unreadable now, and opened again under the same id
+    w.pods.adapter.start = () => Promise.resolve({ profileId, status: 'pending', next: { kind: 'none' } });
+    expect((await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'BR' }, CTX)).record.profileId).toBe(profileId);
+  });
+
+  it('an approval the record has not seen is not replaced by another country', async () => {
+    const w = world();
+    const br = await startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'BR' }, CTX);
+    w.pods.set(br.record.profileId, 'approved');
+    await expect(startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'US' }, CTX)).rejects.toMatchObject({ code: 'already_verified' });
+    expect(w.pods.removed).toEqual([]);
+  });
+
+  it('a row under an adapter this build does not know fails closed everywhere, and is never overwritten', async () => {
+    const w = world();
+    w.db.prepare('INSERT INTO kyc_records VALUES (?, ?, ?, ?, ?, ?)').run(ALICE, 'retired-adapter', 'p-1', 'pending', 'US', 1);
+    const unknown = { code: 'unknown_adapter' };
+    await expect(startKyc(w.deps, ALICE, { subject: 'individual', taxIdCountry: 'US' }, CTX)).rejects.toMatchObject(unknown);
+    await expect(refreshKyc(w.deps, ALICE)).rejects.toMatchObject(unknown);
+    await expect(resetKyc(w.deps, ALICE, CTX)).rejects.toMatchObject(unknown);
+    await expect(forgetKyc(w.deps, ALICE)).rejects.toMatchObject(unknown);
+    expect(await checkAward(w.deps, ALICE)).toEqual({ ok: false, reason: 'unavailable' });
+    expect(w.db.prepare('SELECT adapter, status FROM kyc_records').all()).toEqual([{ adapter: 'retired-adapter', status: 'pending' }]);
+    expect(w.cdp.seen).toHaveLength(0);
   });
 
   it('replaces a pending profile at another provider, deleting it there, but never an approved one', async () => {

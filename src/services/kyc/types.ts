@@ -61,11 +61,13 @@ export interface KycStartRequest {
    */
   input?: unknown;
   /**
-   * The identity's n-th idempotency key with this adapter and country: the same
-   * on every try, whatever was lost in between, so the provider opens one
-   * profile. The next n is for a key whose profile was since deleted.
+   * The identity's n-th idempotency key with this adapter and country for a
+   * request of exactly this body: the same on every try, whatever was lost in
+   * between, so the provider opens one profile. A body that changes, with the
+   * code or with what the person gave, is another key, never a refusal. The
+   * next n is for a key whose profile was since deleted.
    */
-  idempotencyKey(n: number): Promise<string>;
+  idempotencyKey(n: number, body: string): Promise<string>;
 }
 
 /** A Terms of Service document the person must read before accepting it (CDP: `requirements.tos.tosVersions[]`). */
@@ -116,6 +118,7 @@ export interface KycWebhookRequest {
   header(name: string): string | null | undefined;
 }
 
+/** An adapter that takes a tax id, at the start or in a submit, calls `beforeSend` with it after validation and before any request. */
 export interface KycSubmitHooks {
   beforeSend?(taxId: string | null): Promise<void>;
 }
@@ -127,7 +130,7 @@ export interface KycAdapter {
   /** Whether this adapter checks a tax id from this country. */
   covers(taxIdCountry: string): boolean;
   /** Opens the identity's profile at the provider, or finds the one an earlier try opened, and says what the person does next. */
-  start(req: KycStartRequest, ctx: KycRequestContext): Promise<KycView>;
+  start(req: KycStartRequest, ctx: KycRequestContext, hooks?: KycSubmitHooks): Promise<KycView>;
   /**
    * Relays the person's fields to the provider (API-capture adapters only,
    * 0103 question 15). The input is validated, sent and dropped; nothing of it

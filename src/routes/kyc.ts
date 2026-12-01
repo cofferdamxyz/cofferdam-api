@@ -70,7 +70,7 @@ export const KYC_MAX_BODY = 8 * 1024;
 export const KYC_MAX_WEBHOOK = 64 * 1024;
 
 /** Base mainnet, unless the environment is one the Sandbox is allowed in: a testnet key never opens a production record. */
-const sessionChain = (env: Env) => (env.ENVIRONMENT === 'development' || env.ENVIRONMENT === 'staging' ? BASE_SEPOLIA_CHAIN_ID : 8453);
+export const sessionChain = (env: Pick<Env, 'ENVIRONMENT'>) => (env.ENVIRONMENT === 'development' || env.ENVIRONMENT === 'staging' ? BASE_SEPOLIA_CHAIN_ID : 8453);
 
 /** Our own faults, not the request's. */
 const SERVER_FAULTS = new Set(['unknown_adapter', 'bad_identity', 'bad_profile']);
@@ -118,6 +118,7 @@ async function cappedText(req: Request, max: number): Promise<string | null> {
 }
 
 const INPUT_STATUS: Record<string, 400 | 409 | 422> = {
+  already_started: 409,
   already_verified: 409,
   not_started: 409,
   not_supported: 409,
