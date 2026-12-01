@@ -639,7 +639,10 @@ describe('the webhook', () => {
     expect((await t.send('/webhooks/cdp', 'x'.repeat(ONRAMP_MAX_WEBHOOK + 1), { token: null })).status).toBe(413);
     const seen: string[] = [];
     const record = limiter((k) => (seen.push(k), true));
-    await harness({ env: { ONRAMP_WEBHOOK_RL: record } }).deliver({ orderId: ORDER });
+    const own = harness({ env: { ONRAMP_WEBHOOK_RL: record } });
+    await own.deliver({ orderId: ORDER }, 'wrong');
+    expect(seen.splice(0)).toEqual([`onramp-webhook-ip:${IP}`]);
+    await own.deliver({ orderId: ORDER });
     expect(seen).toEqual([`onramp-webhook-ip:${IP}`, 'onramp-webhook:global']);
     for (const refuse of ['onramp-webhook-ip', 'onramp-webhook:global']) expect((await harness({ env: { ONRAMP_WEBHOOK_RL: limiter((k) => !k.startsWith(refuse)) } }).deliver({ orderId: ORDER })).status).toBe(429);
     expect((await harness({ env: { ONRAMP_IP_RL: limiter(() => false), ONRAMP_GLOBAL_RL: limiter(() => false) } }).deliver({ orderId: ORDER })).status).toBe(200);

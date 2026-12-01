@@ -186,7 +186,6 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     // A limiter of its own: Coinbase sends from a few addresses, several deliveries an order.
     const ip = c.req.header('cf-connecting-ip');
     if (ip && (await overLimit(c.env.ONRAMP_WEBHOOK_RL, `onramp-webhook-ip:${ip}`))) return rateLimited(c);
-    if (await overLimit(c.env.ONRAMP_WEBHOOK_RL, 'onramp-webhook:global')) return rateLimited(c);
     const store = deps.store(c.env);
     const config = onrampConfigOf(c.env);
     if (!store || !config || config.webhookSecrets.length === 0) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
@@ -196,6 +195,8 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     let signed = false;
     for (const secret of config.webhookSecrets) if (!signed && (await verifyCdpSignature(raw, header, secret, Math.floor(deps.now() / 1000)))) signed = true;
     if (!signed) return c.json({ ok: false, error: 'invalid_signature' }, 401);
+    // The bucket everyone shares counts signed deliveries only, so a flood of unsigned ones takes none of Coinbase's.
+    if (await overLimit(c.env.ONRAMP_WEBHOOK_RL, 'onramp-webhook:global')) return rateLimited(c);
 
     let body: { orderId?: unknown; eventType?: unknown } | null = null;
     try {
