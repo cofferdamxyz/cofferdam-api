@@ -114,6 +114,20 @@ export interface Env {
   CDP_API_KEY_SECRET?: string;
   CDP_WALLET_SECRET?: string;
 
+  // ── App Integrity (workspace decisions 0078 and 0080 step 2; routes/integrity.ts, services/integrity/) ──
+  /** `/v1/integrity/*` is a 404 unless this is exactly `"true"` and the rest is set; `"false"` in `wrangler.jsonc`. */
+  INTEGRITY_ENABLED?: string;
+  /** Secret, 32 characters or more: seals challenges and certificates. Rotating it makes every phone attest again. */
+  INTEGRITY_KEY?: string;
+  /** `<team id>.<bundle id>`, comma separated. */
+  INTEGRITY_IOS_APP_IDS?: string;
+  /** The Android package, and the SHA-256 of each signing certificate allowed (lower-case hex, comma separated). */
+  INTEGRITY_ANDROID_PACKAGE?: string;
+  INTEGRITY_ANDROID_SIGNERS?: string;
+  /** `/v1/integrity`: the global brake and the per-IP ceiling. */
+  INTEGRITY_GLOBAL_RL?: RateLimit;
+  INTEGRITY_IP_RL?: RateLimit;
+
   // ── KYC (workspace decision 0103 rules 2 and 9; routes/kyc.ts, services/kyc/) ──
   /** `/v1/kyc/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
   KYC_ENABLED?: string;

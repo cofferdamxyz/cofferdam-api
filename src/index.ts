@@ -44,6 +44,7 @@ import { selfRoutes } from './routes/self.js';
 import { sepoliaRoutes } from './routes/sepolia.js';
 import { sessionRoutes } from './routes/session.js';
 import { jobsRoutes } from './routes/jobs.js';
+import { integrityRoutes } from './routes/integrity.js';
 import { kycRoutes } from './routes/kyc.js';
 import { onrampRoutes } from './routes/onramp.js';
 import { workRoutes } from './routes/work.js';
@@ -176,6 +177,8 @@ app.route('/v1/messages/attachments', attachmentRoutes);
 app.route('/v1/testnet', testnetRoutes);
 // Off (404) unless KYC_ENABLED is "true", so it is not in the list above either (workspace decision 0103).
 app.route('/v1/kyc', kycRoutes);
+// The same, on INTEGRITY_ENABLED and its settings (workspace decision 0080, build order step 2).
+app.route('/v1/integrity', integrityRoutes);
 // The same, on ONRAMP_ENABLED.
 app.route('/v1/onramp', onrampRoutes);
 app.route('/v1/handles', handlesRoutes);

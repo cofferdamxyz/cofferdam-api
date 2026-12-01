@@ -1,0 +1,14 @@
+{
+  "note": "A request signed on the phone's side and verified on the plane's (decision 0080 step 2). Test key and secret, never deployed. The same bytes in cofferdam-app src/lib/integrity.vector.json and cofferdam-api test/fixtures/integrity/phoneVector.json.",
+  "testKey": "1111111111111111111111111111111111111111111111111111111111111111",
+  "secret": "test-integrity-key-never-deployed-0001",
+  "now": 1780272000000,
+  "certificate": "cdi1.eyJwIjoiYW5kcm9pZCIsImsiOiJCQUlYNWhmd3RrUTVLQ2VQbHBtZWFhSTZUeXdWSzk5dGJOOW01YmdDZ3RUdEdVcDk2OHVYY1MwdDJqeW9XcWgyV2xiMFg4ZFlXWlpTOG9sOFpUQnVWNVEiLCJhIjoieHl6LmNvZmZlcmRhbS5hcHA6YWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsImwiOiJ0ZWUiLCJ4IjoxNzgyODY0MDAwfQ.IXXDCAog_BIdGt8cWgFhXWeslhOLrRuyYQLrdFWJJrM",
+  "request": {
+    "method": "post",
+    "url": "https://api.cofferdam.xyz/v1/pepper/evaluate",
+    "body": "{\"blindedQuery\":{\"x\":\"0x1\",\"y\":\"0x2\"},\"n\":\"é\"}",
+    "sessionToken": "csa1:token"
+  },
+  "header": "cdi1.eyJwIjoiYW5kcm9pZCIsImsiOiJCQUlYNWhmd3RrUTVLQ2VQbHBtZWFhSTZUeXdWSzk5dGJOOW01YmdDZ3RUdEdVcDk2OHVYY1MwdDJqeW9XcWgyV2xiMFg4ZFlXWlpTOG9sOFpUQnVWNVEiLCJhIjoieHl6LmNvZmZlcmRhbS5hcHA6YWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiIsImwiOiJ0ZWUiLCJ4IjoxNzgyODY0MDAwfQ.IXXDCAog_BIdGt8cWgFhXWeslhOLrRuyYQLrdFWJJrM~eyJodG0iOiJQT1NUIiwiaHR1IjoiaHR0cHM6Ly9hcGkuY29mZmVyZGFtLnh5ei92MS9wZXBwZXIvZXZhbHVhdGUiLCJiaCI6IllGcHdTcW90MmV2V1dGNGN6bUl3VjFORk9KeW51Zy1fRHpBbWEtNU5pN0kiLCJhdGgiOiJHZEJ0Z2UzSG9fUGVXazlYSTJpUlY0QTVJNzJ1UFA0NVdMbjlzYTlpQ3c4IiwiaWF0IjoxNzgwMjcyMDAwLCJqdGkiOiJCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3In0~MEUCIE3LzLdC1N_WDYUDBEdG6m-gkTqHOAAf2LJB_h_MHjvQAiEAki8aar96cMx9o5_ttu1fBYoeQBNoPXhSlDodwagrxvc"
+}
