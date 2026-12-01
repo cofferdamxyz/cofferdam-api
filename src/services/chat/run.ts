@@ -91,7 +91,8 @@ export const CHAT_LIMITS = { messages: 12, messageChars: 4_000, totalChars: 12_0
 export class ChatRequestError extends Error {}
 
 /**
- * Validate the app's body: `{ account, messages: [{ role, text }] }`, ending with the user's turn, and optionally
+ * Validate the app's body: `{ account, messages: [{ role, text }] }`, ending with the user's turn and cut to the newest
+ * messages that fit `CHAT_LIMITS`, and optionally
  * `profile`, the saved Work Profile's facts the phone wrote and gated (workspace decision 0076), and `context`, a help
  * sheet's notes on the feature the chat was opened about (cofferdam-app `src/lib/help.ts`).
  */
@@ -117,7 +118,10 @@ export function parseChatRequest(body: unknown): {
     return { role: r.role, text: r.text } as ChatMessage;
   });
   if (messages[messages.length - 1]!.role !== 'user') throw new ChatRequestError('the last message must be the user');
-  if (messages.reduce((n, m) => n + m.text.length, 0) > CHAT_LIMITS.totalChars) throw new ChatRequestError('the conversation is too long');
+  // A long conversation loses its oldest turns, never the turn itself: refusing it would refuse every later message too
+  // (the app sends the last 12 as they are). The user's latest fits by itself, so it always stays.
+  let total = messages.reduce((n, m) => n + m.text.length, 0);
+  while (total > CHAT_LIMITS.totalChars) total -= messages.shift()!.text.length;
   const tier = b.tier ?? 'ordinary';
   if (tier !== 'ordinary' && tier !== 'thinking') throw new ChatRequestError('tier must be ordinary or thinking');
   if (b.profile != null && typeof b.profile !== 'string') throw new ChatRequestError('profile must be text');

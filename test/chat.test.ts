@@ -237,6 +237,22 @@ describe('parseChatRequest', () => {
     expect(() => parseChatRequest({ account: ACCOUNT, messages: user('x'.repeat(4_001)) })).toThrow(/too long/);
   });
 
+  it('drops the oldest turns of a conversation past the limit instead of refusing it, and keeps the latest', () => {
+    const say = (role: 'user' | 'assistant', text: string) => ({ role, text });
+    const long = (c: string) => c.repeat(CHAT_LIMITS.messageChars);
+    const kept = (messages: unknown[]) => parseChatRequest({ account: ACCOUNT, messages }).messages.map((m) => m.text[0]);
+    // Exactly at the limit: nothing is dropped.
+    expect(kept([say('user', long('a')), say('assistant', long('b')), say('user', long('c'))])).toEqual(['a', 'b', 'c']);
+    // Three long replies, one character over: only the oldest messages go.
+    expect(kept([say('user', 'q'), say('assistant', long('a')), say('user', 'r'), say('assistant', long('b')), say('user', 's'), say('assistant', long('c')), say('user', 't')])).toEqual(['r', 'b', 's', 'c', 't']);
+    // Twelve messages as long as a message may be: the last three stay, the user's latest among them.
+    const full = Array.from({ length: 12 }, (_, i) => say(i % 2 ? 'user' : 'assistant', long(String.fromCharCode(97 + i))));
+    expect(kept(full)).toEqual(['j', 'k', 'l']);
+    // The latest is still refused past its own limit, and a malformed message that would be dropped is still refused.
+    expect(() => parseChatRequest({ account: ACCOUNT, messages: [...full.slice(0, 11), say('user', `${long('z')}z`)] })).toThrow(/too long/);
+    expect(() => parseChatRequest({ account: ACCOUNT, messages: [{ role: 'system', text: 'x' }, ...full.slice(1)] })).toThrow(/role/);
+  });
+
   it('reads the tier, Ordinary when absent', () => {
     expect(parseChatRequest({ account: ACCOUNT, messages: user('hi') }).tier).toBe('ordinary');
     expect(parseChatRequest({ account: ACCOUNT, messages: user('hi'), tier: 'thinking' }).tier).toBe('thinking');
