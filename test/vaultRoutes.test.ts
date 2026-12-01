@@ -23,6 +23,7 @@ import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import { isChecksumMismatch, R2_BAD_DIGEST, r2VaultStore, type VaultObjectInfo } from '../src/services/vault/store.js';
 
+import { memoryVaultQuota } from './memoryVaultQuota.js';
 import { MemoryVaultStore } from './memoryVaultStore.js';
 import v1 from './fixtures/sdk-attestations.json';
 import v2 from './fixtures/sdk-attestations-v2.json';
@@ -90,6 +91,8 @@ interface Harness {
   events: string[];
   /** The keys each limiter was called with. */
   keys: string[];
+  /** Set to give the routes an execution context. */
+  waitUntil?: (p: Promise<unknown>) => void;
   send(
     method: string,
     path: string,
@@ -122,6 +125,7 @@ function harness(
       return { success: opts.refuse !== name };
     },
   });
+  const quota = memoryVaultQuota(store ?? new MemoryVaultStore());
   const replay = memoryReplay();
   const h = new Hono();
   h.route(
@@ -135,11 +139,12 @@ function harness(
       },
       authorityMemo: createAuthorityMemo({ edge: null }),
       store: () => store,
+      quota: () => quota,
       replayStore: () => replay,
       ...opts.deps,
     }),
   );
-  return {
+  const t: Harness = {
     store: store ?? new MemoryVaultStore(),
     events,
     keys,
@@ -160,10 +165,11 @@ function harness(
           VAULT_IP_RL: limiter('ip'),
           VAULT_RL: limiter('account'),
           ...o.env,
-        } as never),
+        } as never, t.waitUntil ? ({ waitUntil: t.waitUntil, passThroughOnException: () => undefined } as never) : undefined),
       );
     },
   };
+  return t;
 }
 
 /** A put of `bytes` with its length and, unless `sha` is null, its SHA-256. */
@@ -629,6 +635,175 @@ describe("R2's checksum refusal", () => {
 // ── no key beside an account in any log line, through the whole plane ──────
 
 const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const;
+
+// ── what an account stores (decision 0112) ───────────────────────────────────
+
+describe('the storage limit', () => {
+  const small = (bytes: number, uploadsPerDay = 100) => {
+    const store = new MemoryVaultStore(() => new Date(NOW));
+    const quota = memoryVaultQuota(store, () => ({ bytes, uploadsPerDay }));
+    return { t: harness({ store, deps: { quota: () => quota } }), store, quota };
+  };
+  const KIB16 = 16 * 1024;
+
+  it('refuses a put past the total with 413 vault_full and the figures, storing nothing', async () => {
+    const { t, store } = small(KIB16);
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'))).status).toBe(200);
+    const res = await put(t, obj('documents', 'doc-2'), bytesOf('b'));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ ok: false, error: 'vault_full', usedBytes: KIB16, limitBytes: KIB16 });
+    expect(store.objects.size).toBe(1);
+    expect(store.calls).toEqual(['put']);
+  });
+
+  it('takes the snapshot of a full account, a replacement, and a put after a delete or the wipe', async () => {
+    const { t } = small(KIB16);
+    await put(t, obj('documents', 'doc-1'), bytesOf('a'));
+    expect((await put(t, obj('db', 'vault-v1'), bytesOf('snapshot'))).status).toBe(200);
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('again'))).status).toBe(200);
+    expect((await t.send('DELETE', obj('documents', 'doc-1'))).status).toBe(200);
+    expect((await put(t, obj('documents', 'doc-2'), bytesOf('b'))).status).toBe(200);
+    expect((await put(t, obj('documents', 'doc-3'), bytesOf('c'))).status).toBe(413);
+    expect((await t.send('DELETE', `/v1/vault/${ACCOUNT}`, { token: fx.slow })).status).toBe(200);
+    expect((await put(t, obj('documents', 'doc-3'), bytesOf('c'))).status).toBe(200);
+  });
+
+  it('gives concurrent puts no more than the space there is', async () => {
+    const { t, store } = small(4 * KIB16);
+    const answers = await Promise.all(Array.from({ length: 12 }, (_, i) => put(t, obj('documents', `doc-${i}`), bytesOf('x'))));
+    expect(answers.filter((r) => r.status === 200)).toHaveLength(4);
+    expect(answers.filter((r) => r.status === 413)).toHaveLength(8);
+    expect(store.objects.size).toBe(4);
+  });
+
+  it("refuses a put past the day's with 429 upload_limit and the wait", async () => {
+    const { t } = small(100 * KIB16, 1);
+    await put(t, obj('documents', 'doc-1'), bytesOf('a'));
+    const res = await put(t, obj('documents', 'doc-1'), bytesOf('a'));
+    expect(res.status).toBe(429);
+    const body = (await res.json()) as { error: string; retryAfterSeconds: number };
+    expect(body.error).toBe('upload_limit');
+    expect(body.retryAfterSeconds).toBeGreaterThan(0);
+    expect(body.retryAfterSeconds).toBeLessThanOrEqual(86_400);
+  });
+
+  it('counts nothing before the gate, nor for a put its own headers refuse', async () => {
+    const { t, quota } = small(KIB16);
+    await put(t, obj('documents', 'doc-1'), bytesOf('a'), { token: null });
+    await put(t, obj('documents', 'doc-1', OTHER), bytesOf('a'));
+    await put(t, obj('nope', 'doc-1'), bytesOf('a'));
+    await put(t, obj('documents', 'doc-1'), bytesOf('a'), { sha: 'zz' });
+    await t.send('PUT', obj('documents', 'doc-1'), { body: 'x', headers: { 'content-length': String(VAULT_MAX_OBJECT_BYTES + 1) } });
+    expect(quota.calls).toEqual([]);
+    for (const refuse of ['global', 'ip', 'account'] as const) {
+      const q = memoryVaultQuota(new MemoryVaultStore());
+      await put(harness({ refuse, deps: { quota: () => q } }), obj('documents', 'doc-1'), bytesOf('a'));
+      expect(q.calls).toEqual([]);
+    }
+    const low = memoryVaultQuota(new MemoryVaultStore());
+    await put(harness({ authority: { status: 'not_found' }, deps: { quota: () => low } }), obj('documents', 'doc-1'), bytesOf('a'));
+    expect(low.calls).toEqual([]);
+  });
+
+  it('frees the place of a refused checksum, and holds that of a put the store failed', async () => {
+    const { t, store, quota } = small(KIB16);
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'), { sha: '0'.repeat(64) })).status).toBe(400);
+    expect(quota.ledger(PREFIX).used()).toBe(0);
+    store.failWith = new Error('down');
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'))).status).toBe(503);
+    store.failWith = null;
+    expect(quota.ledger(PREFIX).used()).toBe(KIB16);
+    expect((await put(t, obj('documents', 'doc-2'), bytesOf('a'))).status).toBe(413);
+    // The same object again takes the place it holds.
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'))).status).toBe(200);
+  });
+
+  it('takes no put while the ledger does not answer, and still reads, deletes and wipes', async () => {
+    const { t, store, quota } = small(10 * KIB16);
+    await put(t, obj('documents', 'doc-1'), bytesOf('a'));
+    await put(t, obj('documents', 'doc-2'), bytesOf('a'));
+    quota.failWith = new Error('object overloaded');
+    const refused = await put(t, obj('documents', 'doc-3'), bytesOf('a'));
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ error: 'vault_unavailable' });
+    expect((await t.send('GET', obj('documents', 'doc-1'))).status).toBe(200);
+    expect((await t.send('DELETE', obj('documents', 'doc-1'))).status).toBe(200);
+    expect(store.objects.size).toBe(1);
+    expect((await t.send('DELETE', `/v1/vault/${ACCOUNT}`, { token: fx.slow })).status).toBe(200);
+    expect(store.objects.size).toBe(0);
+  });
+
+  it('answers a stored put 200 when the ledger misses its settling, and counts it', async () => {
+    const { t, store, quota } = small(KIB16);
+    const working = { ...quota };
+    quota.commit = () => Promise.reject(new Error('gone'));
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'))).status).toBe(200);
+    quota.commit = (...args) => working.commit(...args);
+    expect(store.objects.size).toBe(1);
+    expect((await put(t, obj('documents', 'doc-2'), bytesOf('a'))).status).toBe(413);
+  });
+
+  it('says nothing is free after a wipe that failed partway', async () => {
+    const { t, store, quota } = small(KIB16);
+    await put(t, obj('documents', 'doc-1'), bytesOf('a'));
+    store.failWith = new Error('down');
+    expect((await t.send('DELETE', `/v1/vault/${ACCOUNT}`, { token: fx.slow })).status).toBe(503);
+    store.failWith = null;
+    expect(quota.calls.slice(-2)).toEqual(['beginWipe', 'finishWipe']);
+    expect((await put(t, obj('documents', 'doc-2'), bytesOf('a'))).status).toBe(413);
+  });
+
+  it('runs a put, a delete and a wipe to their end through waitUntil, settling included', async () => {
+    const { t, quota } = small(10 * KIB16);
+    const held: Promise<unknown>[] = [];
+    t.waitUntil = (p) => void held.push(p);
+    const runs: [() => Promise<Response>, string[]][] = [
+      [() => put(t, obj('documents', 'doc-1'), bytesOf('a')), ['reserve', 'commit']],
+      [() => put(t, obj('documents', 'doc-1'), bytesOf('a'), { sha: '0'.repeat(64) }), ['reserve', 'cancel']],
+      [() => t.send('DELETE', obj('documents', 'doc-1')), ['beginDelete', 'finishDelete']],
+      [() => t.send('DELETE', `/v1/vault/${ACCOUNT}`, { token: fx.slow }), ['beginWipe', 'finishWipe']],
+    ];
+    for (const [run, calls] of runs) {
+      held.length = 0;
+      quota.calls.length = 0;
+      await run();
+      expect(held).toHaveLength(1);
+      expect(quota.calls).toEqual(calls);
+    }
+  });
+
+  it("ends a put's body at the deadline, when the stream can be bounded, and the ledger holds its place", async () => {
+    class Fixed extends TransformStream<Uint8Array, Uint8Array> {
+      constructor(readonly length: number) {
+        super();
+      }
+    }
+    vi.stubGlobal('FixedLengthStream', Fixed);
+    try {
+      const store = new MemoryVaultStore(() => new Date(NOW));
+      const quota = memoryVaultQuota(store);
+      const t = harness({ store, deps: { quota: () => quota, putDeadlineMs: 30 } });
+      const never = new ReadableStream<Uint8Array>({ start: (k) => k.enqueue(new Uint8Array(4)) });
+      const res = await t.send('PUT', obj('documents', 'doc-1'), { body: never, duplex: true, headers: { 'content-length': '8' } });
+      expect(res.status).toBe(503);
+      expect(store.objects.size).toBe(0);
+      expect(quota.calls).toEqual(['reserve', 'fail']);
+      expect((await put(t, obj('documents', 'doc-1'), bytesOf('whole'))).status).toBe(200);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('answers 503 vault_quota_unprovisioned on a put while VAULT_QUOTA_DO is unbound, except under development', async () => {
+    const t = harness({ deps: { quota: () => null } });
+    const res = await put(t, obj('documents', 'doc-1'), bytesOf('a'));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ error: 'vault_quota_unprovisioned' });
+    expect((await t.send('GET', obj('documents', 'doc-1'))).status).toBe(404);
+    expect((await t.send('DELETE', obj('documents', 'doc-1'))).status).toBe(200);
+    expect((await put(t, obj('documents', 'doc-1'), bytesOf('a'), { env: { ENVIRONMENT: 'development' } })).status).toBe(200);
+  });
+});
 
 describe('the logs', () => {
   const lines: string[] = [];

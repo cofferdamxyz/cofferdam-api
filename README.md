@@ -10,7 +10,7 @@ src/
   env.ts             typed bindings (keep in sync with wrangler.jsonc)
   routes/            one sub-router per surface (self, aa, ceremony, session, attester,
                      enterprise, activity, sepolia, health)
-  services/          the logic behind them: selfBind, bindBundleDO, vaultHandoffDO, userOp, ceremony,
+  services/          the logic behind them: selfBind, bindBundleDO, vaultHandoffDO, vaultQuotaDO, userOp, ceremony,
                      sessionAttestation, activity, company, companyLinks, attester (RPC types)
   chain/             viem clients, chains.ts (which chain a request may read: Base Sepolia,
                      Base mainnet behind BASE_MAINNET_ENABLED), Celo reads,
@@ -42,7 +42,7 @@ The `xmtp/` Workers share this repository's dependencies and tests but deploy se
 | `POST /v1/attester/test-sign` | rail smoke test (served only under `ENVIRONMENT=development`, so `wrangler dev`; 404 on the deployment): synthetic signals with Celo's current roots, signed by the attester, checked against `SelfAttesterRegistry` on Base |
 | `GET /v1/activity?address=`, `GET /v1/activity/check` | USDC transfers per chain (the webhook-fed record and 200-block RPC scans on Sepolia, SQD Portal on mainnet) and a cheap "anything new" check |
 | `POST /v1/activity/webhooks/cdp` | CDP onchain webhook: verifies `X-Hook0-Signature`, records each MockUSDC transfer in the sender's and recipient's `ActivityDO` |
-| `PUT`, `GET`, `HEAD`, `DELETE /v1/vault/:account/objects/:kind/:id`, `POST /v1/vault/:account/list` | the Vault mirror (decision 0081): the account's sealed blobs and one snapshot object (the sealed database with its key's wrap) in R2 under its lower-cased address, gated by a `csa1:` session and an active High authority on Base; `503 vault_unprovisioned` until the `cofferdam-vault` bucket is bound |
+| `PUT`, `GET`, `HEAD`, `DELETE /v1/vault/:account/objects/:kind/:id`, `POST /v1/vault/:account/list` | the Vault mirror (decision 0081): the account's sealed blobs and one snapshot object (the sealed database with its key's wrap) in R2 under its lower-cased address, gated by a `csa1:` session and an active High authority on Base; `503 vault_unprovisioned` until the `cofferdam-vault` bucket is bound; 1 GiB and 2,000 puts a day per account (decision 0112: `413 vault_full`, `429 upload_limit`) |
 | `DELETE /v1/vault/:account` | wipes the account's whole Vault prefix; needs a slow (fresh passkey) session |
 | `PUT /v1/vault/:account/handover/:keyHash` | the device-link ceremony's relay (decision 0081, step 5): the old phone puts the two Vault roots sealed to the new phone's handover key, at most 4 KiB with `content-length`, on a slow session; held ten minutes in a `VaultHandoffDO` named by the `keyHash` and the account, one slot per account (`409 handover_exists` on a second put); `503 handover_unprovisioned` until `VAULT_HANDOFF_DO` is bound |
 | `GET /v1/vault/:account/handover/:keyHash` | the new phone takes the blob once on its fast session: `404 handover_pending` before the put or for another account, `410 handover_taken` after; `HEAD` answers `405` so it never spends the take |

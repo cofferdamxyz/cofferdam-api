@@ -39,6 +39,13 @@
  * account: the store's failures log the operation and the error's name only,
  * and the request logger sees `redactVaultPath`'s path.
  *
+ * What an account stores and its puts of the day are limited (decision 0112,
+ * `services/vault/quota.ts`): a put reserves its length in the account's ledger
+ * after the gate and its own header checks, and before any byte is read
+ * (`413 vault_full`, `429 upload_limit`); a delete and the wipe free it, and
+ * never wait on the ledger. `VAULT_QUOTA_DO` unbound outside development:
+ * `503 vault_quota_unprovisioned` on a put.
+ *
  * The handover routes are the device-link ceremony's relay (step 5): the old
  * phone puts the two Vault roots sealed to the new phone's X25519 key, the
  * new phone takes them once. They pass the same gate, but sit on
@@ -58,7 +65,8 @@ import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/author
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import type { PasskeySession, SessionTier } from '../services/sessionAttestation.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
-import { envVaultStore, isChecksumMismatch, type VaultObjectBody, type VaultStore } from '../services/vault/store.js';
+import { envVaultQuota, VAULT_PUT_DEADLINE_MS, VAULT_SNAPSHOT_KEY, type VaultQuota } from '../services/vault/quota.js';
+import { envVaultStore, isChecksumMismatch, type VaultObjectBody, type VaultObjectInfo, type VaultStore } from '../services/vault/store.js';
 import { envHandoffStore, type HandoffStore } from '../services/vaultHandoffStore.js';
 
 /** The largest object a put takes. */
@@ -93,6 +101,10 @@ export interface VaultRouteDeps {
   authorityMemo: AuthorityMemo;
   /** The bucket behind the routes, or null when `VAULT` is not bound. */
   store(env: Env): VaultStore | null;
+  /** How long a put may take (default `VAULT_PUT_DEADLINE_MS`). */
+  putDeadlineMs?: number;
+  /** The accounts' storage ledgers, or null when `VAULT_QUOTA_DO` is not bound (default: from the env). */
+  quota?(env: Env): VaultQuota | null;
   /** The v2 proof replay cache, or null when `POP_REPLAY_DO` is not bound (default: from the env). */
   replayStore?(env: Env): ReplayStore | null;
   /** The handover relay, or null when `VAULT_HANDOFF_DO` is not bound (default: from the env). */
@@ -152,6 +164,18 @@ async function overLimit(rl: RateLimit | undefined, key: string): Promise<boolea
   } catch {
     return false;
   }
+}
+
+/**
+ * A put's body, ended at the deadline with an error, so R2 keeps none of a put
+ * that outlives its place. `FixedLengthStream` keeps the known length R2 asks
+ * for; only workerd has it (the tests' Node streams pass as they are).
+ */
+function bounded(body: ReadableStream<Uint8Array>, size: number, ms: number): ReadableStream<Uint8Array> {
+  if (typeof FixedLengthStream === 'undefined') return body;
+  const { readable, writable } = new FixedLengthStream(size);
+  body.pipeTo(writable, { signal: AbortSignal.timeout(ms) }).catch(() => undefined);
+  return readable as ReadableStream<Uint8Array>;
 }
 
 type VaultContext = Context<{ Bindings: Env }>;
@@ -277,14 +301,89 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
   }
 
   /** Path checks, then the gate: the key under the attested prefix, or the refusal. */
-  async function objectGate(c: VaultContext): Promise<{ store: VaultStore; key: string } | Response> {
+  async function objectGate(c: VaultContext): Promise<{ store: VaultStore; key: string; prefix: string; path: string } | Response> {
     const path = objectPath(c);
     if (typeof path !== 'string') return path;
     const store = vaultStore(c);
     if (store instanceof Response) return store;
     const admitted = await admit(c, 'fast');
     if (admitted instanceof Response) return admitted;
-    return { store, key: `${admitted.prefix}/${path}` };
+    return { store, key: `${admitted.prefix}/${path}`, prefix: admitted.prefix, path };
+  }
+
+  const quotaOf = (c: VaultContext) => (deps.quota ?? envVaultQuota)(c.env);
+
+  /** A ledger call whose failure must not change the answer: the ledger resolves it from R2 later. */
+  async function settle(op: string, call: () => Promise<unknown>): Promise<void> {
+    try {
+      await call();
+    } catch (err) {
+      log({ kind: 'vault', op, error: err instanceof Error ? err.name : typeof err });
+    }
+  }
+
+  /** Delete one object and free its place. The ledger never stops a delete: one it does not answer frees nothing yet. */
+  async function deleteOne(c: VaultContext, gate: { store: VaultStore; key: string; prefix: string; path: string }): Promise<void> {
+    const quota = gate.path === VAULT_SNAPSHOT_KEY ? null : quotaOf(c);
+    let id: number | null = null;
+    if (quota) await settle('quota_delete', async () => (id = await quota.beginDelete(gate.prefix, gate.path, deps.now())));
+    try {
+      await gate.store.delete([gate.key]);
+    } catch (err) {
+      if (quota && id !== null) await settle('quota_delete', () => quota.fail(gate.prefix, id!, deps.now()));
+      throw err;
+    }
+    if (quota && id !== null) await settle('quota_delete', () => quota.finishDelete(gate.prefix, id!, gate.path));
+  }
+
+  /** Reserve, put, settle: the part of a put that runs to its end. */
+  async function putObject(
+    c: VaultContext,
+    gate: { store: VaultStore; key: string; prefix: string; path: string },
+    size: number,
+    sha256: string | undefined,
+    quota: VaultQuota | null,
+  ): Promise<Response> {
+    let place = 0; // 0: none taken (the snapshot, or no ledger under development)
+    if (quota) {
+      try {
+        const r = await quota.reserve(gate.prefix, gate.path, size, deps.now());
+        if (!r.ok && r.reason === 'full') {
+          return c.json({ ok: false, error: 'vault_full', usedBytes: r.usedBytes, limitBytes: r.limitBytes }, 413);
+        }
+        if (!r.ok) return c.json({ ok: false, error: 'upload_limit', retryAfterSeconds: r.retryAfterSeconds }, 429);
+        place = r.id;
+      } catch (err) {
+        return unavailable(c, 'quota_reserve', err);
+      }
+    }
+    let o: VaultObjectInfo;
+    try {
+      // Streamed straight to R2, which checks the length and the checksum.
+      const raw = c.req.raw.body as ReadableStream<Uint8Array> | null;
+      const body = raw ? bounded(raw, size, deps.putDeadlineMs ?? VAULT_PUT_DEADLINE_MS) : new Uint8Array(0);
+      o = await gate.store.put(gate.key, body, sha256 ? { sha256 } : undefined);
+    } catch (err) {
+      // Retrying the same bytes would fail the same way: tell the app so.
+      if (isChecksumMismatch(err)) {
+        if (quota && place) await settle('quota_put', () => quota.cancel(gate.prefix, place));
+        return c.json({ ok: false, error: 'checksum_mismatch', hint: 'the bytes received do not match x-cofferdam-sha256' }, 400);
+      }
+      if (quota && place) await settle('quota_put', () => quota.fail(gate.prefix, place, deps.now()));
+      return unavailable(c, 'put', err);
+    }
+    if (quota && place) await settle('quota_put', () => quota.commit(gate.prefix, place, gate.path, o.size));
+    return c.json({ ok: true, key: o.key, size: o.size, etag: o.etag });
+  }
+
+  /** Runs to its end even when the caller hangs up, so a put, a delete or a wipe settles with the ledger. */
+  function toTheEnd<T>(c: VaultContext, work: Promise<T>): Promise<T> {
+    try {
+      c.executionCtx.waitUntil(work.catch(() => undefined));
+    } catch {
+      // no execution context (the tests)
+    }
+    return work;
   }
 
   routes.put('/:account/objects/:kind/:id', async (c) => {
@@ -306,18 +405,9 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
       return c.json({ ok: false, error: 'bad_checksum', hint: 'x-cofferdam-sha256 is the bytes\' SHA-256 in hex' }, 400);
     }
 
-    try {
-      // Streamed straight to R2, which checks the length and the checksum.
-      const body = c.req.raw.body ?? new Uint8Array(0);
-      const o = await gate.store.put(gate.key, body, sha256 ? { sha256: sha256.toLowerCase() } : undefined);
-      return c.json({ ok: true, key: o.key, size: o.size, etag: o.etag });
-    } catch (err) {
-      // Retrying the same bytes would fail the same way: tell the app so.
-      if (isChecksumMismatch(err)) {
-        return c.json({ ok: false, error: 'checksum_mismatch', hint: 'the bytes received do not match x-cofferdam-sha256' }, 400);
-      }
-      return unavailable(c, 'put', err);
-    }
+    const quota = quotaOf(c);
+    if (!quota && c.env.ENVIRONMENT !== 'development') return c.json({ ok: false, error: 'vault_quota_unprovisioned' }, 503);
+    return toTheEnd(c, putObject(c, gate, size, sha256?.toLowerCase(), quota));
   });
 
   // GET, and HEAD, which Hono serves through the GET route with the method kept.
@@ -345,7 +435,7 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
     const gate = await objectGate(c);
     if (gate instanceof Response) return gate;
     try {
-      await gate.store.delete([gate.key]);
+      await toTheEnd(c, deleteOne(c, gate));
       return c.json({ ok: true });
     } catch (err) {
       return unavailable(c, 'delete', err);
@@ -396,21 +486,32 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
     if (store instanceof Response) return store;
     const admitted = await admit(c, 'slow');
     if (admitted instanceof Response) return admitted;
+    return toTheEnd(c, wipe(c, store, admitted.prefix));
+  });
+
+  async function wipe(c: VaultContext, store: VaultStore, prefix: string): Promise<Response> {
+    const quota = quotaOf(c);
+    let id: number | null = null;
+    if (quota) await settle('quota_wipe', async () => (id = await quota.beginWipe(prefix, deps.now())));
     let deleted = 0;
+    let whole = false;
     try {
       let cursor: string | undefined;
       do {
-        const page = await store.list({ prefix: `${admitted.prefix}/`, cursor });
+        const page = await store.list({ prefix: `${prefix}/`, cursor });
         const keys = page.objects.map((o) => o.key);
         await store.delete(keys);
         deleted += keys.length;
         cursor = page.cursor;
       } while (cursor);
+      whole = true;
     } catch (err) {
       return unavailable(c, 'wipe', err);
+    } finally {
+      if (quota && id !== null) await settle('quota_wipe', () => quota.finishWipe(prefix, id!, whole));
     }
     return c.json({ ok: true, deleted });
-  });
+  }
 
   /**
    * The handover's checks, then the gate: the key hash's format before any

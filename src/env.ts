@@ -21,6 +21,7 @@ import type { KycDO } from './services/kycDO.js';
 import type { OnrampDO } from './services/onrampDO.js';
 import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
+import type { VaultQuotaDO } from './services/vaultQuotaDO.js';
 
 export interface Env {
   // ── vars ────────────────────────────────────────────────────────
@@ -529,6 +530,13 @@ export interface Env {
    * the handover routes answer 503 `handover_unprovisioned`.
    */
   VAULT_HANDOFF_DO?: DurableObjectNamespace<VaultHandoffDO>;
+
+  /**
+   * What each account stores in the Vault mirror and its puts of the day, one object per account
+   * (services/vaultQuotaDO.ts, workspace decision 0112). Unbound outside development: a put answers 503
+   * `vault_quota_unprovisioned`; reads and deletes go on.
+   */
+  VAULT_QUOTA_DO?: DurableObjectNamespace<VaultQuotaDO>;
 
   /**
    * The attachment quota (services/attachmentQuotaDO.ts, workspace decision 0093): one object per account
