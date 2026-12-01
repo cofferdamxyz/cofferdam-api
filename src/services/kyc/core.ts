@@ -3,8 +3,8 @@
 
 /**
  * The provider-neutral KYC core (workspace decision 0103, rules 2 and 9;
- * Proposed). Not routed yet: the routes, the Durable Object that hosts the
- * store and the session gates are the wiring step, for the founder's go.
+ * Proposed). `engine.ts` serializes it per identity inside `KycDO`, and
+ * `routes/kyc.ts` is its surface, off unless `KYC_ENABLED` is `"true"`.
  *
  * - **The router** picks the adapter from the tax id's country and the
  *   subject (`kycRouter`).
@@ -197,7 +197,18 @@ export async function startKyc(deps: KycDeps, identity: string, input: StartInpu
     await old?.remove?.(current.profileId).catch(() => undefined);
   }
   const view = await adapter.start(ctx);
-  return save(deps, identity, adapter.id, country, view);
+  let saved: KycOutcome;
+  try {
+    saved = await save(deps, identity, adapter.id, country, view);
+  } catch (err) {
+    // No record points at the profile just opened: it goes, best effort, rather than stay orphaned.
+    await adapter.remove?.(view.profileId).catch(() => undefined);
+    throw err;
+  }
+  if (saved.record.profileId !== view.profileId || (saved.record.status === 'blocked' && view.status !== 'blocked')) {
+    await adapter.remove?.(view.profileId).catch(() => undefined);
+  }
+  return saved;
 }
 
 /**
@@ -282,31 +293,39 @@ export async function forgetKyc(deps: KycDeps, identity: string): Promise<boolea
 
 export type KycWebhookResult =
   | { ok: false; reason: 'unknown_adapter' | 'signature' }
-  /** `applied` false: a profile no identity holds (a deleted one, or another environment's). */
+  /** `applied` false: a profile no identity holds (a deleted one, or another environment's), or a blocked one. */
   | { ok: true; applied: boolean; event: string };
 
 /**
- * One provider webhook: the signature over the raw body first, then the
- * profile read again from the provider and stored. A provider read that
- * throws propagates, so the route answers 5xx and the provider delivers again.
+ * A verified delivery's effect: the profile is read again from its provider
+ * and stored. False when no identity holds it or it is blocked. A provider
+ * read that throws propagates.
+ */
+export async function applyKycHint(deps: KycDeps, adapterId: KycAdapterId, profileId: string): Promise<boolean> {
+  const adapter = deps.router.byId(adapterId);
+  if (!adapter) throw new KycInputError('unknown_adapter');
+  const identity = await deps.store.identityOf(adapterId, profileId);
+  if (!identity) return false;
+  const current = await deps.store.get(identity);
+  if (!current || current.profileId !== profileId || current.status === 'blocked') return false;
+  const view = await adapter.status(profileId);
+  if (!view) await deps.store.remove(identity);
+  else await save(deps, identity, adapterId, current.taxIdCountry, view);
+  return true;
+}
+
+/**
+ * One provider webhook: the signature over the raw body first, then
+ * `applyKycHint`. The route verifies in the Worker and applies in the Durable
+ * Object, so an unsigned delivery never reaches the object; this is both in
+ * one, for the tests and for an adapter run outside it.
  */
 export async function handleKycWebhook(deps: KycDeps, adapterId: KycAdapterId, req: KycWebhookRequest): Promise<KycWebhookResult> {
   const adapter = deps.router.byId(adapterId);
   if (!adapter) return { ok: false, reason: 'unknown_adapter' };
   const hint = await adapter.verifyWebhook(req);
   if (!hint) return { ok: false, reason: 'signature' };
-  const identity = await deps.store.identityOf(adapterId, hint.profileId);
-  if (!identity) return { ok: true, applied: false, event: hint.event };
-  const current = await deps.store.get(identity);
-  if (!current || current.profileId !== hint.profileId) return { ok: true, applied: false, event: hint.event };
-  if (current.status === 'blocked') return { ok: true, applied: false, event: hint.event };
-  const view = await adapter.status(hint.profileId);
-  if (!view) {
-    await deps.store.remove(identity);
-    return { ok: true, applied: true, event: hint.event };
-  }
-  await save(deps, identity, adapterId, current.taxIdCountry, view);
-  return { ok: true, applied: true, event: hint.event };
+  return { ok: true, applied: await applyKycHint(deps, adapterId, hint.profileId), event: hint.event };
 }
 
 // ── Checkpoints (rule 2) ─────────────────────────────────────────────────────

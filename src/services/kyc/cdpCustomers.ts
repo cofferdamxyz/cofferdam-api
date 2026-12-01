@@ -21,7 +21,8 @@
  * stays `pending`.
  *
  * **The W-9** is behind `KYC_CDP_TAX_ATTESTATION` (0103 question 15, ask C5)
- * and refused while it is off. With it on, a submit that sets a name or the
+ * and refused while it is off; on, it is refused outside development and
+ * staging. No answer of the person's is ever defaulted. With it on, a submit that sets a name or the
  * SSN must carry the attestation, since Coinbase voids a W-9 when they change.
  *
  * **The form passes through.** `submit` validates the person's fields, sends
@@ -89,7 +90,7 @@ export interface CdpCustomersConfig {
   taxAttestation: boolean;
   /** Whether the Live host is allowed; only from `ENVIRONMENT=production` and `CDP_CUSTOMERS_LIVE="true"`. */
   allowLive: boolean;
-  /** `ENVIRONMENT=production`: the Sandbox is refused, since its magic values would pass every checkpoint. */
+  /** Any `ENVIRONMENT` but development or staging: the Sandbox is refused (its magic values would pass every checkpoint), and the W-9. */
   production?: boolean;
 }
 
@@ -113,15 +114,18 @@ export function cdpCustomersConfigOf(env: CdpCustomersEnv): CdpCustomersConfig |
   const apiKeySecret = env.CDP_CUSTOMERS_API_KEY_SECRET?.trim();
   if (!apiKeyId || !apiKeySecret) return null;
   const baseUrl = (env.CDP_CUSTOMERS_BASE_URL?.trim() || CDP_CUSTOMERS_SANDBOX_BASE).replace(/\/+$/, '');
-  const production = env.ENVIRONMENT === 'production';
-  const allowLive = production && env.CDP_CUSTOMERS_LIVE === 'true';
+  // An allowlist, so an unset or mistyped ENVIRONMENT is treated as production.
+  const production = env.ENVIRONMENT !== 'development' && env.ENVIRONMENT !== 'staging';
+  const allowLive = env.ENVIRONMENT === 'production' && env.CDP_CUSTOMERS_LIVE === 'true';
+  const taxAttestation = env.KYC_CDP_TAX_ATTESTATION === 'true';
   checkBase(baseUrl, allowLive, production);
+  checkTaxAttestation(taxAttestation, production);
   return {
     apiKeyId,
     apiKeySecret,
     baseUrl,
     webhookSecrets: (env.CDP_CUSTOMERS_WEBHOOK_SECRET ?? '').split(',').map((s) => s.trim()).filter(Boolean),
-    taxAttestation: env.KYC_CDP_TAX_ATTESTATION === 'true',
+    taxAttestation,
     allowLive,
     production,
   };
@@ -130,7 +134,7 @@ export function cdpCustomersConfigOf(env: CdpCustomersEnv): CdpCustomersConfig |
 function checkBase(baseUrl: string, allowLive: boolean, production = false): void {
   if (baseUrl === CDP_CUSTOMERS_SANDBOX_BASE) {
     // Anyone could pass the checkpoints with the Sandbox's documented magic values.
-    if (production) throw new KycConfigError('the CDP Customers Sandbox is refused under ENVIRONMENT=production');
+    if (production) throw new KycConfigError('the CDP Customers Sandbox is refused outside development and staging');
     return;
   }
   if (baseUrl === CDP_CUSTOMERS_LIVE_BASE) {
@@ -138,6 +142,11 @@ function checkBase(baseUrl: string, allowLive: boolean, production = false): voi
     throw new KycConfigError('the CDP Customers Live host needs ENVIRONMENT=production and CDP_CUSTOMERS_LIVE="true"');
   }
   throw new KycConfigError('CDP_CUSTOMERS_BASE_URL must be the CDP Sandbox or Live platform URL');
+}
+
+/** 0103 question 15 and ask C5 are open: no W-9 reaches Coinbase from production, whatever the var says. */
+function checkTaxAttestation(taxAttestation: boolean, production: boolean): void {
+  if (taxAttestation && production) throw new KycConfigError('KYC_CDP_TAX_ATTESTATION is refused outside development and staging until 0103 question 15 is ruled');
 }
 
 // ── The form (validated in memory, never kept) ───────────────────────────────
@@ -427,6 +436,7 @@ function stringField(obj: unknown, key: string): string | undefined {
 
 export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCustomersOptions = {}): KycAdapter {
   checkBase(config.baseUrl, config.allowLive, config.production ?? false);
+  checkTaxAttestation(config.taxAttestation, config.production ?? false);
   const doFetch = options.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const timeoutMs = options.timeoutMs ?? CDP_CUSTOMERS_TIMEOUT_MS;
   const now = options.now ?? Date.now;
@@ -471,9 +481,9 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
   }
 
   /** One call to a customers path, tried a second time on no answer, 429 or 5xx (a write under the same idempotency key). */
-  async function request(method: Method, path: string, body?: unknown): Promise<{ status: number; parsed: unknown }> {
+  async function request(method: Method, path: string, body?: unknown, key?: string): Promise<{ status: number; parsed: unknown }> {
     if (!CUSTOMER_PATH.test(path)) throw new Error('cdp-customers: only /v2/customers paths');
-    const idempotencyKey = method === 'GET' ? undefined : crypto.randomUUID();
+    const idempotencyKey = method === 'GET' ? undefined : (key ?? crypto.randomUUID());
     let last: CdpApiError | null = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       let answer: { status: number; parsed: unknown };
@@ -538,7 +548,7 @@ export function cdpCustomersAdapter(config: CdpCustomersConfig, options: CdpCust
         individual: {},
         capabilities: capabilities(),
         compliance: { requesterIpAddress: ip },
-      }).catch(refusal);
+      }, ctx.idempotencyKey).catch(refusal);
       if (status === 404) throw new KycProviderError('CDP answered 404 to a customer create');
       return viewOfCustomer(parsed);
     },

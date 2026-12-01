@@ -349,7 +349,7 @@ describe('cdp-customers: transport', () => {
 });
 
 describe('cdp-customers: configuration', () => {
-  const env = { CDP_CUSTOMERS_API_KEY_ID: KEY_ID, CDP_CUSTOMERS_API_KEY_SECRET: 'c2VjcmV0' };
+  const env = { ENVIRONMENT: 'staging', CDP_CUSTOMERS_API_KEY_ID: KEY_ID, CDP_CUSTOMERS_API_KEY_SECRET: 'c2VjcmV0' };
 
   it('is unconfigured without its key, and defaults to the Sandbox with both flags off', () => {
     expect(cdpCustomersConfigOf({})).toBeNull();
@@ -367,6 +367,24 @@ describe('cdp-customers: configuration', () => {
     expect(() => cdpCustomersConfigOf({ ...env, ENVIRONMENT: 'production' })).toThrow(KycConfigError);
     expect(() => cdpCustomersConfigOf({ ...env, ENVIRONMENT: 'production', CDP_CUSTOMERS_BASE_URL: CDP_CUSTOMERS_SANDBOX_BASE, CDP_CUSTOMERS_LIVE: 'true' })).toThrow(KycConfigError);
     expect(() => setup({ production: true })).toThrow(KycConfigError);
+    // An unset or mistyped ENVIRONMENT counts as production.
+    expect(() => cdpCustomersConfigOf({ ...env, ENVIRONMENT: undefined })).toThrow(KycConfigError);
+    expect(() => cdpCustomersConfigOf({ ...env, ENVIRONMENT: 'Staging' })).toThrow(KycConfigError);
+  });
+
+  it('refuses the W-9 in production, whatever the var says', () => {
+    const live = { ...env, ENVIRONMENT: 'production', CDP_CUSTOMERS_BASE_URL: CDP_CUSTOMERS_LIVE_BASE, CDP_CUSTOMERS_LIVE: 'true' };
+    expect(cdpCustomersConfigOf(live)?.taxAttestation).toBe(false);
+    expect(() => cdpCustomersConfigOf({ ...live, KYC_CDP_TAX_ATTESTATION: 'true' })).toThrow(/KYC_CDP_TAX_ATTESTATION/);
+    expect(() => cdpCustomersAdapter({ apiKeyId: KEY_ID, apiKeySecret: 'x', baseUrl: CDP_CUSTOMERS_LIVE_BASE, webhookSecrets: [], taxAttestation: true, allowLive: true, production: true })).toThrow(KycConfigError);
+    expect(cdpCustomersConfigOf({ ...env, KYC_CDP_TAX_ATTESTATION: 'true' })?.taxAttestation).toBe(true);
+  });
+
+  it('never defaults a W-9 answer', () => {
+    for (const missing of ['isExemptBackupWithholding', 'edeliveryConsent', 'acceptedAt'] as const) {
+      const { [missing]: _drop, ...rest } = w9;
+      expect(() => parseSubmit({ taxAttestation: rest }, { taxAttestation: true, now: NOW_MS })).toThrow(/taxAttestation/);
+    }
     expect(() => cdpCustomersAdapter({ apiKeyId: KEY_ID, apiKeySecret: 'x', baseUrl: CDP_CUSTOMERS_LIVE_BASE, webhookSecrets: [], taxAttestation: false, allowLive: false })).toThrow(KycConfigError);
   });
 

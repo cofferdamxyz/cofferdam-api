@@ -17,6 +17,7 @@ import type { AttachmentQuotaDO } from './services/attachmentQuotaDO.js';
 import type { BindBundleDO } from './services/bindBundleDO.js';
 import type { ChatUsageDO } from './services/chatUsageDO.js';
 import type { KeyBudgetDO } from './services/keyBudgetDO.js';
+import type { KycDO } from './services/kycDO.js';
 import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
 
@@ -112,7 +113,28 @@ export interface Env {
   CDP_API_KEY_SECRET?: string;
   CDP_WALLET_SECRET?: string;
 
-  // ── KYC (workspace decision 0103 rules 2 and 9; services/kyc/, not routed yet) ──
+  // ── KYC (workspace decision 0103 rules 2 and 9; routes/kyc.ts, services/kyc/) ──
+  /** `/v1/kyc/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
+  KYC_ENABLED?: string;
+  /**
+   * KYC at funding and award (`services/kyc/checkpoints.ts`; nothing calls it
+   * yet): off while unset, empty or `"false"`; any other value enforces.
+   */
+  KYC_ENFORCEMENT?: string;
+  /** The one object with every KYC record (`services/kycDO.ts`, migration `v8-kyc`). Unbound, `/v1/kyc/*` answers 503. */
+  KYC_DO?: DurableObjectNamespace<KycDO>;
+  /**
+   * The key of the identity's hash (`services/kyc/config.ts`): HMAC-SHA-256 of
+   * the account. A secret of its own, at least 32 characters. Unset, the routes
+   * answer `503 kyc_unconfigured`. Rotating it strands every record, blocked
+   * ones included.
+   */
+  KYC_IDENTITY_KEY?: string;
+  /** `/v1/kyc`: the global brake and the per-IP ceiling, then per account after the gate (status; start, submit, reset, forget). */
+  KYC_GLOBAL_RL?: RateLimit;
+  KYC_IP_RL?: RateLimit;
+  KYC_RL?: RateLimit;
+  KYC_WRITE_RL?: RateLimit;
   /**
    * The `cdp-customers` adapter's Secret API key: a key of its own, in the CDP
    * Portal's Sandbox environment until Live access is granted, with Customers
@@ -135,6 +157,7 @@ export interface Env {
   CDP_CUSTOMERS_WEBHOOK_SECRET?: string;
   /**
    * `"true"` forwards a W-9 tax attestation to CDP (0103 question 15, ask C5).
+   * Refused outside development and staging (the adapter is then not configured).
    * Off until the founder rules; while off, `transferStablecoin` never turns
    * active (the Sandbox, 2026-11-27).
    */

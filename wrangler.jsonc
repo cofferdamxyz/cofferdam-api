@@ -68,6 +68,12 @@
     // test deployment only), AA_MAINNET_TEST_ACCOUNTS and the secret
     // RELAYER_MAINNET_TEST_PRIVATE_KEY.
     "AA_MAINNET_TEST_RELAY": "false",
+    // KYC (workspace decision 0103; src/routes/kyc.ts): both off. KYC_ENABLED
+    // opens /v1/kyc/* for exactly "true"; KYC_ENFORCEMENT makes the funding and
+    // award checkpoints refuse (nothing calls them yet). KYC_CDP_TAX_ATTESTATION
+    // and KYC_UNIQUENESS_ENABLED stay unset: the founder's (0103 questions 15, 16).
+    "KYC_ENABLED": "false",
+    "KYC_ENFORCEMENT": "false",
     // Who signs the relay and the handle registrar (workspace decision 0090,
     // cdp-setup.md E4; src/services/hotSigner.ts): "key" (the raw secrets
     // RELAYER_PRIVATE_KEY and HANDLE_REGISTRAR_KEY) or "cdp" (the CDP accounts
@@ -211,6 +217,9 @@
   // and the gas they paid per UTC day; the var KEY_BUDGETS sets the budget that
   // alerts and the hard stop that refuses (unset: counted, never refused). Its
   // migration, v7-key-budget, is the founder's to deploy.
+  // KYC_DO is the one object with every KYC record (workspace decision 0103;
+  // services/kycDO.ts), reached only while KYC_ENABLED is "true". Its
+  // migration, v8-kyc, is the founder's to deploy.
   "durable_objects": {
     "bindings": [
       { "name": "BIND_BUNDLES_DO", "class_name": "BindBundleDO" },
@@ -220,7 +229,8 @@
       { "name": "VAULT_HANDOFF_DO", "class_name": "VaultHandoffDO" },
       { "name": "ATTACHMENT_QUOTA_DO", "class_name": "AttachmentQuotaDO" },
       { "name": "ATTACHMENT_ISSUER_DO", "class_name": "AttachmentIssuerDO" },
-      { "name": "KEY_BUDGET_DO", "class_name": "KeyBudgetDO" }
+      { "name": "KEY_BUDGET_DO", "class_name": "KeyBudgetDO" },
+      { "name": "KYC_DO", "class_name": "KycDO" }
     ]
   },
   // Workers AI, reached only through src/services/inference (decision 0037).
@@ -237,7 +247,8 @@
     { "tag": "v4-pop-replay", "new_sqlite_classes": ["PopReplayDO"] },
     { "tag": "v5-vault-handoff", "new_sqlite_classes": ["VaultHandoffDO"] },
     { "tag": "v6-attachments", "new_sqlite_classes": ["AttachmentQuotaDO", "AttachmentIssuerDO"] },
-    { "tag": "v7-key-budget", "new_sqlite_classes": ["KeyBudgetDO"] }
+    { "tag": "v7-key-budget", "new_sqlite_classes": ["KeyBudgetDO"] },
+    { "tag": "v8-kyc", "new_sqlite_classes": ["KycDO"] }
   ],
 
   // ─────────────────────────────────────────────────────────────────
@@ -309,7 +320,15 @@
     { "name": "BRS_MINT_RL", "namespace_id": "1129", "simple": { "limit": 4, "period": 60 } },
     // The same route's global brake and per-IP ceiling, both before the body.
     { "name": "BRS_MINT_GLOBAL_RL", "namespace_id": "1130", "simple": { "limit": 60, "period": 60 } },
-    { "name": "BRS_MINT_IP_RL", "namespace_id": "1131", "simple": { "limit": 10, "period": 60 } }
+    { "name": "BRS_MINT_IP_RL", "namespace_id": "1131", "simple": { "limit": 10, "period": 60 } },
+    // /v1/kyc (workspace decision 0103; off unless KYC_ENABLED): the global
+    // brake and the per-IP ceiling before the body, then per account after the
+    // gate: 30 status reads a minute (the app polls while a check is pending)
+    // and 6 writes (start, submit, reset, forget).
+    { "name": "KYC_GLOBAL_RL", "namespace_id": "1132", "simple": { "limit": 300, "period": 60 } },
+    { "name": "KYC_IP_RL", "namespace_id": "1133", "simple": { "limit": 60, "period": 60 } },
+    { "name": "KYC_RL", "namespace_id": "1134", "simple": { "limit": 30, "period": 60 } },
+    { "name": "KYC_WRITE_RL", "namespace_id": "1135", "simple": { "limit": 6, "period": 60 } }
   ],
 
   // ─────────────────────────────────────────────────────────────────

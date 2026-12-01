@@ -50,8 +50,10 @@ export interface KycRequestContext {
   requesterIp?: string;
   /** BCP 47, for a hosted page or a document's translation. */
   locale?: string;
-  /** Where a hosted page sends the person back. */
+  /** Where a hosted page sends the person back: the plane's choice, never the client's. */
   returnUrl?: string;
+  /** Reused when a start whose answer never came is tried again, so the provider opens one profile, not two. */
+  idempotencyKey?: string;
 }
 
 /** A Terms of Service document the person must read before accepting it (CDP: `requirements.tos.tosVersions[]`). */
