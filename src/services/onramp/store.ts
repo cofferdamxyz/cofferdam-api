@@ -25,7 +25,7 @@
  * concurrent orders never pass the limit, and given back when there is surely
  * no order: the destination was not proven, the request was never sent, or
  * Coinbase refused it (`noOrderMade`). It is kept when Coinbase may have made one (no answer, a
- * 408, a 409, a 5xx), when it made one we refused (over the cap, a failed check), and for an
+ * 408, a 409, a redirect, a 5xx), when it made one we refused (over the cap, a failed check), and for an
  * order never paid, or when it could not be given back. Nothing else frees one:
  * not the sweep of a reference or an order, and not a deletion of the person's
  * records, if one is ever built. A new `ONRAMP_IDENTITY_KEY` restarts every
