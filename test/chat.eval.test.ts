@@ -26,6 +26,12 @@
  * of the same shape, such as the spoken prompts' transcripts that
  * `scripts/chat/voice-asr.mjs` writes, and CHAT_EVAL_LABEL names its report
  * (`report-<date>-<label>.md`).
+ * `CHAT_EVAL_PROMPTS=test/chat-eval/hard-prompts.json` is the hard set for the
+ * Thinking models (workspace decision 0112 rule 8). A closed model in
+ * CHAT_REASONING_MODEL (`frontierAi.ts`) goes through the AI Gateway named by
+ * CHAT_EVAL_GATEWAY and spends at most CHAT_EVAL_BUDGET_USD (2 by default) in
+ * a run. CHAT_EVAL_MAX_TOKENS caps the Thinking model's replies, reasoning
+ * included, at another figure than the turn's 1,600.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -35,7 +41,8 @@ import { describe, expect, it } from 'vitest';
 
 import { parseFloor } from '../src/routes/chat.js';
 import { parseChatRequest, runChat, type ChatEvent, type ChatTier } from '../src/services/chat/run.js';
-import { createInference, type InferenceEnv, type InferenceOp } from '../src/services/inference/index.js';
+import { createInference, type InferenceEnv } from '../src/services/inference/index.js';
+import { FrontierBudget, isFrontier, withFrontier, withMaxTokens } from './chat-eval/frontierAi.js';
 import prompts from './chat-eval/prompts.json';
 import { createRestAi, type RecordedCall } from './chat-eval/restAi.js';
 import { reportMarkdown, scoreTurn, summarize, summaryText, validatePrompts, type EvalPrompt, type TurnResult } from './chat-eval/score.js';
@@ -45,7 +52,9 @@ const LIVE = process.env.CHAT_EVAL === '1';
 /** The action model's "today", so month expectations hold on any day. */
 const TODAY = Date.parse('2026-10-20T12:00:00Z');
 const ACCOUNT = '0x' + '00'.repeat(20);
-const OPS: InferenceOp[] = ['chat-router', 'chat-action', 'chat-answer', 'chat-long', 'chat-reasoning'];
+
+const ENV_VAR = { 'chat-router': 'CHAT_ROUTER_MODEL', 'chat-action': 'CHAT_ACTION_MODEL', 'chat-answer': 'CHAT_ANSWER_MODEL', 'chat-long': 'CHAT_LONG_MODEL', 'chat-reasoning': 'CHAT_REASONING_MODEL' } as const;
+const OPS = Object.keys(ENV_VAR) as (keyof typeof ENV_VAR)[];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -81,6 +90,11 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
     const gap = Number(process.env.CHAT_EVAL_GAP_MS ?? 500);
     const only = process.env.CHAT_EVAL_ONLY ? new RegExp(process.env.CHAT_EVAL_ONLY) : null;
     const localClef = parseLocalClef(process.env.CHAT_CLEF_LOCAL, 'CHAT_CLEF_LOCAL');
+    // Only the Thinking model may be a closed one; the router and the everyday models stay on Workers AI.
+    for (const op of OPS) if (op !== 'chat-reasoning' && env[ENV_VAR[op]] && isFrontier(env[ENV_VAR[op]]!)) throw new Error(`${ENV_VAR[op]}: only CHAT_REASONING_MODEL may be a closed model`);
+    const frontier = env.CHAT_REASONING_MODEL && isFrontier(env.CHAT_REASONING_MODEL) ? { gatewayId: process.env.CHAT_EVAL_GATEWAY ?? '', budget: new FrontierBudget(Number(process.env.CHAT_EVAL_BUDGET_USD ?? 2)) } : null;
+    const maxTokens = process.env.CHAT_EVAL_MAX_TOKENS ? Number(process.env.CHAT_EVAL_MAX_TOKENS) : null;
+    if (maxTokens !== null && !(Number.isInteger(maxTokens) && maxTokens > 0)) throw new Error('CHAT_EVAL_MAX_TOKENS must be a whole number of tokens');
     const selected = promptSet.filter((p) => !only || only.test(p.id));
 
     const results: TurnResult[] = [];
@@ -89,7 +103,9 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
     for (const prompt of selected) {
       // One adapter per turn, so a cancelled early answer that settles late lands on its own turn.
       const calls: RecordedCall[] = [];
-      const rest = createRestAi({ accountId, token, onCall: (c) => calls.push(c) });
+      const workersAi = createRestAi({ accountId, token, onCall: (c) => calls.push(c) });
+      const provider = frontier ? withFrontier(workersAi, { accountId, token, onCall: (c) => calls.push(c), ...frontier }) : workersAi;
+      const rest = maxTokens !== null ? withMaxTokens(provider, await createInference(env, { ai: workersAi })!.model('chat-reasoning'), maxTokens) : provider;
       const ai = localClef ? withLocalClef(rest, localClef, { onCall: (c) => calls.push(c) }) : rest;
       const inference = createInference(env, { ai })!;
       for (const op of OPS) models[op] = await inference.model(op);
@@ -98,7 +114,7 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
       const { messages } = parseChatRequest({ account: ACCOUNT, messages: [...(prompt.history ?? []), { role: 'user', text: prompt.text }] });
       const log: Record<string, unknown>[] = [];
       const t0 = Date.now();
-      const evs = await events(runChat({ inference, messages, early, tier, highFloor, hireFloor, coins: ['USDC', 'BRS'], now: () => TODAY, log: (l) => log.push(l) }));
+      const evs = await events(runChat({ inference, messages, profile: prompt.profile, language: prompt.profile ? prompt.language : undefined, early, tier, highFloor, hireFloor, coins: ['USDC', 'BRS'], now: () => TODAY, log: (l) => log.push(l) }));
       const totalMs = Date.now() - t0;
       await sleep(Math.max(gap, 200));
       const result = scoreTurn(prompt, { events: evs as never, log, calls, totalMs, routerModel: models['chat-router']! });
@@ -108,9 +124,10 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
 
     const summary = summarize(results);
     console.log(summaryText(summary));
+    if (frontier) console.log(`closed model spend, reservations of unreported calls included: $${frontier.budget.spentUsd.toFixed(4)} of $${frontier.budget.limitUsd}`);
     const date = new Date().toISOString().slice(0, 10);
     const dir = join(__dirname, 'chat-eval');
-    const meta = { date, models, early, tier, highFloor, hireFloor, durationMs: Date.now() - started, ...(promptsFile ? { promptsFrom: basename(promptsFile) } : {}) };
+    const meta = { date, models, early, tier, highFloor, hireFloor, durationMs: Date.now() - started, ...(maxTokens !== null ? { maxTokens } : {}), ...(promptsFile ? { promptsFrom: basename(promptsFile) } : {}) };
     const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     const suffix = [localClef ? localClefSlug(localClef) : '', process.env.CHAT_EVAL_LABEL ? slug(process.env.CHAT_EVAL_LABEL) : ''].filter(Boolean);
     const name = `report-${date}${suffix.map((s) => `-${s}`).join('')}`;

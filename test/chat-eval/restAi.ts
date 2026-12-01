@@ -42,6 +42,8 @@ export interface RecordedCall {
   status: number | 'aborted' | 'network';
   aborted: boolean;
   usage?: Usage;
+  /** Why the model stopped, when it said (`length` or `max_tokens`: cut at its cap). */
+  finish?: string;
   /** Characters of streamed or returned text, for estimating output tokens. */
   outputChars: number;
   /** The plain result (Clef's answers), kept for threshold sweeps. */
@@ -75,11 +77,12 @@ function errorDetail(body: unknown): string {
 }
 
 /** The usage and text of one parsed SSE `data:` object (OpenAI-style or legacy `response`). */
-function chunkInfo(chunk: unknown): { usage?: Usage; text: string } {
+function chunkInfo(chunk: unknown): { usage?: Usage; text: string; finish?: string } {
   const c = (chunk ?? {}) as Record<string, any>;
   const delta = c.choices?.[0]?.delta?.content ?? c.response;
   const usage = c.usage && typeof c.usage === 'object' ? (c.usage as Usage) : undefined;
-  return { usage, text: typeof delta === 'string' ? delta : '' };
+  const finish = c.choices?.[0]?.finish_reason;
+  return { usage, text: typeof delta === 'string' ? delta : '', ...(typeof finish === 'string' ? { finish } : {}) };
 }
 
 function resultText(result: unknown): string {
@@ -94,16 +97,17 @@ function resultText(result: unknown): string {
  * Pass the stream through to the caller while reading its `data:` lines on the
  * side for usage and text length; record the call when it ends or is cancelled.
  */
-function observeStream(body: ReadableStream<Uint8Array>, done: (usage: Usage | undefined, chars: number, aborted: boolean) => void) {
+function observeStream(body: ReadableStream<Uint8Array>, done: (usage: Usage | undefined, chars: number, aborted: boolean, finish?: string) => void) {
   const decoder = new TextDecoder();
   let buffer = '';
   let usage: Usage | undefined;
   let chars = 0;
+  let finish: string | undefined;
   let settled = false;
   const settle = (aborted: boolean) => {
     if (settled) return;
     settled = true;
-    done(usage, chars, aborted);
+    done(usage, chars, aborted, finish);
   };
   const scan = (final: boolean) => {
     let nl: number;
@@ -116,6 +120,7 @@ function observeStream(body: ReadableStream<Uint8Array>, done: (usage: Usage | u
       try {
         const info = chunkInfo(JSON.parse(data));
         usage = info.usage ?? usage;
+        finish = info.finish ?? finish;
         chars += info.text.length;
       } catch {
         // a partial line; the run reads the same bytes and skips it too
@@ -181,8 +186,8 @@ export function createRestAi(opts: RestAiOptions): AiBinding {
     }
     if (stream) {
       if (!res.body) throw new RestAiError(model, res.status, 'empty stream');
-      return observeStream(res.body, (usage, chars, aborted) =>
-        record({ ms, streamMs: now() - t0, status: res.status, aborted, usage, outputChars: chars }),
+      return observeStream(res.body, (usage, chars, aborted, finish) =>
+        record({ ms, streamMs: now() - t0, status: res.status, aborted, usage, outputChars: chars, ...(finish ? { finish } : {}) }),
       );
     }
     const parsed = (await res.json()) as { result?: unknown; success?: boolean; errors?: unknown };

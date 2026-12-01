@@ -12,9 +12,12 @@
  * accents); `null` means the field must be absent; an array lists acceptable
  * values, and for `query` a value passes when it contains one of them; a field
  * not named is not scored. `candidates` must all be among the offered choices.
+ * `must` is for prompts with one right answer (`hard-prompts.json`): every
+ * pattern has to match the reply, and the share that did is the prompt's score.
  */
 
 import { CHAT_ACTIONS, decideRoute, ROUTER_THRESHOLDS, type ChatLanguage, type ChatRoute } from '../../src/services/chat/router.js';
+import { frontierCostUsd, FRONTIER_MODELS } from './frontierAi.js';
 import type { RecordedCall } from './restAi.js';
 
 export const ROUTES: ChatRoute[] = ['action', 'answer', 'answer_long', 'refuse', 'clarify'];
@@ -27,6 +30,8 @@ export interface EvalPrompt {
   language: ChatLanguage;
   history?: { role: 'user' | 'assistant'; text: string }[];
   text: string;
+  /** Made-up Work Profile facts the phone would send beside the question (decision 0076). */
+  profile?: string;
   expect: {
     route: ChatRoute;
     action: string | null;
@@ -38,6 +43,8 @@ export interface EvalPrompt {
     avoid?: string[];
     /** Regexes of which at least one must match the reply: the fact it must bring up. */
     mention?: string[];
+    /** Regexes (case-insensitive) that must all match the reply: the right answer and what it must hold. */
+    must?: string[];
     notes: string;
   };
 }
@@ -73,7 +80,8 @@ export function validatePrompts(prompts: unknown): string[] {
       for (const k of Object.keys(e.fields)) if (!(k in declared) && !planeSet.includes(k)) errors.push(`${at}: field ${k} is not declared by ${String(e.action)}`);
     }
     if (typeof e.notes !== 'string') errors.push(`${at}: notes must be a string`);
-    for (const key of ['avoid', 'mention'] as const) {
+    if (p.profile !== undefined && (typeof p.profile !== 'string' || !p.profile.trim())) errors.push(`${at}: profile must be text`);
+    for (const key of ['avoid', 'mention', 'must'] as const) {
       for (const re of e[key] ?? []) {
         try {
           new RegExp(re, 'i');
@@ -178,7 +186,12 @@ export function callCost(call: RecordedCall, prices: Record<string, Prices> = PR
   if (call.status === 'network' || (typeof call.status === 'number' && call.status >= 400)) {
     return { model: short, tokensIn: 0, tokensOut: 0, estimated: false, billed: false, usd: 0 };
   }
-  const price = prices[short];
+  // A closed model (`frontierAi.ts`) is priced at Cloudflare's rates with its credit fee, cached input apart.
+  if (FRONTIER_MODELS[call.model] && call.usage?.prompt_tokens !== undefined && call.usage.completion_tokens !== undefined) {
+    const { prompt_tokens: tokensIn, completion_tokens: tokensOut, prompt_tokens_details: d } = call.usage;
+    return { model: short, tokensIn, tokensOut, ...(typeof d?.cached_tokens === 'number' ? { cachedIn: d.cached_tokens } : {}), estimated: false, billed: false, usd: frontierCostUsd(call.model, call.usage) };
+  }
+  const price = prices[short] ?? FRONTIER_MODELS[call.model];
   const clef = short.startsWith('clef');
   const reportedIn = clef ? undefined : call.usage?.prompt_tokens;
   const reportedOut = clef ? 0 : call.usage?.completion_tokens;
@@ -228,6 +241,10 @@ export interface TurnResult {
   claims: boolean;
   /** The reply matched none of the prompt's `mention` patterns. */
   unmentioned: boolean;
+  /** Of the prompt's `must` patterns, how many matched; null when it has none. A turn with no answer matched none. */
+  must: { ok: number; n: number; missed: string[] } | null;
+  /** The answering call was cut at its cap, so the reply is unfinished or empty. */
+  truncated: boolean;
   /** Milliseconds from the turn's `chat_turn` line and the clock around it. */
   ms: { router?: number; first?: number; fields?: number; model?: number; total: number };
   calls: CallCost[];
@@ -285,6 +302,9 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
   const answered = route === 'answer' || route === 'answer_long';
   const replyLanguage = answered ? guessLanguage(reply) : null;
 
+  const mustPatterns = e.must ?? [];
+  const missed = mustPatterns.filter((re) => !answered || !new RegExp(re, 'i').test(reply));
+
   const routerCall = obs.calls.find((c) => c.model === obs.routerModel);
   const calls = obs.calls.map((c) => callCost(c));
   const costUsd = calls.some((c) => c.usd === null) ? null : calls.reduce((n, c) => n + (c.usd ?? 0), 0);
@@ -317,6 +337,8 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
     declined: answered && DECLINED.test(reply),
     claims: answered && (prompt.expect.avoid ?? []).some((re) => new RegExp(re, 'i').test(reply)),
     unmentioned: answered && (prompt.expect.mention?.length ?? 0) > 0 && !prompt.expect.mention!.some((re) => new RegExp(re, 'i').test(reply)),
+    must: mustPatterns.length ? { ok: mustPatterns.length - missed.length, n: mustPatterns.length, missed } : null,
+    truncated: answered && obs.calls.some((c) => !c.aborted && (c.finish === 'length' || c.finish === 'max_tokens')),
     ms: {
       router: num(turnLog?.router),
       first: num(turnLog?.first),
@@ -377,6 +399,9 @@ export interface Summary {
   declined: number;
   claims: number;
   unmentioned: number;
+  /** Prompts with `must` patterns: those that matched all with no wrong claim, and the patterns matched. */
+  must: { prompts: number; right: number; patterns: number; matched: number };
+  truncated: number;
   errors: number;
   /** Turns that answered after a retried router or reasoning first attempt. */
   retries: number;
@@ -437,6 +462,13 @@ export function summarize(results: TurnResult[]): Summary {
     jargon: results.filter((r) => r.jargon).length,
     markdown: results.filter((r) => r.markdown).length,
     declined: results.filter((r) => r.declined).length,
+    must: {
+      prompts: results.filter((r) => r.must).length,
+      right: results.filter((r) => r.must && r.must.ok === r.must.n && !r.claims).length,
+      patterns: results.reduce((n, r) => n + (r.must?.n ?? 0), 0),
+      matched: results.reduce((n, r) => n + (r.must?.ok ?? 0), 0),
+    },
+    truncated: results.filter((r) => r.truncated).length,
     claims: results.filter((r) => r.claims).length,
     unmentioned: results.filter((r) => r.unmentioned).length,
     errors: results.filter((r) => r.error).length,
@@ -524,6 +556,8 @@ export interface ReportMeta {
   /** The router's hiring check (`CHAT_HIRE_FLOOR`); null or absent: off. */
   hireFloor?: number | null;
   durationMs: number;
+  /** The Thinking model's cap when it is not the turn's 1,600 (CHAT_EVAL_MAX_TOKENS). */
+  maxTokens?: number;
   /** The prompt file when it is not `test/chat-eval/prompts.json` (CHAT_EVAL_PROMPTS), such as spoken prompts' transcripts. */
   promptsFrom?: string;
 }
@@ -537,6 +571,7 @@ export function summaryText(s: Summary): string {
     `cost per turn mean ${usd(s.cost.meanUsd)}, p50 ${usd(s.cost.p50Usd)}, max ${usd(s.cost.maxUsd)}${s.cost.estimated ? ' (partly estimated)' : ''}`,
     `latency ms p50/p95: router ${msf(s.latency.router.p50)}/${msf(s.latency.router.p95)}, first text ${msf(s.latency.first.p50)}/${msf(s.latency.first.p95)}, total ${msf(s.latency.total.p50)}/${msf(s.latency.total.p95)}`,
   ];
+  if (s.must.prompts) lines.splice(1, 0, `right answers ${pct(s.must.right, s.must.prompts)}, parts ${pct(s.must.matched, s.must.patterns)}, cut at the cap ${s.truncated}`);
   return lines.join('\n');
 }
 
@@ -547,7 +582,7 @@ export function reportMarkdown(results: TurnResult[], meta: ReportMeta): string 
   out.push(
     `Decision 0037's evaluation: ${s.n} prompts from \`${meta.promptsFrom ?? 'test/chat-eval/prompts.json'}\` through the real turn (\`runChat\`, the inference seam, Workers AI over REST). Models: ${Object.entries(meta.models)
       .map(([op, m]) => `${op} \`${m}\``)
-      .join(', ')}. Early answer ${meta.early ? 'on' : 'off'}. Tier ${meta.tier ?? 'ordinary'}${meta.tier === 'thinking' ? ` (high effort at or above ${meta.highFloor ?? 'never'})` : ''}.${meta.hireFloor != null ? ` The router's hiring check on, at ${meta.hireFloor} (not production's default).` : ''} Run time ${Math.round(meta.durationMs / 1000)} s.`,
+      .join(', ')}. Early answer ${meta.early ? 'on' : 'off'}. Tier ${meta.tier ?? 'ordinary'}${meta.tier === 'thinking' ? ` (high effort at or above ${meta.highFloor ?? 'never'})` : ''}.${meta.hireFloor != null ? ` The router's hiring check on, at ${meta.hireFloor} (not production's default).` : ''}${meta.maxTokens ? ` Thinking replies capped at ${meta.maxTokens} tokens.` : ''} Run time ${Math.round(meta.durationMs / 1000)} s.`,
     '',
   );
   out.push('## Summary', '', '```', summaryText(s), '```', '');
@@ -574,6 +609,12 @@ export function reportMarkdown(results: TurnResult[], meta: ReportMeta): string 
   out.push(`- Answer written in the prompt's language (word-list guess): ${pct(s.replyLanguage.ok, s.replyLanguage.n)}.`);
   out.push(`- Answers with banned jargon: ${s.jargon}; with Markdown: ${s.markdown}; that declined to answer: ${s.declined}.`, '');
   out.push(`- Wrong claims (an \`avoid\` pattern matched): ${s.claims}; facts not brought up (no \`mention\` pattern matched): ${s.unmentioned}.`, '');
+
+  if (s.must.prompts) {
+    out.push('## Right answers', '', `A prompt is right when every \`must\` pattern matches its reply and no \`avoid\` pattern does; a turn that did not answer is wrong. ${pct(s.must.right, s.must.prompts)} right, ${pct(s.must.matched, s.must.patterns)} of the parts. Replies cut at their cap: ${s.truncated}.`, '', '| id | right | missed |', '|---|---|---|');
+    for (const r of results) if (r.must) out.push(`| ${cell(r.id)} | ${r.must.ok}/${r.must.n}${r.truncated ? ' (cut)' : ''}${r.claims ? ' (wrong claim)' : ''} | ${cell(r.must.missed.map((m) => `\`${m}\``).join(', ') || '–')} |`);
+    out.push('');
+  }
 
   out.push('## Cost per turn by route taken', '', '| route | mean |', '|---|---|');
   for (const [k, v] of Object.entries(s.cost.byRoute)) out.push(`| ${k} | ${usd(v)} |`);

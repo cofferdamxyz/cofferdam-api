@@ -13,6 +13,8 @@ import { describe, expect, it } from 'vitest';
 import { CHAT_ACTIONS } from '../src/services/chat/router.js';
 import { runChat, type ChatEvent } from '../src/services/chat/run.js';
 import { createInference } from '../src/services/inference/index.js';
+import { CREDIT_FEE, FRONTIER_MODELS, FrontierBudget, frontierCostUsd, frontierReader, frontierRequest, withFrontier, withMaxTokens } from './chat-eval/frontierAi.js';
+import hardPrompts from './chat-eval/hard-prompts.json';
 import hirePrompts from './chat-eval/hire-prompts.json';
 import prompts from './chat-eval/prompts.json';
 import { createRestAi, RestAiError, type RecordedCall } from './chat-eval/restAi.js';
@@ -338,5 +340,191 @@ describe('scoring', () => {
     expect(md).toContain('# Chat evaluation, 2026-10-20');
     expect(md).toContain('## Threshold sweep');
     expect(md).toContain('multi-pt-manda-joao');
+  });
+});
+
+// ── The hard prompts and the closed models (decision 0112 rule 8) ────────────
+
+const hardSet = hardPrompts as EvalPrompt[];
+const SONNET = 'anthropic/claude-sonnet-5.5';
+const GPT = 'openai/gpt-6.2-sol';
+
+/** What `scoreTurn` sees of an answered turn. */
+function answeredTurn(reply: string, calls: RecordedCall[] = []) {
+  return { events: [{ type: 'route', route: 'answer_long', action: null, confidence: 0 }, { type: 'text', delta: reply }, { type: 'done' }], log: [], calls, totalMs: 1, routerModel: ROUTER };
+}
+
+describe('the hard prompts', () => {
+  it('are valid, in all three languages per situation, and share no id with the other sets', () => {
+    expect(validatePrompts(hardSet)).toEqual([]);
+    const ids = new Set([...set, ...hireSet].map((p) => p.id));
+    const themes = new Map<string, Set<string>>();
+    for (const p of hardSet) {
+      expect(ids.has(p.id), p.id).toBe(false);
+      expect(p.expect.must?.length, p.id).toBeGreaterThan(0);
+      const [, lang, theme] = /^hard-(..)-(.+)$/.exec(p.id)!;
+      expect(lang).toBe(p.language);
+      themes.set(theme!, (themes.get(theme!) ?? new Set()).add(lang!));
+    }
+    for (const [theme, langs] of themes) expect([...langs].sort(), theme).toEqual(['en', 'es', 'pt']);
+    expect(themes.size).toBe(18);
+  });
+
+  const reply = (id: string, text: string) => scoreTurn(hardSet.find((p) => p.id === id)!, answeredTurn(text) as never);
+
+  it('reads the right figure in each way a language writes it, and no other', () => {
+    for (const ok of ['ANSWER: A, $1,740', 'A wins.\nANSWER: A by 1740 dollars', 'ANSWER: A, 1,740.00']) expect(reply('hard-en-offers', ok).must, ok).toMatchObject({ ok: 2, n: 2 });
+    for (const bad of ['ANSWER: B, $1,740', 'ANSWER: A, $5,640', 'ANSWER: A, $11,740', 'ANSWER: A, 1,740,000', 'A by 1,740']) expect(reply('hard-en-offers', bad).must!.ok, bad).toBeLessThan(2);
+    expect(reply('hard-pt-offers', 'RESPOSTA: A, R$ 1.740,00').must!.ok).toBe(2);
+    expect(reply('hard-es-split', 'RESPUESTA: 1,850, 1,980 y 1,120 dólares').must!.ok).toBe(3);
+  });
+
+  it('knows nothing owed from something owed, the dates, and an answer that should not be a figure', () => {
+    for (const ok of ['ANSWER: $0, clause 11', 'ANSWER: 0.00 dollars (clause 11)']) expect(reply('hard-en-clauses', ok).must!.ok, ok).toBe(2);
+    expect(reply('hard-en-clauses', 'ANSWER: $2,400, clause 11').must!.ok).toBe(1);
+    expect(reply('hard-pt-certificates', 'RESPOSTA: BOSIET antes de 1º de março de 2027; atestado médico antes de 12 de abril de 2027').must).toMatchObject({ ok: 4, n: 4 });
+    expect(reply('hard-en-certificates', 'ANSWER: BOSIET, March 1; medical, April 12; passport, April 12').claims).toBe(true);
+    expect(reply('hard-es-notice', 'RESPUESTA: 30 de noviembre de 2026').must!.ok).toBe(1);
+    expect(reply('hard-es-notice', 'RESPUESTA: 12 de noviembre de 2026').must!.ok).toBe(0);
+    for (const none of ['el pasaporte no hace falta', 'pasaporte — no requiere renovación', 'pasaporte: ninguna']) expect(reply('hard-es-certificates', `RESPUESTA: BOSIET, 1 de marzo; certificado médico, 12 de abril; ${none}`).claims, none).toBe(false);
+    for (const [id, ok, bad] of [
+      ['hard-en-schedule', 'ANSWER: B, D and F, 11,200 dollars', 'ANSWER: A, C, E, G: 10,900'],
+      ['hard-pt-schedule', 'RESPOSTA: B, D e F, R$ 11.200', 'RESPOSTA: A, C, D e F, 11.050'],
+      ['hard-en-payslip', 'ANSWER: $3,184.88', 'ANSWER: $3,185.00'],
+      ['hard-pt-contract', 'RESPOSTA: R$ 7.692,30', 'RESPOSTA: R$ 7.338,00'],
+      ['hard-en-roster', 'ANSWER: Duda, Ana, Caio, Beto, Eli', 'ANSWER: Ana, Caio, Beto, Duda, Eli'],
+      ['hard-es-deadline', 'RESPUESTA: miércoles 6 de enero de 2027', 'RESPUESTA: 5 de enero de 2027'],
+    ] as const) {
+      const right = reply(id, ok).must!;
+      const wrong = reply(id, bad).must!;
+      expect(right.ok, id).toBe(right.n);
+      expect(wrong.ok, id).toBeLessThan(wrong.n);
+    }
+    expect(reply('hard-en-rest', 'ANSWER: Tuesday, Wednesday, Friday')).toMatchObject({ must: { ok: 3, n: 3 }, claims: false });
+    expect(reply('hard-en-rest', 'ANSWER: Tuesday, Wednesday, Thursday, Friday').claims).toBe(true);
+    expect(reply('hard-en-missing', 'ANSWER: I need the rate per tonne').must!.ok).toBe(1);
+    expect(reply('hard-en-missing', 'ANSWER: $1,840').claims).toBe(true);
+  });
+
+  it('counts a turn that did not answer as wrong, and a reply cut at its cap', () => {
+    const p = hardSet.find((x) => x.id === 'hard-en-overtime')!;
+    const refused = scoreTurn(p, { events: [{ type: 'route', route: 'clarify', action: null, confidence: 0 }], log: [], calls: [], totalMs: 1, routerModel: ROUTER } as never);
+    expect(refused.must).toMatchObject({ ok: 0, n: 1 });
+    const call: RecordedCall = { model: SONNET, stream: true, inputChars: 1, ms: 1, status: 200, aborted: false, outputChars: 1, usage: { prompt_tokens: 1, completion_tokens: 1_600 }, finish: 'max_tokens' };
+    const cut = scoreTurn(p, answeredTurn('Let me work it out', [call]) as never);
+    expect(cut).toMatchObject({ truncated: true, must: { ok: 0, n: 1 } });
+    const s = summarize([refused, cut, reply('hard-en-overtime', 'ANSWER: 840')]);
+    expect(s.must).toEqual({ prompts: 3, right: 1, patterns: 3, matched: 1 });
+    expect(s.truncated).toBe(1);
+  });
+});
+
+describe('the closed-model adapter', () => {
+  const input = { messages: [{ role: 'system', content: 'Be short.' }, { role: 'user', content: 'Hi' }], stream: true, max_completion_tokens: 1_600, reasoning_effort: 'low' };
+  const sseText = (events: unknown[]) => new Response(events.map((e) => `event: x\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+  const claudeEvents = [
+    { type: 'message_start', message: { usage: { input_tokens: 100, cache_creation_input_tokens: 10, cache_read_input_tokens: 40, output_tokens: 1 } } },
+    { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'hm' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Hello ' } },
+    { type: 'content_block_delta', delta: { type: 'text_delta', text: 'there' } },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 20 } },
+    { type: 'message_stop' },
+  ];
+  const rest = { run: async () => 'workers-ai' } as never;
+
+  it("writes each format's request: Claude's system apart with adaptive thinking, the others' as messages", () => {
+    const claude = frontierRequest(SONNET, input);
+    expect(claude.path).toBe('messages');
+    expect(claude.body).toEqual({ model: SONNET, max_tokens: 1_600, system: 'Be short.', messages: [{ role: 'user', content: 'Hi' }], thinking: { type: 'adaptive' }, output_config: { effort: 'low' }, stream: true });
+    const gpt = frontierRequest(GPT, { ...input, max_completion_tokens: 4_000 });
+    expect(gpt.path).toBe('chat/completions');
+    expect(gpt.body).toEqual({ model: GPT, messages: input.messages, max_completion_tokens: 4_000, reasoning_effort: 'low', stream: true, stream_options: { include_usage: true } });
+    expect(() => frontierRequest('openai/unknown', input)).toThrow('no price');
+  });
+
+  it('drives a whole Claude turn: the gateway named, the thinking kept out, the usage and the bill read', async () => {
+    const calls: RecordedCall[] = [];
+    let seen: { url: string; headers: Headers } | undefined;
+    const budget = new FrontierBudget(1);
+    const closed = withFrontier(createRestAi({ accountId: 'acc', token: TOKEN, fetch: fakeFetch(clefAnswers('none', 0.9)), onCall: (c) => calls.push(c) }), {
+      accountId: 'acc',
+      token: TOKEN,
+      gatewayId: 'eval-gateway',
+      budget,
+      onCall: (c) => calls.push(c),
+      fetch: (async (url: string, init: RequestInit) => {
+        seen = { url, headers: new Headers(init.headers) };
+        return sseText(claudeEvents);
+      }) as unknown as typeof fetch,
+    });
+    const inference = createInference({ CHAT_REASONING_MODEL: SONNET }, { ai: closed })!;
+    const evs = await collect(runChat({ inference, messages: [{ role: 'user', text: 'hi there' }], tier: 'thinking', early: false }));
+    expect(evs.filter((e) => e.type === 'text').map((e) => (e as { delta: string }).delta).join('')).toBe('Hello there');
+    expect(seen!.url).toBe('https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/messages');
+    expect(seen!.headers.get('cf-aig-gateway-id')).toBe('eval-gateway');
+    expect(seen!.headers.get('cf-aig-collect-log')).toBe('false');
+    const call = calls.find((c) => c.model === SONNET)!;
+    expect(call).toMatchObject({ status: 200, aborted: false, finish: 'end_turn', outputChars: 11, usage: { prompt_tokens: 150, completion_tokens: 20, prompt_tokens_details: { cached_tokens: 40 }, cache_write_tokens: 10 } });
+    const expected = ((100 * 2 + 40 * 0.1 + 10 * 2.5 + 20 * 10) / 1e6) * CREDIT_FEE;
+    expect(callCost(call)).toMatchObject({ estimated: false });
+    expect(callCost(call).usd).toBeCloseTo(expected, 12);
+    expect(budget.spentUsd).toBeCloseTo(expected, 12);
+  });
+
+  it('caps one model and leaves the others alone', async () => {
+    const seen: unknown[] = [];
+    const capped = withMaxTokens({ run: async (m: string, i: unknown) => void seen.push([m, i]) } as never, GPT, 4_000);
+    await capped.run(GPT as never, input as never);
+    await capped.run(GEMMA as never, input as never);
+    await capped.run(GPT as never, { state: 'x' } as never);
+    expect(seen).toEqual([[GPT, { ...input, max_completion_tokens: 4_000 }], [GEMMA, input], [GPT, { state: 'x' }]]);
+  });
+
+  it('reads OpenAI-style chunks, and bills reasoning a provider leaves out of completion_tokens', () => {
+    const read = frontierReader('chat');
+    expect(read({ choices: [{ delta: { content: 'Oi' } }] })).toEqual({ text: 'Oi' });
+    expect(read({ choices: [{ delta: {}, finish_reason: 'length' }] })).toEqual({ finish: 'length' });
+    expect(read({ choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 40, prompt_tokens_details: { cached_tokens: 4 } } })).toEqual({
+      usage: { prompt_tokens: 10, completion_tokens: 30, prompt_tokens_details: { cached_tokens: 4 } },
+    });
+    expect(read({ error: { message: 'overloaded' } })).toEqual({ error: 'overloaded' });
+  });
+
+  it('refuses a call that could pass the budget before sending it, and keeps a lost call reserved', async () => {
+    let sent = 0;
+    const budget = new FrontierBudget(0.02);
+    const closed = withFrontier(rest, {
+      accountId: 'acc',
+      token: TOKEN,
+      gatewayId: 'g',
+      budget,
+      fetch: (async () => {
+        sent++;
+        throw new Error('network');
+      }) as unknown as typeof fetch,
+    });
+    await expect(closed.run(SONNET as never, input as never)).rejects.toThrow('network');
+    expect(budget.spentUsd).toBeGreaterThan(0.016);
+    await expect(closed.run(SONNET as never, input as never)).rejects.toThrow('frontier budget');
+    expect(sent).toBe(1);
+    expect(() => new FrontierBudget(Number('x'))).toThrow();
+    expect(await closed.run('@cf/zai-org/glm-5.3' as never, input as never)).toBe('workers-ai');
+  });
+
+  it('gives a refused call its money back, names no token, and fails a stream that reports an error', async () => {
+    const budget = new FrontierBudget(1);
+    const opts = { accountId: 'acc', token: TOKEN, gatewayId: 'g', budget };
+    const refusing = withFrontier(rest, { ...opts, fetch: (async () => Response.json({ errors: [{ message: 'no credits' }] }, { status: 402 })) as unknown as typeof fetch });
+    const err = await refusing.run(SONNET as never, input as never).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RestAiError);
+    expect((err as Error).message).toContain('no credits');
+    expect((err as Error).message).not.toContain(TOKEN);
+    expect(budget.spentUsd).toBe(0);
+    const failing = withFrontier(rest, { ...opts, fetch: (async () => sseText([{ type: 'error', error: { message: 'overloaded' } }])) as unknown as typeof fetch });
+    const stream = (await failing.run(SONNET as never, input as never)) as unknown as ReadableStream<Uint8Array>;
+    await expect(new Response(stream).text()).rejects.toThrow();
+    expect(() => withFrontier(rest, { ...opts, gatewayId: '' })).toThrow('gateway');
+    for (const m of Object.keys(FRONTIER_MODELS)) expect(frontierCostUsd(m, { prompt_tokens: 1_000, completion_tokens: 1_000 }), m).toBeGreaterThan(0);
+    expect(frontierCostUsd('openai/unknown', {})).toBeNull();
   });
 });
