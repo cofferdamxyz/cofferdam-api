@@ -502,12 +502,19 @@ async function startedWithin(stream: ReadableStream<Uint8Array>, ms: number): Pr
   });
 }
 
+/**
+ * The most tokens a Thinking turn may write, its reasoning included. It was 1,600 until 2026-12-01, when every wrong
+ * answer of DeepSeek V4.1 Flash on the hard set was a reply cut there, and none was at 4,000, for about 4% more an
+ * answer (workspace decision 0047, amended 2026-12-01).
+ */
+export const REASONING_MAX_TOKENS = 4_000;
+
 /** The Thinking tier's input: the same conversation, reasoning on at `effort`, room for the answer after it. */
 function reasoningInput(messages: ChatMessage[], effort: ReasoningEffort, system: string): Record<string, unknown> {
   return {
     messages: [{ role: 'system', content: system }, ...messages.map((m) => ({ role: m.role, content: m.text }))],
     stream: true,
-    max_completion_tokens: 1_600,
+    max_completion_tokens: REASONING_MAX_TOKENS,
     reasoning_effort: effort,
   };
 }

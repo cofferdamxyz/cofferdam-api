@@ -31,7 +31,7 @@
  * CHAT_REASONING_MODEL (`frontierAi.ts`) goes through the AI Gateway named by
  * CHAT_EVAL_GATEWAY and spends at most CHAT_EVAL_BUDGET_USD (2 by default) in
  * a run. CHAT_EVAL_MAX_TOKENS caps the Thinking model's replies, reasoning
- * included, at another figure than the turn's 1,600.
+ * included, at another figure than the turn's `REASONING_MAX_TOKENS`.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';

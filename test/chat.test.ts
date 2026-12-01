@@ -481,7 +481,7 @@ describe('runChat', () => {
     expect(texts(events)).toBe('Deep answer');
     expect(calls.map((c) => c.op)).toEqual(['chat-router', 'chat-reasoning']);
     expect(calls[1]!.timeoutMs).toBe(REASONING_FIRST_TRY_MS);
-    expect(calls[1]!.input).toMatchObject({ stream: true, reasoning_effort: 'low', max_completion_tokens: 1_600 });
+    expect(calls[1]!.input).toMatchObject({ stream: true, reasoning_effort: 'low', max_completion_tokens: 4_000 });
     expect(calls[1]!.input).not.toHaveProperty('chat_template_kwargs');
     expect(logs.find((l) => l.event === 'chat_turn')).toMatchObject({ tier: 'thinking', effort: 'low', reasoning: 0.3, tokens_in: 220, tokens_out: 60 });
   });
