@@ -224,8 +224,10 @@ function seamStream(body: ReadableStream<Uint8Array>, read: (e: Record<string, a
     settled = true;
     done({ usage, chars, finish, aborted });
   };
-  const scan = (final: boolean, out: ReadableStreamDefaultController<Uint8Array>) => {
+  /** Passes on the buffer's whole events; whether there was one. */
+  const scan = (final: boolean, out: ReadableStreamDefaultController<Uint8Array>): boolean => {
     let nl: number;
+    let sent = false;
     while ((nl = buffer.indexOf('\n')) >= 0 || (final && buffer)) {
       const line = (nl >= 0 ? buffer.slice(0, nl) : buffer).trim();
       buffer = nl >= 0 ? buffer.slice(nl + 1) : '';
@@ -244,17 +246,23 @@ function seamStream(body: ReadableStream<Uint8Array>, read: (e: Record<string, a
       finish = r.finish ?? finish;
       chars += r.text?.length ?? 0;
       out.enqueue(sse({ choices: [{ delta: { content: r.text ?? '' } }], ...(r.usage ? { usage } : {}) }));
+      sent = true;
     }
+    return sent;
   };
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        const { value, done: end } = await reader.read();
-        if (value) buffer += decoder.decode(value, { stream: true });
-        scan(Boolean(end), controller);
-        if (end) {
-          settle(false);
-          controller.close();
+        // A chunk can end mid-event, and a pull that enqueues nothing is not called again: read on until one does.
+        for (;;) {
+          const { value, done: end } = await reader.read();
+          if (value) buffer += decoder.decode(value, { stream: true });
+          const sent = scan(Boolean(end), controller);
+          if (end) {
+            settle(false);
+            controller.close();
+          }
+          if (sent || end) return;
         }
       } catch (err) {
         settle(true);

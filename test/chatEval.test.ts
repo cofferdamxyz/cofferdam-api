@@ -471,6 +471,24 @@ describe('the closed-model adapter', () => {
     expect(budget.spentUsd).toBeCloseTo(expected, 12);
   });
 
+  it('reads a stream however the network cuts it, down to a byte at a time', async () => {
+    const bytes = new TextEncoder().encode(claudeEvents.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''));
+    for (const size of [1, 7, bytes.length]) {
+      const chunks = Array.from({ length: Math.ceil(bytes.length / size) }, (_, i) => bytes.slice(i * size, (i + 1) * size));
+      const body = new ReadableStream<Uint8Array>({
+        async pull(c) {
+          await new Promise((r) => setTimeout(r, 0));
+          const next = chunks.shift();
+          if (next) c.enqueue(next);
+          else c.close();
+        },
+      });
+      const closed = withFrontier(rest, { accountId: 'acc', token: TOKEN, gatewayId: 'g', budget: new FrontierBudget(1), fetch: (async () => new Response(body)) as unknown as typeof fetch });
+      const text = await new Response((await closed.run(SONNET as never, input as never)) as unknown as ReadableStream<Uint8Array>).text();
+      expect([...text.matchAll(/"content":"([^"]*)"/g)].map((m) => m[1]).join(''), `${size} bytes at a time`).toBe('Hello there');
+    }
+  });
+
   it('caps one model and leaves the others alone', async () => {
     const seen: unknown[] = [];
     const capped = withMaxTokens({ run: async (m: string, i: unknown) => void seen.push([m, i]) } as never, GPT, 4_000);
