@@ -558,7 +558,7 @@ export interface ReportMeta {
   /** The router's hiring check (`CHAT_HIRE_FLOOR`); null or absent: off. */
   hireFloor?: number | null;
   durationMs: number;
-  /** The Thinking model's cap when it is not the turn's 1,600 (CHAT_EVAL_MAX_TOKENS). */
+  /** The Thinking model's cap when it is not the turn's `REASONING_MAX_TOKENS` (CHAT_EVAL_MAX_TOKENS). */
   maxTokens?: number;
   /** The prompt file when it is not `test/chat-eval/prompts.json` (CHAT_EVAL_PROMPTS), such as spoken prompts' transcripts. */
   promptsFrom?: string;

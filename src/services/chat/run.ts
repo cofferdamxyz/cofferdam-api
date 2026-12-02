@@ -124,7 +124,7 @@ export function parseChatRequest(body: unknown): {
   // A long conversation loses its oldest turns, never the turn itself: refusing it would refuse every later message too
   // (the app sends the last 12 as they are). The user's latest fits by itself, so it always stays.
   let total = messages.reduce((n, m) => n + m.text.length, 0);
-  while (total > CHAT_LIMITS.totalChars) total -= messages.shift()!.text.length;
+  while (messages.length > 1 && total > CHAT_LIMITS.totalChars) total -= messages.shift()!.text.length;
   const tier = b.tier ?? 'ordinary';
   if (tier !== 'ordinary' && tier !== 'thinking') throw new ChatRequestError('tier must be ordinary or thinking');
   if (b.profile != null && typeof b.profile !== 'string') throw new ChatRequestError('profile must be text');

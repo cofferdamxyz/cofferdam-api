@@ -21,6 +21,7 @@
  * plane does not send), so a cost here is a ceiling on that point.
  */
 
+import { REASONING_MAX_TOKENS } from '../../src/services/chat/run.js';
 import type { AiBinding } from '../../src/services/inference/index.js';
 import { RestAiError, type RecordedCall, type RestAiOptions, type Usage } from './restAi.js';
 
@@ -106,7 +107,7 @@ interface SeamInput {
 export function frontierRequest(model: string, input: SeamInput): { path: string; body: Record<string, unknown>; maxTokens: number } {
   const spec = FRONTIER_MODELS[model];
   if (!spec) throw new Error(`no price for ${model}: refused before the call`);
-  const cap = input.max_completion_tokens ?? 1_600;
+  const cap = input.max_completion_tokens ?? REASONING_MAX_TOKENS;
   const effort = input.reasoning_effort ?? 'low';
   if (spec.format === 'messages') {
     // The Messages API takes the system text apart, and its effort beside adaptive thinking.
@@ -334,7 +335,7 @@ export function withFrontier(rest: AiBinding, opts: FrontierOptions): AiBinding 
   return { run } as unknown as AiBinding;
 }
 
-/** `ai` with one model's replies, reasoning included, capped at `maxTokens` instead of the turn's 1,600 (open and closed alike). */
+/** `ai` with one model's replies, reasoning included, capped at `maxTokens` instead of the turn's `REASONING_MAX_TOKENS` (open and closed alike). */
 export function withMaxTokens(ai: AiBinding, model: string, maxTokens: number): AiBinding {
   const run = (m: string, input: Record<string, unknown>, options?: unknown) =>
     ai.run(m as never, (m === model && 'max_completion_tokens' in input ? { ...input, max_completion_tokens: maxTokens } : input) as never, options as never);
