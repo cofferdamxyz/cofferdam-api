@@ -42,10 +42,11 @@ describe('the migration runner', () => {
       '0002_plans.sql',
       '0003_unlock_ledger.sql',
       '0004_usage_agents_audit.sql',
+      '0005_unlock_holds.sql',
     ]);
     const pg = new PGlite();
     const client = migrationClient(pg);
-    expect((await applyMigrations(client, migrations)).applied).toHaveLength(4);
+    expect((await applyMigrations(client, migrations)).applied).toHaveLength(5);
     expect(await applyMigrations(client, migrations)).toEqual({ applied: [], pending: [] });
     expect(await applyMigrations(client, migrations, { dryRun: true })).toEqual({ applied: [], pending: [] });
   });
@@ -167,6 +168,25 @@ describe('constraints the services rely on', () => {
     expect(await rejects(spend, [anchor, lotId, -1, 'spend:a', null, null])).toMatch(/check constraint/);
     expect(await rejects(spend, [anchor, lotId, 1, 'spend:b', 'job-1', 'w-1'])).toMatch(/check constraint/);
     expect(await rejects(spend, [anchor, lotId, -1, 'spend:c', 'job-1', ADDRESS])).toMatch(/opaque_ref/);
+  });
+
+  it('a lot never holds more than it has, and a role holds once', async () => {
+    const anchor = await makeCompany(db);
+    const lot = await db.pg.query<{ lot_id: string }>(
+      `INSERT INTO unlock_lots (company_anchor, source, quantity, remaining, granted_at) VALUES ($1, 'grant', 5, 2, now()) RETURNING lot_id`,
+      [anchor],
+    );
+    const lotId = lot.rows[0]!.lot_id;
+    expect(await rejects('UPDATE unlock_lots SET held = 3 WHERE lot_id = $1', [lotId])).toMatch(/unlock_lots_held_within/);
+    const hold = `INSERT INTO unlock_holds (company_anchor, role_ref, lot_id, member_pseudonym, status, held_at) VALUES ($1, 'role-1', $2, 'p-1', 'held', now())`;
+    await db.pg.query(hold, [anchor, lotId]);
+    expect(await rejects(hold, [anchor, lotId])).toMatch(/unlock_holds_company_anchor_role_ref_key/);
+    expect(
+      await rejects(
+        `INSERT INTO unlock_holds (company_anchor, role_ref, lot_id, member_pseudonym, status, held_at) VALUES ($1, 'role-2', $2, 'p-1', 'spent', now())`,
+        [anchor, lotId],
+      ),
+    ).toMatch(/check constraint/);
   });
 
   it('an agent connection is read, or read and draft, and never more', async () => {

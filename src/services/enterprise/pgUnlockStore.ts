@@ -3,37 +3,50 @@
 
 /**
  * The unlock ledger's repository on the enterprise Postgres
- * (`migrations/enterprise/0003_unlock_ledger.sql`). Every change runs in one
+ * (`migrations/enterprise/0003_unlock_ledger.sql`, `0005_unlock_holds.sql`), its
+ * audit lines in `audit_log` (`0004`). Every change runs in one
  * transaction that first locks the company's row (`SELECT … FOR UPDATE`), so two
  * changes to one company's unlocks never interleave, whichever Worker runs them.
  */
 
 import { asDate, asDateOrNull, asInt, type SqlClient, type SqlQueryable } from './sql.js';
 import type { Currency, Market } from './plans.js';
-import { LedgerError } from './unlocks.js';
+import { appendAudit } from './planStore.js';
+import { LedgerError, SPENDING_ROLES } from './unlocks.js';
 import type {
   FeeCredit,
+  LedgerAudit,
   LedgerEntry,
   NewEntry,
   NewFeeCredit,
+  NewHold,
   NewLot,
+  UnlockHold,
   UnlockLedgerRepository,
   UnlockLedgerTx,
   UnlockLot,
 } from './unlocks.js';
 
-const LOT_COLUMNS = `lot_id, company_anchor, source, quantity, remaining, granted_at, expires_at, period_start,
+const LOT_COLUMNS = `lot_id, company_anchor, source, quantity, remaining, held, granted_at, expires_at, period_start,
   currency, price_minor, launch_price, stripe_ref, closed_at, closed_reason`;
 
 const ENTRY_COLUMNS = `entry_id, company_anchor, lot_id, kind, delta, idempotency_key, job_ref, counterpart_ref,
   spend_entry_id, created_at`;
+
+const HOLD_COLUMNS = `hold_id, company_anchor, role_ref, lot_id, member_pseudonym, status, held_at, settled_at,
+  spend_entry_id, carried_from`;
 
 const CREDIT_COLUMNS = `credit_id, company_anchor, spend_entry_id, counterpart_ref, job_ref, currency, amount_minor,
   status, created_at`;
 
 type Row = Record<string, unknown>;
 
-const IDEMPOTENT_CONSTRAINTS = ['unlock_entries_idempotency_key_key', 'unlock_lots_stripe_ref_key'];
+const IDEMPOTENT_CONSTRAINTS = [
+  'unlock_entries_idempotency_key_key',
+  'unlock_lots_stripe_ref_key',
+  'unlock_holds_company_anchor_role_ref_key',
+  'unlock_holds_one_carry',
+];
 
 /** Postgres's unique_violation (23505) on one of `constraints`, as `pg` and PGlite report it. */
 function isUniqueViolation(err: unknown, constraints: readonly string[]): boolean {
@@ -51,6 +64,7 @@ function lotOf(r: Row): UnlockLot {
     source: r.source as UnlockLot['source'],
     quantity: asInt(r.quantity),
     remaining: asInt(r.remaining),
+    held: asInt(r.held),
     grantedAt: asDate(r.granted_at),
     expiresAt: asDateOrNull(r.expires_at),
     periodStart: asDateOrNull(r.period_start),
@@ -74,6 +88,21 @@ function entryOf(r: Row): LedgerEntry {
     counterpartRef: r.counterpart_ref == null ? null : String(r.counterpart_ref),
     spendEntryId: r.spend_entry_id == null ? null : asInt(r.spend_entry_id),
     createdAt: asDate(r.created_at),
+  };
+}
+
+function holdOf(r: Row): UnlockHold {
+  return {
+    holdId: String(r.hold_id),
+    companyAnchor: String(r.company_anchor),
+    roleRef: String(r.role_ref),
+    lotId: String(r.lot_id),
+    memberPseudonym: String(r.member_pseudonym),
+    status: r.status as UnlockHold['status'],
+    heldAt: asDate(r.held_at),
+    settledAt: asDateOrNull(r.settled_at),
+    spendEntryId: r.spend_entry_id == null ? null : asInt(r.spend_entry_id),
+    carriedFrom: r.carried_from == null ? null : String(r.carried_from),
   };
 }
 
@@ -102,6 +131,16 @@ class PgUnlockTx implements UnlockLedgerTx {
     const { rows } = await this.db.query<Row>('SELECT market FROM companies WHERE company_anchor = $1 FOR UPDATE', [companyAnchor]);
     const r = rows[0];
     return r ? { market: r.market as Market } : null;
+  }
+
+  async memberMaySpend(companyAnchor: string, memberPseudonym: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM members m JOIN member_roles r ON r.member_id = m.member_id
+        WHERE m.company_anchor = $1 AND m.pseudonym = $2 AND m.status = 'active' AND r.role = ANY ($3::text[])
+        LIMIT 1`,
+      [companyAnchor, memberPseudonym, [...SPENDING_ROLES]],
+    );
+    return rows.length === 1;
   }
 
   async entryByKey(idempotencyKey: string): Promise<LedgerEntry | null> {
@@ -170,10 +209,14 @@ class PgUnlockTx implements UnlockLedgerTx {
     return lotOf(rows[0] as Row);
   }
 
-  async setRemaining(lotId: string, remaining: number, closed?: { at: Date; reason: 'expired' | 'refunded' }): Promise<void> {
+  async updateLot(
+    lotId: string,
+    counts: { remaining: number; held: number },
+    closed?: { at: Date; reason: 'expired' | 'refunded' },
+  ): Promise<void> {
     const { rows } = await this.db.query(
-      `UPDATE unlock_lots SET remaining = $2, closed_at = $3, closed_reason = $4 WHERE lot_id = $1 RETURNING lot_id`,
-      [lotId, remaining, closed?.at ?? null, closed?.reason ?? null],
+      `UPDATE unlock_lots SET remaining = $2, held = $3, closed_at = $4, closed_reason = $5 WHERE lot_id = $1 RETURNING lot_id`,
+      [lotId, counts.remaining, counts.held, closed?.at ?? null, closed?.reason ?? null],
     );
     if (rows.length !== 1) throw new Error('lot vanished inside its transaction');
   }
@@ -187,6 +230,50 @@ class PgUnlockTx implements UnlockLedgerTx {
       [e.companyAnchor, e.lotId, e.kind, e.delta, e.idempotencyKey, e.jobRef, e.counterpartRef, e.spendEntryId, e.createdAt],
     );
     return entryOf(rows[0] as Row);
+  }
+
+  async holdForRole(companyAnchor: string, roleRef: string): Promise<UnlockHold | null> {
+    const { rows } = await this.db.query<Row>(
+      `SELECT ${HOLD_COLUMNS} FROM unlock_holds WHERE company_anchor = $1 AND role_ref = $2 FOR UPDATE`,
+      [companyAnchor, roleRef],
+    );
+    return first(rows, holdOf);
+  }
+
+  async holdCarriedFrom(holdId: string): Promise<UnlockHold | null> {
+    const { rows } = await this.db.query<Row>(`SELECT ${HOLD_COLUMNS} FROM unlock_holds WHERE carried_from = $1`, [holdId]);
+    return first(rows, holdOf);
+  }
+
+  async insertHold(h: NewHold): Promise<UnlockHold> {
+    const { rows } = await this.db.query<Row>(
+      `INSERT INTO unlock_holds (company_anchor, role_ref, lot_id, member_pseudonym, status, held_at, settled_at,
+         spend_entry_id, carried_from)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING ${HOLD_COLUMNS}`,
+      [h.companyAnchor, h.roleRef, h.lotId, h.memberPseudonym, h.status, h.heldAt, h.settledAt, h.spendEntryId, h.carriedFrom],
+    );
+    return holdOf(rows[0] as Row);
+  }
+
+  async settleHold(holdId: string, status: 'spent' | 'released', at: Date, spendEntryId: number | null): Promise<void> {
+    const { rows } = await this.db.query(
+      `UPDATE unlock_holds SET status = $2, settled_at = $3, spend_entry_id = $4 WHERE hold_id = $1 AND status = 'held'
+       RETURNING hold_id`,
+      [holdId, status, at, spendEntryId],
+    );
+    if (rows.length !== 1) throw new Error('hold settled twice inside its transaction');
+  }
+
+  async audit(line: LedgerAudit): Promise<void> {
+    await appendAudit(this.db, {
+      companyAnchor: line.companyAnchor,
+      at: line.at,
+      actorKind: line.memberPseudonym === null ? 'system' : 'member',
+      actorRef: line.memberPseudonym,
+      action: line.action,
+      detail: { role_ref: line.roleRef, source: line.source },
+    });
   }
 
   async reviewCreditFor(spendEntryId: number): Promise<LedgerEntry | null> {

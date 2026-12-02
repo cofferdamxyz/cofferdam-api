@@ -77,3 +77,22 @@ export async function makeCompany(db: EnterpriseDb, market: 'us' | 'br' | 'mx' =
   await db.pg.query('INSERT INTO companies (company_anchor, canonical_domain, market) VALUES ($1, $2, $3)', [anchor, domain, market]);
   return anchor;
 }
+
+/** A member of the company with the given dashboard roles; answers the member's company pseudonym. */
+export async function makeMember(
+  db: EnterpriseDb,
+  anchor: string,
+  roles: readonly string[] = ['recruiter'],
+  status: 'staged' | 'invited' | 'active' | 'deactivated' = 'active',
+): Promise<string> {
+  counter += 1;
+  const pseudonym = `member-${counter}`;
+  const m = await db.pg.query<{ member_id: string }>(
+    'INSERT INTO members (company_anchor, pseudonym, status) VALUES ($1, $2, $3) RETURNING member_id',
+    [anchor, pseudonym, status],
+  );
+  for (const role of roles) {
+    await db.pg.query('INSERT INTO member_roles (member_id, role) VALUES ($1, $2)', [m.rows[0]!.member_id, role]);
+  }
+  return pseudonym;
+}
