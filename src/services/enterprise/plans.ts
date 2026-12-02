@@ -100,8 +100,10 @@ export const AI_CREDIT_USD = 0.0001;
 
 /**
  * The plans' defaults (build plan, "Plans, prices and limits"). AI numbers
- * PROVISIONAL (0106 question 2); Team's members and unlocks and Enterprise's
- * floor PROVISIONAL (0106 question 12).
+ * PROVISIONAL (0106 question 2); Team's members and unlocks PROVISIONAL (0106
+ * question 12). Enterprise's floor includes 100 members, 50 unlocks and
+ * 1,000,000 credits a month (0106 question 12, ruled 2026-12-02); a contract
+ * (`plan_contracts`) sets more.
  */
 export const PLAN_LIMITS: Readonly<Record<PlanId, PlanLimits>> = {
   free: {
@@ -128,13 +130,13 @@ export const PLAN_LIMITS: Readonly<Record<PlanId, PlanLimits>> = {
   },
   enterprise: {
     plan: 'enterprise',
-    members: null,
-    aiCreditsMonth: 200_000,
+    members: 100,
+    aiCreditsMonth: 1_000_000,
     aiCreditsDay: null,
     atAiLimit: 'overage',
     aiAlertsAt: [0.8, 1],
     overagePer2000Credits: { currency: 'USD', minor: 100 },
-    includedUnlocksMonth: 20,
+    includedUnlocksMonth: 50,
     features: new Set(ENTERPRISE_FEATURES),
   },
 };

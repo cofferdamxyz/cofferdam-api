@@ -27,16 +27,16 @@ import { enterpriseDb, makeCompany, type EnterpriseDb } from './fixtures/enterpr
 
 describe('plan limits', () => {
   it('match the build plan: members, AI credits, included unlocks', () => {
-    expect([PLAN_LIMITS.free.members, PLAN_LIMITS.team.members, PLAN_LIMITS.enterprise.members]).toEqual([1, 10, null]);
+    expect([PLAN_LIMITS.free.members, PLAN_LIMITS.team.members, PLAN_LIMITS.enterprise.members]).toEqual([1, 10, 100]);
     expect([PLAN_LIMITS.free.aiCreditsMonth, PLAN_LIMITS.team.aiCreditsMonth, PLAN_LIMITS.enterprise.aiCreditsMonth]).toEqual([
-      1_000, 20_000, 200_000,
+      1_000, 20_000, 1_000_000,
     ]);
     expect(PLAN_LIMITS.free.aiCreditsDay).toBe(100);
     expect([
       PLAN_LIMITS.free.includedUnlocksMonth,
       PLAN_LIMITS.team.includedUnlocksMonth,
       PLAN_LIMITS.enterprise.includedUnlocksMonth,
-    ]).toEqual([0, 5, 20]);
+    ]).toEqual([0, 5, 50]);
     expect(PLAN_LIMITS.enterprise.overagePer2000Credits).toEqual({ currency: 'USD', minor: 100 });
   });
 
@@ -52,14 +52,14 @@ describe('plan limits', () => {
   it('an Enterprise contract replaces the defaults only while it runs, and only on Enterprise', () => {
     const contract: EnterpriseContract = {
       membersLimit: 500,
-      aiCreditsMonth: 1_000_000,
-      unlocksMonth: 50,
+      aiCreditsMonth: 2_000_000,
+      unlocksMonth: 80,
       overagePer2000Credits: { currency: 'USD', minor: 80 },
       startsAt: new Date('2027-01-01T00:00:00Z'),
       endsAt: new Date('2028-01-01T00:00:00Z'),
     };
     const inside = limitsFor('enterprise', contract, new Date('2027-06-01T00:00:00Z'));
-    expect([inside.members, inside.aiCreditsMonth, inside.includedUnlocksMonth]).toEqual([500, 1_000_000, 50]);
+    expect([inside.members, inside.aiCreditsMonth, inside.includedUnlocksMonth]).toEqual([500, 2_000_000, 80]);
     expect(inside.overagePer2000Credits).toEqual({ currency: 'USD', minor: 80 });
     expect(limitsFor('enterprise', contract, new Date('2028-01-01T00:00:00Z'))).toBe(PLAN_LIMITS.enterprise);
     expect(limitsFor('team', contract, new Date('2027-06-01T00:00:00Z'))).toBe(PLAN_LIMITS.team);
@@ -84,7 +84,17 @@ describe('plan limits', () => {
     expect(seatCheck(PLAN_LIMITS.team, { members: 8, openInvitations: 1 })).toEqual({ ok: true, left: 0 });
     expect(seatCheck(PLAN_LIMITS.team, { members: 8, openInvitations: 2 })).toEqual({ ok: false, reason: 'member_limit', limit: 10 });
     expect(seatCheck(PLAN_LIMITS.free, { members: 1, openInvitations: 0 })).toMatchObject({ ok: false });
-    expect(seatCheck(PLAN_LIMITS.enterprise, { members: 10_000, openInvitations: 500 }, 100)).toEqual({ ok: true, left: null });
+    expect(seatCheck(PLAN_LIMITS.enterprise, { members: 98, openInvitations: 1 })).toEqual({ ok: true, left: 0 });
+    expect(seatCheck(PLAN_LIMITS.enterprise, { members: 99, openInvitations: 1 })).toEqual({ ok: false, reason: 'member_limit', limit: 100 });
+    const unlimited = limitsFor('enterprise', {
+      membersLimit: null,
+      aiCreditsMonth: 1_000_000,
+      unlocksMonth: 50,
+      overagePer2000Credits: { currency: 'USD', minor: 100 },
+      startsAt: new Date('2027-01-01T00:00:00Z'),
+      endsAt: new Date('2028-01-01T00:00:00Z'),
+    }, new Date('2027-06-01T00:00:00Z'));
+    expect(seatCheck(unlimited, { members: 10_000, openInvitations: 500 }, 100)).toEqual({ ok: true, left: null });
     expect(() => seatCheck(PLAN_LIMITS.team, { members: 0, openInvitations: 0 }, 0)).toThrow(RangeError);
   });
 });
@@ -121,14 +131,14 @@ describe('the AI limit stops only model work (0106 rule 12)', () => {
     expect(aiBudget(PLAN_LIMITS.free, { month: 800, day: 10 })).toEqual({ state: 'alert', percentOfMonth: 80, alertCrossed: 0.8 });
     expect(aiBudget(PLAN_LIMITS.team, { month: 12_400, day: 5_000 })).toEqual({ state: 'ok', percentOfMonth: 62, alertCrossed: null });
     expect(aiBudget(PLAN_LIMITS.team, { month: 20_000, day: 0 }).state).toBe('stopped');
-    expect(aiBudget(PLAN_LIMITS.enterprise, { month: 200_000, day: 0 })).toEqual({ state: 'overage', percentOfMonth: 100, alertCrossed: 1 });
-    expect(mayRun('chat_turn', aiBudget(PLAN_LIMITS.enterprise, { month: 900_000, day: 0 }).state)).toBe(true);
+    expect(aiBudget(PLAN_LIMITS.enterprise, { month: 1_000_000, day: 0 })).toEqual({ state: 'overage', percentOfMonth: 100, alertCrossed: 1 });
+    expect(mayRun('chat_turn', aiBudget(PLAN_LIMITS.enterprise, { month: 4_500_000, day: 0 }).state)).toBe(true);
   });
 
   it('overage is billed per 2,000 credits, rounded up, on Enterprise only', () => {
-    expect(overageFor(PLAN_LIMITS.enterprise, 150_000)).toEqual({ currency: 'USD', minor: 0 });
-    expect(overageFor(PLAN_LIMITS.enterprise, 200_001)).toEqual({ currency: 'USD', minor: 100 });
-    expect(overageFor(PLAN_LIMITS.enterprise, 204_000)).toEqual({ currency: 'USD', minor: 200 });
+    expect(overageFor(PLAN_LIMITS.enterprise, 750_000)).toEqual({ currency: 'USD', minor: 0 });
+    expect(overageFor(PLAN_LIMITS.enterprise, 1_000_001)).toEqual({ currency: 'USD', minor: 100 });
+    expect(overageFor(PLAN_LIMITS.enterprise, 1_004_000)).toEqual({ currency: 'USD', minor: 200 });
     expect(overageFor(PLAN_LIMITS.team, 50_000)).toBeNull();
   });
 });
