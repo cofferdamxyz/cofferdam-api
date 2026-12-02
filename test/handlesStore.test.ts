@@ -5,8 +5,11 @@ import { getAddress } from 'viem';
 import { describe, expect, it } from 'vitest';
 
 import { handleIdOf, isStoredHandle } from '../src/services/handles/grammar.js';
+import { PHOTO_MAX_BYTES, readPhoto } from '../src/services/handles/photo.js';
+import { D1HandleRegistry } from '../src/services/handles/registry.js';
 import { availabilityOf, D1HandleStore, HOLD_LOG_RETENTION_MS, QUARANTINE_MS, resolutionOf, type HandleRow } from '../src/services/handles/store.js';
 import { handlesD1, insertHandle } from './fixtures/handles/d1.js';
+import { b64, jpeg, SECRET, unb64 } from './fixtures/handles/jpeg.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000;
@@ -22,6 +25,7 @@ const row = (over: Partial<HandleRow> = {}): HandleRow => ({
   onchain: true,
   discoverable: false,
   inboxId: null,
+  photo: null,
   heldUntil: null,
   releasedAt: null,
   createdAt: 1,
@@ -59,7 +63,7 @@ describe('migrations/handles on local D1 (node:sqlite)', () => {
     const reserved = (db.sqlite.prepare('SELECT label FROM reserved_labels').all() as { label: string }[]).map((r) => r.label);
     expect(reserved.length).toBeGreaterThan(50);
     expect(reserved.filter((l) => !isStoredHandle(l))).toEqual([]);
-    for (const word of ['cofferdam', 'available', 'search', 'claim', 'inbox', 'self', 'addresses', 'pending', 'support', 'admin']) expect(reserved).toContain(word);
+    for (const word of ['cofferdam', 'available', 'search', 'claim', 'inbox', 'self', 'addresses', 'photo', 'pending', 'support', 'admin']) expect(reserved).toContain(word);
   });
 
   it('holds one label per identity, held or active, and lets a releasing one stand beside the new (a rename)', () => {
@@ -192,5 +196,76 @@ describe('D1HandleStore', () => {
     ]);
     expect((db.sqlite.prepare('SELECT COUNT(*) AS n FROM share_links').get() as { n: number }).n).toBe(1);
     expect(db.sqlite.prepare("SELECT n FROM handles_counters WHERE name = 'share_links'").get()).toEqual({ n: 1 });
+  });
+});
+
+describe('the handle photo (the founder, 2026-12-02)', () => {
+  const text = (bytes: Uint8Array) => String.fromCharCode(...bytes);
+
+  it('keeps a 16 x 16 JPEG of SOF0, SOF1 or SOF2 without its EXIF and comment segments, the frame and the scan unchanged', () => {
+    for (const sof of [0xc0, 0xc1, 0xc2]) {
+      const sent = jpeg({ sof });
+      const kept = readPhoto(b64(sent));
+      expect(kept).not.toBeNull();
+      const bytes = unb64(kept!);
+      expect(text(bytes)).not.toContain(SECRET);
+      expect(text(bytes)).toContain('JFIF');
+      expect(bytes.slice(0, 2)).toEqual(Uint8Array.of(0xff, 0xd8));
+      // Exactly the input without its APP1 and COM segments.
+      expect(bytes).toEqual(jpeg({ sof, exif: false, comment: false }));
+    }
+    // One with nothing to drop is kept byte for byte.
+    const plain = b64(jpeg({ exif: false, comment: false }));
+    expect(readPhoto(plain)).toBe(plain);
+  });
+
+  it('refuses anything but base64 of a 16 x 16 baseline, extended or progressive JPEG of at most 2,048 bytes', () => {
+    const ok = b64(jpeg());
+    expect(readPhoto(`data:image/jpeg;base64,${ok}`)).toBeNull();
+    expect(readPhoto(ok.slice(0, -1))).toBeNull(); // not base64 of whole bytes
+    expect(readPhoto(` ${ok}`)).toBeNull();
+    expect(readPhoto('')).toBeNull();
+    expect(readPhoto(null)).toBeNull();
+    expect(readPhoto(16)).toBeNull();
+    expect(readPhoto(b64(Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)))).toBeNull(); // PNG
+    expect(readPhoto(b64(jpeg({ width: 32 })))).toBeNull();
+    expect(readPhoto(b64(jpeg({ height: 15 })))).toBeNull();
+    expect(readPhoto(b64(jpeg({ width: 4096 + 16 })))).toBeNull();
+    expect(readPhoto(b64(jpeg({ sof: 0xc3 })))).toBeNull(); // lossless
+    expect(readPhoto(b64(jpeg({ sof: 0xc9 })))).toBeNull(); // arithmetic
+    // At the cap and one byte over.
+    const base = jpeg().length;
+    expect(readPhoto(b64(jpeg({ scan: 64 + PHOTO_MAX_BYTES - base })))).not.toBeNull();
+    expect(readPhoto(b64(jpeg({ scan: 64 + PHOTO_MAX_BYTES - base + 1 })))).toBeNull();
+    // Truncated before the scan, or a segment length past the end.
+    const whole = jpeg();
+    expect(readPhoto(b64(whole.slice(0, whole.indexOf(0xda) - 1)))).toBeNull();
+    const longSeg = whole.slice();
+    longSeg[4] = 0xff;
+    expect(readPhoto(b64(longSeg))).toBeNull();
+    // No frame before the scan.
+    const noFrame = Uint8Array.from([0xff, 0xd8, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0, 0x2a, 0xff, 0xd9]);
+    expect(readPhoto(b64(noFrame))).toBeNull();
+  });
+
+  it('is off by default and cleared with discovery when a label is released, renamed away or quarantined', async () => {
+    const db = handlesD1();
+    const registry = new D1HandleRegistry(db.d1);
+    const photo = b64(jpeg({ exif: false, comment: false }));
+    insertHandle(db, { label: 'ana', handle_id: handleIdOf('ana'), identity: 'id-1' });
+    insertHandle(db, { label: 'bob', handle_id: handleIdOf('bob'), identity: 'id-2', state: 'held', serial: null, owner: null, meta_address: null, onchain: 0, held_until: NOW });
+    expect((await registry.row('ana'))!.photo).toBeNull();
+    // Only the identity's own active row.
+    expect(await registry.setPhoto(handleIdOf('ana'), 'id-2', photo, NOW)).toBe(false);
+    expect(await registry.setPhoto(handleIdOf('bob'), 'id-2', photo, NOW)).toBe(false);
+    expect(await registry.setPhoto(handleIdOf('ana'), 'id-1', photo, NOW)).toBe(true);
+    expect((await new D1HandleStore(db.d1).row('ana'))!.photo).toBe(photo);
+    expect(await registry.setPhoto(handleIdOf('ana'), 'id-1', null, NOW)).toBe(true);
+    expect((await registry.row('ana'))!.photo).toBeNull();
+    // The quarantine clears a photo a releasing row still had.
+    await registry.setPhoto(handleIdOf('ana'), 'id-1', photo, NOW);
+    db.sqlite.prepare("UPDATE handles SET state = 'releasing' WHERE label = 'ana'").run();
+    await registry.markReleased(handleIdOf('ana'), NOW, NOW);
+    expect(db.sqlite.prepare("SELECT state, photo FROM handles WHERE label = 'ana'").get()).toEqual({ state: 'quarantined', photo: null });
   });
 });

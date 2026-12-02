@@ -3,8 +3,9 @@
 
 /**
  * The handle registry's writes over D1 `HANDLES_DB` (workspace decision 0086,
- * rules 3 to 7; migrations `0001_handles.sql` and `0002_claims.sql`): the
- * identity map's first table, holds and claims, discovery, the key history,
+ * rules 3 to 7; migrations `0001_handles.sql`, `0002_claims.sql` and
+ * `0003_photo.sql`): the identity map's first table, holds and claims,
+ * discovery, the handle photo (the founder, 2026-12-02), the key history,
  * the watched addresses, renames and releases, the anchor relay's queue and the
  * freezes the registrar signed. Each write that touches more than one row is
  * one `batch`, so it lands whole or not at all: a claim that loses a race on the
@@ -319,7 +320,7 @@ export class D1HandleRegistry {
     const db = this.db;
     await batchOrConflict(db, [
       db
-        .prepare(`UPDATE handles SET state = 'releasing', discoverable = 0, inbox_id = NULL, updated_at = ? WHERE handle_id = ? AND identity = ? AND state = 'active'`)
+        .prepare(`UPDATE handles SET state = 'releasing', discoverable = 0, inbox_id = NULL, photo = NULL, updated_at = ? WHERE handle_id = ? AND identity = ? AND state = 'active'`)
         .bind(w.now, oldHandleId, w.identity),
       // The update must have hit (the old row is this identity's active one, not moved by a
       // concurrent release): the guard's CHECK fails otherwise and the whole batch rolls back.
@@ -337,7 +338,7 @@ export class D1HandleRegistry {
     const db = this.db;
     await batchOrConflict(db, [
       db
-        .prepare(`UPDATE handles SET state = 'releasing', discoverable = 0, inbox_id = NULL, updated_at = ? WHERE handle_id = ? AND identity = ? AND state IN ('active', 'releasing')`)
+        .prepare(`UPDATE handles SET state = 'releasing', discoverable = 0, inbox_id = NULL, photo = NULL, updated_at = ? WHERE handle_id = ? AND identity = ? AND state IN ('active', 'releasing')`)
         .bind(input.now, input.handleId, input.identity),
       db.prepare(`UPDATE anchor_jobs SET state = 'cancelled', updated_at = ? WHERE handle_id = ? AND kind = 'release' AND state = 'queued'`).bind(input.now, input.handleId),
       db.prepare("INSERT INTO handle_events (identity, install_tag, kind, at) VALUES (?, ?, 'release', ?)").bind(input.identity, input.installTag, input.now),
@@ -360,6 +361,17 @@ export class D1HandleRegistry {
     const { meta } = await this.db
       .prepare(`UPDATE handles SET discoverable = ?, inbox_id = ?, updated_at = ? WHERE handle_id = ? AND identity = ? AND state = 'active'`)
       .bind(discoverable ? 1 : 0, discoverable ? inboxId : null, now, handleId, identity)
+      .run();
+    return Number(meta.changes) > 0;
+  }
+
+  // ── The handle photo (the founder, 2026-12-02) ───────────────────────────
+
+  /** Show (a validated 16 x 16 JPEG in base64) or hide (null) the photo of the identity's active row; false when it is not one. */
+  async setPhoto(handleId: string, identity: string, photo: string | null, now: number): Promise<boolean> {
+    const { meta } = await this.db
+      .prepare(`UPDATE handles SET photo = ?, updated_at = ? WHERE handle_id = ? AND identity = ? AND state = 'active'`)
+      .bind(photo, now, handleId, identity)
       .run();
     return Number(meta.changes) > 0;
   }
@@ -682,7 +694,7 @@ export class D1HandleRegistry {
   /** A release took effect on chain (rule 3): the row is quarantined from `releasedAt`. */
   async markReleased(handleId: string, releasedAt: number, now: number): Promise<void> {
     await this.db
-      .prepare(`UPDATE handles SET state = 'quarantined', onchain = 1, released_at = ?, discoverable = 0, inbox_id = NULL, updated_at = ? WHERE handle_id = ? AND state = 'releasing'`)
+      .prepare(`UPDATE handles SET state = 'quarantined', onchain = 1, released_at = ?, discoverable = 0, inbox_id = NULL, photo = NULL, updated_at = ? WHERE handle_id = ? AND state = 'releasing'`)
       .bind(releasedAt, now, handleId)
       .run();
   }

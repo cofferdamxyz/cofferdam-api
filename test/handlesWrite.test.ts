@@ -33,7 +33,8 @@ import { registrySigner, signAnchor, signRegistry } from '../src/services/handle
 import type { ReplayStore } from '../src/services/popReplayStore.js';
 import { popAth } from '../src/services/sessionAttestation.js';
 import fixture from './fixtures/handles/handleAnchorTypes.json';
-import { handlesD1 } from './fixtures/handles/d1.js';
+import { handlesD1, insertHandle } from './fixtures/handles/d1.js';
+import { b64, jpeg, SECRET, unb64 } from './fixtures/handles/jpeg.js';
 import { memoryAnchor, queueChange, TEST_ANCHOR, type MemoryAnchor } from './fixtures/handles/memoryAnchor.js';
 import v2 from './fixtures/sdk-attestations-v2.json';
 
@@ -468,6 +469,134 @@ describe('discovery, search and inbox', () => {
     expect((await w.get('/ana/inbox')).status).toBe(404);
     // Only the identity's own handle.
     expect((await w.post('/bob/discoverable', { discoverable: false, inboxId: '' })).status).toBe(404);
+  });
+});
+
+// ── the handle photo (the founder, 2026-12-02) ─────────────────────────────
+
+describe('the handle photo', () => {
+  const PHOTO = b64(jpeg());
+  const KEPT = b64(jpeg({ exif: false, comment: false }));
+  const photoShown = async (w: World) => ((await json(await w.post('/mine', {}))).handles as { photoShown: boolean }[])[0]!.photoShown;
+
+  it('is off by default; on, the plain lookup shows it without its metadata, without discovery and without a handle-key signature; null hides it', async () => {
+    const w = world();
+    await claimed(w);
+    expect(await photoShown(w)).toBe(false);
+    expect((await w.get('/ana/photo')).status).toBe(404);
+
+    const on = await w.post('/ana/photo', { photo: PHOTO });
+    expect(on.status).toBe(200);
+    expect(on.headers.get('cache-control')).toBe('no-store');
+    expect(await json(on)).toEqual({ ok: true, photoShown: true });
+    expect(await photoShown(w)).toBe(true);
+    // Discovery is still off (its own setting); the photo answers anyway.
+    expect((await w.get('/ana/inbox')).status).toBe(404);
+    const read = await w.get('/@Ana/photo');
+    expect(read.headers.get('cache-control')).toBe('no-store');
+    const body = await json(read);
+    expect(body).toEqual({ ok: true, label: 'ana', photo: KEPT });
+    expect(String.fromCharCode(...unb64(body.photo as string))).not.toContain(SECRET);
+
+    expect(await json(await w.post('/ana/photo', { photo: null }))).toEqual({ ok: true, photoShown: false });
+    expect(await photoShown(w)).toBe(false);
+    expect((await w.get('/ana/photo')).status).toBe(404);
+
+    // The log names the route and the switch only.
+    expect(lines).toContain(JSON.stringify({ kind: 'handles', route: 'photo', on: true }));
+    expect(lines).toContain(JSON.stringify({ kind: 'handles', route: 'photo', on: false }));
+    expect(logged()).not.toContain('"ana"');
+    expect(logged()).not.toContain(ACCOUNT.toLowerCase());
+    expect(logged()).not.toContain(PHOTO.slice(0, 40).toLowerCase());
+    expect(logged()).not.toContain(KEPT.slice(0, 40).toLowerCase());
+  });
+
+  it('refuses a photo that is not base64 of a 16 x 16 JPEG of at most 2,048 bytes, and a missing field', async () => {
+    const w = world();
+    await claimed(w);
+    const big = jpeg({ scan: 2048 });
+    for (const photo of [
+      b64(Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13)), // PNG
+      b64(jpeg({ width: 32, height: 32 })),
+      b64(big),
+      `data:image/jpeg;base64,${PHOTO}`,
+      'not base64!',
+      '',
+      16,
+      true,
+      undefined,
+    ]) {
+      const res = await w.post('/ana/photo', { photo });
+      expect(res.status).toBe(400);
+      expect(await json(res)).toEqual({ ok: false, error: 'bad_request', field: 'photo' });
+    }
+    expect(await photoShown(w)).toBe(false);
+  });
+
+  it("refuses someone else's row, a held row and a label nobody holds with 404, and changes nothing", async () => {
+    const w = world();
+    await claimed(w);
+    insertHandle(w.db, { label: 'bob', handle_id: handleIdOf('bob'), identity: 'someone-else', owner: owner1.address.toLowerCase() });
+    for (const label of ['bob', 'nobody']) {
+      expect(await json(await w.post(`/${label}/photo`, { photo: PHOTO }))).toEqual({ ok: false, error: 'not_found' });
+      expect(await json(await w.post(`/${label}/photo`, { photo: null }))).toEqual({ ok: false, error: 'not_found' });
+    }
+    expect(w.db.sqlite.prepare("SELECT photo FROM handles WHERE label = 'bob'").get()).toEqual({ photo: null });
+
+    const h = world();
+    const hold = await claimBody(h, 'cleo');
+    expect((await h.post('/hold', { label: 'cleo', owner: hold.owner, metaAddress: hold.metaAddress, nonce: hold.nonce, expiresAt: hold.expiresAt, signature: hold.signature })).status).toBe(201);
+    expect(await json(await h.post('/cleo/photo', { photo: PHOTO }))).toEqual({ ok: false, error: 'not_found' });
+    expect(h.db.sqlite.prepare("SELECT state, photo FROM handles WHERE label = 'cleo'").get()).toEqual({ state: 'held', photo: null });
+  });
+
+  it('is cleared when the label is released', async () => {
+    const w = world();
+    await claimed(w);
+    expect((await w.post('/ana/photo', { photo: PHOTO })).status).toBe(200);
+    const n = nonce();
+    const expiresAt = exp(w);
+    const signature = await signRegistry(owner0, 84532, 'ReleaseHandle', { handleId: handleIdOf('ana'), serial: 1n, nonce: n, expiresAt: BigInt(expiresAt) });
+    expect((await w.post('/ana/release', { nonce: n, expiresAt, signature, ...(await releaseSig(w, 'ana')) }, { slow: true })).status).toBe(200);
+    expect((await w.get('/ana/photo')).status).toBe(404);
+    expect(w.db.sqlite.prepare("SELECT state, photo FROM handles WHERE label = 'ana'").get()).toEqual({ state: 'releasing', photo: null });
+    expect(await json(await w.post('/ana/photo', { photo: PHOTO }))).toEqual({ ok: false, error: 'not_found' });
+  });
+
+  it('is cleared from the old label by a rename, and the new label starts with it off', async () => {
+    const w = world();
+    await claimed(w);
+    expect((await w.post('/ana/photo', { photo: PHOTO })).status).toBe(200);
+    const n = nonce();
+    const expiresAt = exp(w);
+    const message = { handleId: handleIdOf('ana'), serial: 1n, newLabel: 'ana-b', newHandleId: handleIdOf('ana-b'), newOwner: owner1.address, newMetaAddress: META1, nonce: n, expiresAt: BigInt(expiresAt) };
+    const claim = await claimBody(w, 'ana-b', owner1, META1);
+    const res = await w.post(
+      '/ana/rename',
+      {
+        newLabel: 'ana-b',
+        newOwner: owner1.address,
+        newMetaAddress: META1,
+        nonce: n,
+        expiresAt,
+        signature: await signRegistry(owner0, 84532, 'RenameHandle', message),
+        claim: { nonce: claim.nonce, expiresAt: claim.expiresAt, signature: claim.signature, serial: claim.serial, ownerClaimSignature: claim.ownerClaimSignature },
+        ...(await releaseSig(w, 'ana')),
+      },
+      { slow: true },
+    );
+    expect(res.status).toBe(201);
+    expect((await w.get('/ana/photo')).status).toBe(404);
+    expect((await w.get('/ana-b/photo')).status).toBe(404);
+    expect(w.db.sqlite.prepare("SELECT label, state, photo FROM handles ORDER BY label").all()).toEqual([
+      { label: 'ana', state: 'releasing', photo: null },
+      { label: 'ana-b', state: 'active', photo: null },
+    ]);
+    const mine = (await json(await w.post('/mine', {}))).handles as { label: string; photoShown: boolean }[];
+    expect(mine.map((r) => [r.label, r.photoShown])).toEqual([
+      ['ana', false],
+      ['ana-b', false],
+    ]);
   });
 });
 

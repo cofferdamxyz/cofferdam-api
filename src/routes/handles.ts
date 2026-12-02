@@ -32,10 +32,15 @@
  *
  *   GET /v1/handles/search?q=<prefix>  → 200 { ok, results: [{ label, inboxId }] } (rule 6: discoverable, active, 3+ characters, at most 20)
  *   GET /v1/handles/:label/inbox       → 200 { ok, label, inboxId } | 404 (not discoverable answers as absent)
+ *   GET /v1/handles/:label/photo       → 200 { ok, label, photo } | 404 not_found
+ *                                        (the founder, 2026-12-02: the 16 x 16 JPEG in base64, for the app to show blurred to
+ *                                        anyone who typed the handle exactly; only an active row whose holder shows it, apart
+ *                                        from discovery; a hidden photo, a held, releasing, quarantined or reserved label
+ *                                        answer exactly as a label nobody holds)
  *   GET /v1/handles/registrar          → 200 { ok, chainId, anchor, registrar, statements } | 503 anchor_unconfigured
  *                                        (`statements`: the address the same-identity and Verified statements are signed by, or null while unset)
  *
- * The authenticated routes (claim, hold, discovery, `addresses`, rename, release,
+ * The authenticated routes (claim, hold, discovery, the photo, `addresses`, rename, release,
  * the registrar's actions) are `routes/handlesWrite.ts`.
  * 0086 q18 (ruled 2026-11-19 as recommended): there is no pending route, so none is built later.
  */
@@ -85,7 +90,7 @@ function unavailable(c: HandlesContext, route: string, err: unknown): Response {
 }
 
 /** The words a path under `/v1/handles/:label/` may end in that a log line keeps. */
-const HANDLE_ROUTE_WORDS = new Set(['available', 'inbox', 'addresses', 'discoverable', 'release', 'rename', 'hold-record', 'advance', 'unfreeze', 'verified']);
+const HANDLE_ROUTE_WORDS = new Set(['available', 'inbox', 'photo', 'addresses', 'discoverable', 'release', 'rename', 'hold-record', 'advance', 'unfreeze', 'verified']);
 /** The words a path `/v1/handles/<word>` may be that are routes, not labels (each is on the reserved list or not a valid label's route). */
 const HANDLE_TOP_WORDS = new Set(['mine', 'hold', 'claim', 'search', 'registrar']);
 
@@ -172,6 +177,25 @@ export function createHandlesRoutes(deps: HandlesRouteDeps = defaultHandlesRoute
       return c.json({ ok: true, label, inboxId: row.inboxId });
     } catch (err) {
       return unavailable(c, 'inbox', err);
+    }
+  });
+
+  routes.get('/:label/photo', async (c) => {
+    const limited = await publicLimit(c, 'handles');
+    if (limited) return limited;
+    const label = readHandle(c.req.param('label'));
+    if (!label) return badLabel(c);
+    const store = storeOf(c.env);
+    if (!store) return unprovisioned(c);
+    try {
+      // The founder, 2026-12-02: only an active row whose holder shows it, discoverable or not; otherwise as a label nobody holds.
+      const row = await store.row(label);
+      const found = row?.state === 'active' && row.photo !== null;
+      handlesLog({ route: 'photo', found });
+      if (!found) return c.json({ ok: false, error: 'not_found' }, 404);
+      return c.json({ ok: true, label, photo: row.photo });
+    } catch (err) {
+      return unavailable(c, 'photo', err);
     }
   });
 

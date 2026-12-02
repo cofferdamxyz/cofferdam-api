@@ -45,6 +45,8 @@ export interface HandleRow {
   onchain: boolean;
   discoverable: boolean;
   inboxId: string | null;
+  /** The handle photo (the founder, 2026-12-02): the 16 x 16 JPEG in base64 while shown, else null. */
+  photo: string | null;
   heldUntil: number | null;
   releasedAt: number | null;
   createdAt: number;
@@ -142,6 +144,7 @@ export interface Row {
   onchain: number;
   discoverable: number;
   inbox_id: string | null;
+  photo: string | null;
   held_until: number | null;
   released_at: number | null;
   created_at: number;
@@ -160,6 +163,7 @@ export function fromRow(r: Row): HandleRow {
     onchain: r.onchain === 1,
     discoverable: r.discoverable === 1,
     inboxId: r.inbox_id,
+    photo: r.photo ?? null,
     heldUntil: r.held_until,
     releasedAt: r.released_at,
     createdAt: r.created_at,

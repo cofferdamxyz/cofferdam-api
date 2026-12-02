@@ -17,6 +17,7 @@ import { redactHandlePath } from '../src/routes/handles.js';
 import { handleIdOf } from '../src/services/handles/grammar.js';
 import { D1HandleStore, QUARANTINE_MS } from '../src/services/handles/store.js';
 import { handlesD1, insertHandle } from './fixtures/handles/d1.js';
+import { b64, jpeg } from './fixtures/handles/jpeg.js';
 import type { SqliteD1 } from './fixtures/work/d1.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
@@ -86,6 +87,49 @@ describe('GET /v1/handles/:label/available', () => {
     const short = world({ HANDLES_QUARANTINE_DAYS: '0' });
     insertHandle(short.db, { label: 'was-ana', handle_id: handleIdOf('was-ana'), identity: 'i3', state: 'quarantined', released_at: now - 1000 });
     expect(((await (await short.get('/v1/handles/was-ana/available')).json()) as { available: boolean }).available).toBe(true);
+  });
+});
+
+describe('GET /v1/handles/:label/photo (the founder, 2026-12-02)', () => {
+  const PHOTO = b64(jpeg({ exif: false, comment: false }));
+
+  it('answers the photo of an active row whose holder shows it, discoverable or not, uncached', async () => {
+    const w = world();
+    insertHandle(w.db, { label: 'ana', handle_id: handleIdOf('ana'), identity: 'i1', photo: PHOTO });
+    insertHandle(w.db, { label: 'bea', handle_id: handleIdOf('bea'), identity: 'i2', photo: PHOTO, discoverable: 1, inbox_id: 'ab'.repeat(32) });
+    const res = await w.get('/v1/handles/@ANA/photo');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ ok: true, label: 'ana', photo: PHOTO });
+    expect(await (await w.get('/v1/handles/bea/photo')).json()).toEqual({ ok: true, label: 'bea', photo: PHOTO });
+    expect(w.ip.keys).toEqual([`handles-ip:${IP}`, `handles-ip:${IP}`]);
+    expect(logged()).not.toContain('ana');
+    expect(logged()).not.toContain(PHOTO.slice(0, 40).toLowerCase());
+  });
+
+  it('answers a hidden photo, a releasing, quarantined, held or reserved label exactly as one nobody holds', async () => {
+    const w = world();
+    insertHandle(w.db, { label: 'off', handle_id: handleIdOf('off'), identity: 'i1' });
+    insertHandle(w.db, { label: 'old-ana', handle_id: handleIdOf('old-ana'), identity: 'i2', state: 'releasing', photo: PHOTO });
+    insertHandle(w.db, { label: 'gone', handle_id: handleIdOf('gone'), identity: 'i3', state: 'quarantined', released_at: 1, photo: PHOTO });
+    insertHandle(w.db, { label: 'held', handle_id: handleIdOf('held'), identity: 'i4', state: 'held', serial: null, owner: null, meta_address: null, onchain: 0, held_until: Date.now() + 60_000, photo: PHOTO });
+    insertHandle(w.db, { label: 'kept', handle_id: handleIdOf('kept'), identity: 'i5', state: 'reserved', serial: null, owner: null, meta_address: null, photo: PHOTO });
+    const unknown = await w.get('/v1/handles/nobody/photo');
+    expect(unknown.status).toBe(404);
+    const body = await unknown.text();
+    expect(JSON.parse(body)).toEqual({ ok: false, error: 'not_found' });
+    for (const label of ['off', 'old-ana', 'gone', 'held', 'kept', 'support']) {
+      const res = await w.get(`/v1/handles/${label}/photo`);
+      expect(res.status).toBe(404);
+      expect(await res.text()).toBe(body);
+    }
+    expect((await w.get('/v1/handles/a_b/photo')).status).toBe(400);
+  });
+
+  it('answers 503 while HANDLES_DB is unbound, and 429 past the per-IP ceiling', async () => {
+    expect((await world({ HANDLES_DB: undefined }).get('/v1/handles/ana/photo')).status).toBe(503);
+    const w = world({ HANDLES_IP_RL: limiter(() => true) });
+    expect((await w.get('/v1/handles/ana/photo')).status).toBe(429);
   });
 });
 
@@ -271,6 +315,7 @@ describe('redactHandlePath', () => {
     expect(redactHandlePath('<-- GET /v1/handles/ana')).toBe('<-- GET /v1/handles/:label');
     expect(redactHandlePath('--> GET /v1/handles/ana/available 200 3ms')).toBe('--> GET /v1/handles/:label/available 200 3ms');
     expect(redactHandlePath('<-- GET /v1/handles/ana/inbox?x=ana')).toBe('<-- GET /v1/handles/:label/inbox');
+    expect(redactHandlePath('<-- GET /v1/handles/ana/photo')).toBe('<-- GET /v1/handles/:label/photo');
     // A route word is kept, never its query.
     expect(redactHandlePath('<-- GET /v1/handles/search?q=ana')).toBe('<-- GET /v1/handles/search');
     expect(redactHandlePath('<-- GET /v1/handles/ana/x/ana')).toBe('<-- GET /v1/handles/:label/…');

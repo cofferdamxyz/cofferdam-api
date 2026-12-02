@@ -11,6 +11,7 @@
  *   POST /v1/handles/hold                      (fast) q20: onboarding's 14-day reservation
  *   POST /v1/handles/claim                     (slow) the claim, queued for the relay (it ends in the registrar's signature)
  *   POST /v1/handles/:label/discoverable       (fast) "Let people find me" (rule 6); off on the High session alone (q19)
+ *   POST /v1/handles/:label/photo              (fast) the handle photo, shown blurred to anyone who types the handle (the founder, 2026-12-02)
  *   POST /v1/handles/:label/addresses          (fast) a one-time address the phone derived or found (rule 5, q18)
  *   POST /v1/handles/:label/release            (slow) give the label up (rule 7)
  *   POST /v1/handles/:label/rename             (slow) claim a new label and release this one (rule 7)
@@ -28,10 +29,23 @@
  * the registry's EIP-712 domain, with a nonce taken once and an expiry at most
  * ten minutes ahead.
  *
+ * The photo takes no handle-key signature, on or off (discovery takes one to
+ * turn on, since it publishes the inbox): it publishes no key and no inbox,
+ * only the 16 x 16 JPEG the app makes for its profile card, so the High
+ * session on the row's own identity is its authority. `{ account, photo: string | null }`: a string
+ * must be base64 (no `data:` prefix) of at most 2,048 bytes and a JPEG whose
+ * SOF0, SOF1 or SOF2 frame is 16 x 16 (`services/handles/photo.ts`, which
+ * also drops its metadata segments), else `400 bad_request` `{ field: 'photo' }`;
+ * null hides it. Not the identity's active row: `404 not_found`. The answer is
+ * `{ ok: true, photoShown }`. Off by default, apart from discovery, and
+ * cleared by a release, a rename (the old label) and the quarantine. `/mine`'s
+ * rows carry `photoShown`; the public read is `GET /v1/handles/:label/photo`
+ * (`routes/handles.ts`).
+ *
  * What these routes keep: a row per label naming a random identity id, the
- * identity map's keyed tag of the account, the key history, the relay's queue
- * and the watched addresses sealed. The claim route keeps no request log
- * (rule 4); no route logs a label, an account, an inbox id or an IP.
+ * identity map's keyed tag of the account, the key history, the relay's queue,
+ * the watched addresses sealed and the photo while shown. The claim route
+ * keeps no request log (rule 4); no route logs a label, an account, an inbox id or an IP.
  */
 
 import { Hono, type Context } from 'hono';
@@ -60,6 +74,7 @@ import {
 import { handleIdOf, readHandle } from '../services/handles/grammar.js';
 import { handlesLog } from '../services/handles/limits.js';
 import { mapKeysOf, type MapKeys } from '../services/handles/mapKey.js';
+import { readPhoto } from '../services/handles/photo.js';
 import { D1HandleRegistry, RegistryConflict } from '../services/handles/registry.js';
 import { isCompressedPoint, isRegistrationOf, oneTimeFactoryOf, splitMetaAddress } from '../services/handles/stealth.js';
 import { quarantineMs, type HandleRow } from '../services/handles/store.js';
@@ -453,6 +468,7 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
           metaAddress: r.metaAddress,
           onChain: r.onchain,
           discoverable: r.discoverable,
+          photoShown: r.photo !== null,
           heldUntil: r.heldUntil,
         })),
       });
@@ -551,6 +567,24 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
       if (!(await a.registry.setDiscoverable(row.handleId, a.identity, discoverable, inboxId || null, now))) refuse(404, 'not_found');
       handlesLog({ route: 'discoverable', on: discoverable });
       return c.json({ ok: true, discoverable });
+    }),
+  );
+
+  // ── the handle photo (the founder, 2026-12-02) ─────────────────────────────
+
+  routes.post(
+    '/:label/photo',
+    handle('photo', async (c) => {
+      // No handle-key signature, on or off: the photo publishes no key and no inbox
+      // (discovery on publishes the inbox, so it takes one), only a 16 x 16 thumbnail,
+      // and the High session on the row's own identity is the authority.
+      const a = await admit(c, 'fast', []);
+      const b = a.body;
+      const photo = b.photo === null ? null : (readPhoto(b.photo) ?? refuse(400, 'bad_request', { field: 'photo' }));
+      const row = await ownRow(c, a);
+      if (!(await a.registry.setPhoto(row.handleId, a.identity, photo, deps.now()))) refuse(404, 'not_found');
+      handlesLog({ route: 'photo', on: photo !== null });
+      return c.json({ ok: true, photoShown: photo !== null });
     }),
   );
 
