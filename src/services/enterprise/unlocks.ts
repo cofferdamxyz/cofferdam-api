@@ -301,6 +301,8 @@ export interface UnlockLedgerTx {
   lockCompany(companyAnchor: string): Promise<{ market: Market } | null>;
   /** Whether the pseudonym is an active member of the company with one of `SPENDING_ROLES`. */
   memberMaySpend(companyAnchor: string, memberPseudonym: string): Promise<boolean>;
+  /** Whether the pseudonym is an active member of the company, whatever their roles. */
+  memberIsActive(companyAnchor: string, memberPseudonym: string): Promise<boolean>;
   entryByKey(idempotencyKey: string): Promise<LedgerEntry | null>;
   entry(entryId: number): Promise<LedgerEntry | null>;
   /** The company's lots not closed, locked for update. */
@@ -357,7 +359,10 @@ export type RoleSpendResult =
 export type ReleaseResult = { status: 'released'; replayed: boolean } | { status: 'refused'; reason: 'no_hold' | 'already_spent' };
 export type CarryResult =
   | { status: 'carried'; holdId: string; replayed: boolean }
-  | { status: 'refused'; reason: 'no_hold' | 'not_spent' | 'window_closed' | 'not_authorized' | 'already_carried' | 'role_exists' };
+  | {
+      status: 'refused';
+      reason: 'no_hold' | 'not_spent' | 'poster_still_member' | 'window_closed' | 'not_authorized' | 'already_carried' | 'role_exists';
+    };
 export type ReviewCreditResult =
   | { status: 'credited'; lotId: string; entryId: number; replayed: boolean }
   | { status: 'refused'; reason: 'not_a_spend' | 'fee_credited' | 'review_credit_ended' };
@@ -501,13 +506,13 @@ export class UnlockLedger {
     checkRef('memberPseudonym', memberPseudonym);
     return this.repo.transaction(async (tx) => {
       await lockOrThrow(tx, companyAnchor);
+      if (!(await tx.memberMaySpend(companyAnchor, memberPseudonym))) return { status: 'refused', reason: 'not_authorized' };
       const prior = await tx.holdForRole(companyAnchor, roleRef);
       if (prior) {
         if (prior.status === 'released') return { status: 'refused', reason: 'role_ended' };
         const lot = await lotOrThrow(tx, prior.lotId);
         return { status: prior.status, holdId: prior.holdId, lotId: prior.lotId, source: lot.source, replayed: true };
       }
-      if (!(await tx.memberMaySpend(companyAnchor, memberPseudonym))) return { status: 'refused', reason: 'not_authorized' };
       const [lot] = spendOrder(await tx.openLots(companyAnchor), now);
       if (!lot) return { status: 'insufficient' };
       await tx.updateLot(lot.lotId, { remaining: lot.remaining, held: lot.held + 1 });
@@ -584,7 +589,9 @@ export class UnlockLedger {
    * A leaver's role, closed with its unlock spent, re-posted by `it_admin` under
    * another member within 14 days of closing: the new role carries the spent
    * unlock, so the company does not pay twice for one position (question 6).
-   * `roleClosedAt` is when the plane closed the old role, at the membership's end.
+   * `roleClosedAt` is when the plane closed the old role, at the membership's end;
+   * a role whose poster is still an active member is refused, so only a leaver's
+   * role is ever carried.
    */
   async carrySpentUnlock(input: {
     companyAnchor: string;
@@ -610,6 +617,7 @@ export class UnlockLedger {
         return { status: 'refused', reason: 'role_exists' };
       }
       if (from.status !== 'spent' || from.settledAt === null) return { status: 'refused', reason: 'not_spent' };
+      if (await tx.memberIsActive(companyAnchor, from.memberPseudonym)) return { status: 'refused', reason: 'poster_still_member' };
       if (roleClosedAt < from.settledAt || roleClosedAt > now || now.getTime() >= addDays(roleClosedAt, CARRY_DAYS).getTime()) {
         return { status: 'refused', reason: 'window_closed' };
       }

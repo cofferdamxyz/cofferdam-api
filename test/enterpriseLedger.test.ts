@@ -174,6 +174,11 @@ describe('one unlock per role (0106 question 9)', () => {
     expect(await as(gone)).toEqual({ status: 'refused', reason: 'not_authorized' });
     expect(await as(other.recruiter)).toEqual({ status: 'refused', reason: 'not_authorized' });
     expect(await as(admin)).toMatchObject({ status: 'held' });
+    // A replay of another member's role answers only to a member who may spend.
+    const posted = await hold(c, T0);
+    expect(
+      await ledger.holdForRole({ companyAnchor: c.anchor, roleRef: posted.role, memberPseudonym: viewer, source: 'app', now: T0 }),
+    ).toEqual({ status: 'refused', reason: 'not_authorized' });
   });
 
   it('answers insufficient when nothing is left, and holds nothing', async () => {
@@ -431,12 +436,14 @@ describe('packs', () => {
 });
 
 describe('a leaver’s role re-posted (question 6)', () => {
-  async function spentRole() {
+  /** A role the company's recruiter posted and spent, then the recruiter left. */
+  async function spentRole(leave = true) {
     const c = await company();
     await ledger.grantFreeUnlocks(c.anchor, T0);
     const admin = await makeMember(db, c.anchor, ['it_admin']);
     const a = await hold(c, T0);
     await accept(c.anchor, a.role, day(1));
+    if (leave) await db.pg.query(`UPDATE members SET status = 'deactivated' WHERE pseudonym = $1`, [c.recruiter]);
     return { c, admin, from: a.role };
   }
   const carry = (c: { anchor: string }, from: string, to: string, member: string, closedAt: Date, now: Date) =>
@@ -459,9 +466,14 @@ describe('a leaver’s role re-posted (question 6)', () => {
     expect(await carry(c, from, newRole(), admin, day(5), day(19))).toEqual({ status: 'refused', reason: 'window_closed' });
     const viewer = await makeMember(db, c.anchor, ['viewer']);
     expect(await carry(c, from, newRole(), viewer, day(5), day(6))).toEqual({ status: 'refused', reason: 'not_authorized' });
-    const open = await hold(c, day(2));
+    const open = await hold({ anchor: c.anchor, recruiter: admin }, day(2));
     expect(await carry(c, open.role, newRole(), admin, day(5), day(6))).toEqual({ status: 'refused', reason: 'not_spent' });
     expect(await carry(c, from, open.role, admin, day(5), day(6))).toEqual({ status: 'refused', reason: 'role_exists' });
+  });
+
+  it('only a leaver’s role: one whose poster is still a member is not carried', async () => {
+    const { c, admin, from } = await spentRole(false);
+    expect(await carry(c, from, newRole(), admin, day(5), day(6))).toEqual({ status: 'refused', reason: 'poster_still_member' });
   });
 });
 

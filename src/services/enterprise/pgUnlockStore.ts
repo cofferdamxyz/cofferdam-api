@@ -143,6 +143,14 @@ class PgUnlockTx implements UnlockLedgerTx {
     return rows.length === 1;
   }
 
+  async memberIsActive(companyAnchor: string, memberPseudonym: string): Promise<boolean> {
+    const { rows } = await this.db.query(
+      `SELECT 1 FROM members WHERE company_anchor = $1 AND pseudonym = $2 AND status = 'active'`,
+      [companyAnchor, memberPseudonym],
+    );
+    return rows.length === 1;
+  }
+
   async entryByKey(idempotencyKey: string): Promise<LedgerEntry | null> {
     const { rows } = await this.db.query<Row>(`SELECT ${ENTRY_COLUMNS} FROM unlock_entries WHERE idempotency_key = $1`, [idempotencyKey]);
     return first(rows, entryOf);

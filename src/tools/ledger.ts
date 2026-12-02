@@ -8,7 +8,9 @@
  * here fix only their shapes and their grant checks, and read through the
  * `LedgerReader` seam, which answers `not_built` until that work is wired in
  * (`ToolDeps.ledger`). TODO(B4/D1): implement `LedgerReader` over the
- * enterprise Postgres services and pass it in `defaultToolDeps`.
+ * enterprise Postgres services and pass it in `defaultToolDeps`, and add the
+ * units open roles hold (`UnlockBalance.held` of `services/enterprise/unlocks.ts`,
+ * one per role since 0106 question 9 was ruled) to the card below.
  *
  * What the three never answer (0106 rules 11 and 12): an address, a treasury
  * figure, tokens of AI use (a company sees a percentage), another company's
