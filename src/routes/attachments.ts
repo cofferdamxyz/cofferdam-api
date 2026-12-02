@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * `/v1/messages/attachments/*` — the attachment token issuer (workspace decision 0093, rule 4; built 2026-11-23, not
- * deployed). The phone blinds Privacy Pass tokens (type 2) for size classes; the plane counts the classes against the
- * account's rolling 30-day allowance and the plane-wide day, then signs them blind with the current epoch's class keys
- * (30-day epochs, a new one every 27 days). It never sees a token it signed, so nothing here ties an account to an
- * upload; the gate Worker (not built) checks a spent token against the public key of a live epoch alone.
+ * `/v1/messages/attachments/*` — the attachment token issuer (workspace decision 0093, rule 4; built 2026-11-23,
+ * deployed 2026-11-25). The phone blinds Privacy Pass tokens (type 2) for size classes; the plane counts the classes
+ * against the account's rolling 30-day allowance and the plane-wide day, then signs them blind with the current epoch's
+ * class keys (30-day epochs, a new one every 27 days). It never sees a token it signed, so nothing here ties an account
+ * to an upload; the gate Worker (`xmtp/attachments-gate/`) checks a spent token against the public key of a live epoch
+ * alone.
  *
  *   GET  /v1/messages/attachments/keys     public; the live epochs and, once made, the next, each with its dates and
  *                                          every class's bytes, token key id and public key

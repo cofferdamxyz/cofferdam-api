@@ -1,0 +1,51 @@
+/**
+ * cofferdam-attachments-gate: the gate in front of the XMTP attachments bucket
+ * (workspace decision 0093, rule 4). Deploy from the Mac only, after a plane
+ * deploy that carries AttachmentKeysEntrypoint:
+ *
+ *   cd xmtp/attachments-gate && direnv exec ../../.. npx wrangler deploy
+ *
+ * No secret. It holds no minting key: a token is checked against the public
+ * key of a live epoch, which the plane serves over the service binding below
+ * (its AttachmentKeysEntrypoint: the public /v1/messages/attachments/keys
+ * answer without that route's limiters).
+ *
+ * It keeps no log and no request record: observability and Logpush off, no
+ * console call (test/xmtp/attachmentsGate.test.ts fails on one). Its only
+ * state is the bucket and the spent tokens, sixteen Durable Objects per key
+ * epoch holding SHA-256 hashes of (nonce, key id), emptied once it is dead.
+ *
+ * Served on workers.dev only if one analytics query after a test request shows
+ * no per-request IP there (decision 0093, the founder's ruling of 2026-11-23);
+ * otherwise on a hostname of its own, off the cofferdam.xyz zone.
+ */
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "cofferdam-attachments-gate",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-05-30",
+
+  "observability": { "enabled": false },
+  "logpush": false,
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // The bucket the backend no longer writes (decision 0093 rule 1): objects
+  // keyed by their ciphertext's SHA-256, deleted by its 30-day lifecycle rule.
+  "r2_buckets": [{ "binding": "ATTACHMENTS", "bucket_name": "cofferdam-xmtp-attachments" }],
+
+  // The plane's AttachmentKeysEntrypoint, for the public class keys only: an RPC
+  // the public route's limiters never count (deploy the plane first).
+  "services": [{ "binding": "PLANE", "service": "cofferdam-api", "entrypoint": "AttachmentKeysEntrypoint" }],
+
+  "durable_objects": { "bindings": [{ "name": "SPENT", "class_name": "SpentTokensDO" }] },
+  "migrations": [{ "tag": "v1-spent", "new_sqlite_classes": ["SpentTokensDO"] }],
+
+  // Counters are per Cloudflare location, in memory, never stored. GATE_IP_RL:
+  // every request per caller (an unsalted hash of the IP, which hides nothing
+  // from whoever can try addresses). GATE_GLOBAL_RL: all callers.
+  "ratelimits": [
+    { "name": "GATE_IP_RL", "namespace_id": "1211", "simple": { "limit": 120, "period": 60 } },
+    { "name": "GATE_GLOBAL_RL", "namespace_id": "1212", "simple": { "limit": 3000, "period": 60 } }
+  ]
+}

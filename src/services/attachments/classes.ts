@@ -4,7 +4,7 @@
 /**
  * Attachment size classes and limits (workspace decision 0093). A phone pads each encrypted attachment up to a class
  * and spends a blind token of that class; tokens and the per-account count are in class bytes, so no total matches a
- * single object's exact size. The values are the analysis's proposal (0093 open question 8) until the founder rules.
+ * single object's exact size. The values are the analysis's proposal, ruled as recommended on 2026-12-02 (0093 open question 8).
  */
 
 const KiB = 1024;

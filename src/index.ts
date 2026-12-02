@@ -28,6 +28,7 @@ export { VaultHandoffDO } from './services/vaultHandoffDO.js';
 export { VaultQuotaDO } from './services/vaultQuotaDO.js';
 // The tool layer's named entrypoint for the connector's service binding (workspace build plan B3).
 export { ToolsEntrypoint } from './tools/entrypoint.js';
+export { AttachmentKeysEntrypoint } from './routes/attachmentKeysEntrypoint.js';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { BaseError } from 'viem';
