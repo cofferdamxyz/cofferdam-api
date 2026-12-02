@@ -577,10 +577,13 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
     handle('photo', async (c) => {
       // No handle-key signature, on or off: the photo publishes no key and no inbox
       // (discovery on publishes the inbox, so it takes one), only a 16 x 16 thumbnail,
-      // and the High session on the row's own identity is the authority.
+      // and the High session on the row's own identity is the authority. On passes the
+      // install proof, as discovery on does (decision 0113 question 3, the founder,
+      // 2026-12-02); off never does, so a phone can always hide it.
       const a = await admit(c, 'fast', []);
       const b = a.body;
       const photo = b.photo === null ? null : (readPhoto(b.photo) ?? refuse(400, 'bad_request', { field: 'photo' }));
+      if (photo !== null) requireGates(c, ['install-proof']);
       const row = await ownRow(c, a);
       if (!(await a.registry.setPhoto(row.handleId, a.identity, photo, deps.now()))) refuse(404, 'not_found');
       handlesLog({ route: 'photo', on: photo !== null });

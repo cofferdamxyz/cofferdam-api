@@ -511,6 +511,17 @@ describe('the handle photo', () => {
     expect(logged()).not.toContain(KEPT.slice(0, 40).toLowerCase());
   });
 
+  it('needs the install proof to turn it on, never to turn it off (decision 0113 question 3)', async () => {
+    const w = world();
+    await claimed(w);
+    const noProof = { HANDLES_SKIP_UNBUILT_GATES: 'device-attestation,locator-pin' };
+    expect(await json(await w.post('/ana/photo', { photo: PHOTO }, { env: noProof }))).toMatchObject({ error: 'install_proof_unbuilt' });
+    expect((await w.get('/ana/photo')).status).toBe(404);
+    expect((await w.post('/ana/photo', { photo: PHOTO })).status).toBe(200);
+    expect(await json(await w.post('/ana/photo', { photo: null }, { env: noProof }))).toEqual({ ok: true, photoShown: false });
+    expect((await w.get('/ana/photo')).status).toBe(404);
+  });
+
   it('refuses a photo that is not base64 of a 16 x 16 JPEG of at most 2,048 bytes, and a missing field', async () => {
     const w = world();
     await claimed(w);
