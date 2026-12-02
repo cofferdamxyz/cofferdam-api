@@ -237,6 +237,17 @@ describe('parseChatRequest', () => {
     expect(() => parseChatRequest({ account: ACCOUNT, messages: user('x'.repeat(4_001)) })).toThrow(/too long/);
   });
 
+  it("cuts an earlier message past its limit instead of refusing it, and still refuses the latest's", () => {
+    const max = CHAT_LIMITS.messageChars;
+    // The app cut the reply to the limit, then its gate swapped a short email for a longer placeholder.
+    const reply = `${'r'.repeat(max - 6)}[EMAIL_1]`;
+    const parsed = parseChatRequest({ account: ACCOUNT, messages: [{ role: 'user', text: 'q' }, { role: 'assistant', text: reply }, { role: 'user', text: 'and now?' }] }).messages;
+    expect(parsed.map((m) => m.text.length)).toEqual([1, max, 8]);
+    expect(parsed[1]!.text).toBe(`${reply.slice(0, max - 1)}…`);
+    expect(parseChatRequest({ account: ACCOUNT, messages: [{ role: 'assistant', text: 'x'.repeat(max) }, { role: 'user', text: 'q' }] }).messages[0]!.text).toBe('x'.repeat(max));
+    expect(() => parseChatRequest({ account: ACCOUNT, messages: [{ role: 'assistant', text: 'a' }, { role: 'user', text: 'x'.repeat(max + 1) }] })).toThrow('messages[1].text is too long');
+  });
+
   it('drops the oldest turns of a conversation past the limit instead of refusing it, and keeps the latest', () => {
     const say = (role: 'user' | 'assistant', text: string) => ({ role, text });
     const long = (c: string) => c.repeat(CHAT_LIMITS.messageChars);

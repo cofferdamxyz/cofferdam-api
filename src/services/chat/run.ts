@@ -110,12 +110,15 @@ export function parseChatRequest(body: unknown): {
   const account = String(b.account ?? '');
   if (!/^0x[0-9a-fA-F]{40}$/.test(account)) throw new ChatRequestError('account must be a 0x address');
   if (!Array.isArray(b.messages) || b.messages.length === 0) throw new ChatRequestError('messages must be a non-empty array');
-  const messages = b.messages.slice(-CHAT_LIMITS.messages).map((m, i) => {
+  const messages = b.messages.slice(-CHAT_LIMITS.messages).map((m, i, all) => {
     const r = (m ?? {}) as Record<string, unknown>;
     if (r.role !== 'user' && r.role !== 'assistant') throw new ChatRequestError(`messages[${i}].role must be user or assistant`);
     if (typeof r.text !== 'string' || !r.text.trim()) throw new ChatRequestError(`messages[${i}].text must be non-empty text`);
-    if (r.text.length > CHAT_LIMITS.messageChars) throw new ChatRequestError(`messages[${i}].text is too long`);
-    return { role: r.role, text: r.text } as ChatMessage;
+    if (r.text.length <= CHAT_LIMITS.messageChars) return { role: r.role, text: r.text } as ChatMessage;
+    // An earlier message past the limit is cut, as the console cuts it: the app cuts each to the limit before its privacy
+    // gate, whose placeholders can be longer than what they replace, and refusing it would refuse every later message.
+    if (i < all.length - 1) return { role: r.role, text: `${r.text.slice(0, CHAT_LIMITS.messageChars - 1)}…` } as ChatMessage;
+    throw new ChatRequestError(`messages[${i}].text is too long`);
   });
   if (messages[messages.length - 1]!.role !== 'user') throw new ChatRequestError('the last message must be the user');
   // A long conversation loses its oldest turns, never the turn itself: refusing it would refuse every later message too
