@@ -11,6 +11,8 @@
  * carry a label, an account or an inbox id.
  */
 
+import { DatabaseSync } from 'node:sqlite';
+
 import { p256 } from '@noble/curves/p256';
 import { Hono } from 'hono';
 import { getAddress, hexToBytes, sha256, type Address, type Hex } from 'viem';
@@ -19,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHandlesRoutes } from '../src/routes/handles.js';
 import { createHandlesWriteRoutes, REGISTRAR_SENDS_PER_DAY } from '../src/routes/handlesWrite.js';
+import { forgetRoots, sqlSuccessionStore, type AccountSuccessionPort, type SuccessionSql } from '../src/services/accountSuccession.js';
 import { skipsGate } from '../src/services/handles/config.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { TIER } from '../src/services/ceremony.js';
@@ -375,6 +378,43 @@ describe('POST /v1/handles/claim and the relay', () => {
 });
 
 // ── the hold (q20) ──────────────────────────────────────────────────────────
+
+describe('an account that moved to a new generation (workspace decision 0114)', () => {
+  function successions(): AccountSuccessionPort {
+    const db = new DatabaseSync(':memory:');
+    const sql: SuccessionSql = {
+      exec(query, ...bindings) {
+        const rows = db.prepare(query).all(...(bindings as never[])) as Record<string, unknown>[];
+        return { toArray: () => rows };
+      },
+    };
+    return sqlSuccessionStore(sql);
+  }
+
+  it('is refused with 409 account_moved and the successor, and gets no fresh identity of its own', async () => {
+    forgetRoots();
+    const store = successions();
+    const successor = '0x' + 'b7'.repeat(20);
+    await store.record(ACCOUNT.toLowerCase(), successor, 1);
+    const ns = { get: () => store, idFromName: () => 'id' };
+    const w = world({ env: { ACCOUNT_SUCCESSION_DO: ns } });
+    const res = await w.post('/mine', {});
+    expect(res.status).toBe(409);
+    expect(await json(res)).toMatchObject({ ok: false, error: 'account_moved', successor });
+    const minted = await w.db.d1.prepare('SELECT COUNT(*) AS n FROM identity_accounts').first<{ n: number }>();
+    expect(minted?.n).toBe(0);
+    forgetRoots();
+  });
+
+  it('serves an account with no succession as before', async () => {
+    forgetRoots();
+    const ns = { get: () => successions(), idFromName: () => 'id' };
+    const res = await world({ env: { ACCOUNT_SUCCESSION_DO: ns } }).post('/mine', {});
+    expect(res.status).toBe(200);
+    expect(await json(res)).toMatchObject({ ok: true, handles: [] });
+    forgetRoots();
+  });
+});
 
 describe('POST /v1/handles/hold', () => {
   async function holdBody(w: World, label: string) {

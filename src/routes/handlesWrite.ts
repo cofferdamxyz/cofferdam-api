@@ -52,6 +52,7 @@ import { Hono, type Context } from 'hono';
 import { getAddress, isAddress, type Address, type Hex } from 'viem';
 
 import type { Env } from '../env.js';
+import { rootRefusal } from '../services/accountSuccession.js';
 import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
@@ -265,6 +266,13 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
     }
 
     requireGates(c, gates);
+
+    // An account that moved to a new generation (workspace decision 0114) holds no handles identity any more: the
+    // succession re-pointed it at the successor. Minting a fresh one here answered the old account as a stranger
+    // with no handle (an old session after the iPhone's move, 2026-12-03), and would let it hold labels apart from
+    // its identity. Refused as the root-keyed routes refuse it, before anything is read or written.
+    const moved = await rootRefusal(c.env, account);
+    if (moved) refuse(moved.status, moved.body.error, moved.body.successor ? { successor: moved.body.successor } : {});
 
     const registry = registryOf(c.env) ?? refuse(503, 'handles_db_unprovisioned');
     const keys = (await mapKeysOf(c.env.HANDLES_MAP_KEY)) ?? refuse(503, 'handles_map_key_unprovisioned');
