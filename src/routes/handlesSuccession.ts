@@ -20,7 +20,9 @@
  * Errors: 400 bad_request | no_previous_generation | stale |
  * not_current_generation | not_a_high (also an address with no account, or an
  * unknown authority) | bad_signature | not_same_genesis, 409 successor_taken,
- * 409 succession_conflict (either account is in another succession), 429 rate_limited,
+ * 409 succession_conflict (either account is in another succession), 409
+ * successor_has_records (the new account holds a KYC record or Work listings
+ * of its own; checked before anything is written), 429 rate_limited,
  * 503 chain_unavailable | succession_unavailable | succession_store_unprovisioned | handles_db_unavailable |
  * handles_db_unprovisioned | handles_map_key_unprovisioned.
  *
@@ -39,6 +41,9 @@ import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import { SEPOLIA_GENERATIONS, type PlaneGeneration } from '../chain/generations.js';
 import type { Env } from '../env.js';
 import { forgetRoots, successionPortOf, type AccountSuccessionPort } from '../services/accountSuccession.js';
+import { kycPortOf, kycRawIdentityOf } from '../services/kyc/config.js';
+import { D1ListingStore } from '../services/work/listings.js';
+import { pseudonymKey, workPseudonym } from '../services/work/pseudonym.js';
 import { D1HandleRegistry } from '../services/handles/registry.js';
 import { mapKeysOf } from '../services/handles/mapKey.js';
 import { ERC1271_MAGIC, SuccessionError, checkSuccession, parseSuccessionBody, type SuccessionChain } from '../services/succession.js';
@@ -134,6 +139,18 @@ export interface HandlesSuccessionDeps {
   registry(env: Env): D1HandleRegistry | null;
   /** The account successions (`services/accountSuccession.ts`), or null when `ACCOUNT_SUCCESSION_DO` is unbound. */
   successions(env: Env): AccountSuccessionPort | null;
+  /**
+   * What the successor already holds of its own, keyed on itself: a KYC record
+   * (a block included) or Work listings. The first found, or null; throws when
+   * one cannot be read. A successor that holds either is refused: recording the
+   * succession would swap its records for the previous account's, a KYC block
+   * could be escaped by grafting onto a fresh previous account, and its own
+   * listings would stay live beyond its reach. Vault objects are not counted:
+   * an app on the new generation may mirror a save under the new account
+   * before the move, and refusing would strand the handle; those objects stay
+   * under the new account's own prefix, outside the root's mirror.
+   */
+  successorRecords(env: Env, successor: Address): Promise<'kyc' | 'work' | null>;
   generations: readonly PlaneGeneration[];
 }
 
@@ -142,8 +159,23 @@ export const defaultHandlesSuccessionDeps: HandlesSuccessionDeps = {
   chain: rpcSuccessionChain,
   registry: (env) => (env.HANDLES_DB ? new D1HandleRegistry(env.HANDLES_DB) : null),
   successions: successionPortOf,
+  successorRecords: envSuccessorRecords,
   generations: SEPOLIA_GENERATIONS,
 };
+
+/** The successor's own records, read where each lives (`HandlesSuccessionDeps.successorRecords`). */
+export async function envSuccessorRecords(env: Env, successor: Address): Promise<'kyc' | 'work' | null> {
+  const port = kycPortOf(env);
+  const kycIdentity = await kycRawIdentityOf(env, successor);
+  if (port && kycIdentity) {
+    const reply = await port.status(kycIdentity);
+    if (!reply.ok) throw new Error('kyc status unavailable');
+    if (reply.answer.status !== 'none') return 'kyc';
+  }
+  const key = pseudonymKey(env.WORK_PSEUDONYM_KEY);
+  if (key && env.WORK_DB && (await new D1ListingStore(env.WORK_DB).profilesOf(await workPseudonym(key, successor))).length > 0) return 'work';
+  return null;
+}
 
 async function overLimit(rl: RateLimit | undefined, key: string): Promise<boolean> {
   if (!rl) return false;
@@ -194,10 +226,33 @@ export function createHandlesSuccessionRoutes(deps: HandlesSuccessionDeps = defa
       if (await overLimit(c.env.HANDLES_ACCOUNT_RL, `handles-succession:${statement.previous.toLowerCase()}`)) {
         return c.json({ ok: false, error: 'rate_limited' }, 429);
       }
-      // The succession first: the account root every other record keys on (decision 0114). Written once; a repeat
-      // answers `already`, a second successor for one account `conflict`.
       const successions = deps.successions(c.env);
       if (!successions) return c.json({ ok: false, error: 'succession_store_unprovisioned' }, 503);
+      const fromTag = await keys.tag('account', statement.previous as Address);
+      const toTag = await keys.tag('account', statement.successor as Address);
+      // Before anything is written (a repeat of a recorded succession skips both checks): the successor's handle,
+      // then its own records. Either would be swapped for the previous account's by the root.
+      let already: string | null;
+      try {
+        already = await successions.previousOf(statement.successor);
+      } catch {
+        return c.json({ ok: false, error: 'succession_unavailable' }, 503);
+      }
+      if (already !== statement.previous.toLowerCase()) {
+        let taken: boolean;
+        let held: 'kyc' | 'work' | null;
+        try {
+          taken = await registry.holdsHandle(toTag, fromTag);
+          held = await deps.successorRecords(c.env, statement.successor);
+        } catch (err) {
+          console.warn(JSON.stringify({ event: 'handles_succession', error: err instanceof Error ? err.name : typeof err }));
+          return c.json({ ok: false, error: 'succession_unavailable' }, 503);
+        }
+        if (taken) return c.json({ ok: false, error: 'successor_taken', message: 'the new account already holds a handle of its own' }, 409);
+        if (held) return c.json({ ok: false, error: 'successor_has_records', records: held }, 409);
+      }
+      // The succession: the account root every other record keys on (decision 0114). Written once; a repeat
+      // answers `already`, a second successor for one account `conflict`.
       let recorded;
       try {
         recorded = await successions.record(statement.previous, statement.successor, deps.now());
@@ -211,10 +266,7 @@ export function createHandlesSuccessionRoutes(deps: HandlesSuccessionDeps = defa
       forgetRoots();
       let result;
       try {
-        result = await registry.succeed(
-          await keys.tag('account', statement.previous as Address),
-          await keys.tag('account', statement.successor as Address),
-        );
+        result = await registry.succeed(fromTag, toTag);
       } catch (err) {
         console.warn(JSON.stringify({ event: 'handles_succession', error: err instanceof Error ? err.name : typeof err }));
         return c.json({ ok: false, error: 'handles_db_unavailable' }, 503);

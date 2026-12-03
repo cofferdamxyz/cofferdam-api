@@ -72,7 +72,13 @@ export async function kycIdentityOf(
   const secret = env.KYC_IDENTITY_KEY?.trim();
   if (!secret || secret.length < 32) return null;
   // The account's root (workspace decision 0114): a moved account keeps its record, a block included.
-  const account = await accountRootOf(env, accountIn);
+  return kycRawIdentityOf(env, await accountRootOf(env, accountIn));
+}
+
+/** The keyed hash of `account` itself, not its root: what the succession checks a successor against. */
+export async function kycRawIdentityOf(env: Pick<Env, 'KYC_IDENTITY_KEY'>, account: string): Promise<string | null> {
+  const secret = env.KYC_IDENTITY_KEY?.trim();
+  if (!secret || secret.length < 32) return null;
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${IDENTITY_DOMAIN}\u0000${account.toLowerCase()}`)));
   return Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join('');

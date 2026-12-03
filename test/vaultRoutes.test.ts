@@ -10,12 +10,15 @@
  * account in any log line.
  */
 
+import { DatabaseSync } from 'node:sqlite';
+
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { p256 } from '@noble/curves/p256';
 import { getAddress, hexToBytes, sha256, type Address, type Hex } from 'viem';
 
 import { createVaultRoutes, redactVaultPath, VAULT_MAX_OBJECT_BYTES, type VaultRouteDeps } from '../src/routes/vault.js';
+import { forgetRoots, sqlSuccessionStore } from '../src/services/accountSuccession.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
@@ -343,6 +346,29 @@ describe('tiers and the development tolerance', () => {
   it('takes a slow token on the fast routes', async () => {
     const t = harness();
     expect((await put(t, obj('documents', 'doc-1'), bytesOf('sealed'), { token: fx.slow })).status).toBe(200);
+  });
+
+  it("keys a moved account's mirror on its root, and refuses the account it moved from (workspace decision 0114)", async () => {
+    forgetRoots();
+    const db = new DatabaseSync(':memory:');
+    const successions = sqlSuccessionStore({
+      exec: (q, ...b) => {
+        const rows = db.prepare(q).all(...(b as never[])) as Record<string, unknown>[];
+        return { toArray: () => rows };
+      },
+    });
+    const ROOT = '0xa4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4';
+    await successions.record(ROOT, OTHER, 1);
+    const ACCOUNT_SUCCESSION_DO = { get: () => successions, idFromName: () => 'id' };
+    const dev = harness();
+    const env = { ENVIRONMENT: 'development', ACCOUNT_SUCCESSION_DO };
+    expect((await put(dev, obj('documents', 'doc-1', OTHER), bytesOf('sealed'), { token: null, env })).status).toBe(200);
+    expect([...dev.store.objects.keys()]).toEqual([`${ROOT}/documents/doc-1.bin`]);
+    const moved = await put(dev, obj('documents', 'doc-2', ROOT as Address), bytesOf('sealed'), { token: null, env });
+    expect(moved.status).toBe(409);
+    expect(await moved.json()).toMatchObject({ error: 'account_moved', successor: OTHER });
+    expect([...dev.store.objects.keys()]).toEqual([`${ROOT}/documents/doc-1.bin`]);
+    forgetRoots();
   });
 
   it('tolerates a missing token only under ENVIRONMENT development, with the prefix from the path, lower-cased', async () => {

@@ -29,6 +29,7 @@
  * `services/work/meter.ts`).
  */
 
+import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
 import type { Context } from 'hono';
 import { getAddress, type Address } from 'viem';
@@ -216,6 +217,9 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
         401,
       );
     }
+    // The pseudonym and the meter key on the account's root (workspace decision 0114).
+    const moved = await rootRefusal(c.env, account);
+    if (moved) return c.json(moved.body, moved.status);
     return { chainId: result.session.chainId };
   }
 

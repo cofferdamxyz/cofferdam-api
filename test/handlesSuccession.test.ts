@@ -12,7 +12,15 @@ import { concat, getAddress, hashTypedData, keccak256, toHex, type Address, type
 import type { PlaneGeneration } from '../src/chain/generations.js';
 import type { Env } from '../src/env.js';
 import { createHandlesSuccessionRoutes } from '../src/routes/handlesSuccession.js';
-import { accountRootOf, forgetRoots, sqlSuccessionStore, type AccountSuccessionPort, type SuccessionSql } from '../src/services/accountSuccession.js';
+import {
+  AccountMovedError,
+  accountRootOf,
+  forgetRoots,
+  rootRefusal,
+  sqlSuccessionStore,
+  type AccountSuccessionPort,
+  type SuccessionSql,
+} from '../src/services/accountSuccession.js';
 import { kycIdentityOf } from '../src/services/kyc/config.js';
 import { mapKeysOf } from '../src/services/handles/mapKey.js';
 import { D1HandleRegistry } from '../src/services/handles/registry.js';
@@ -76,7 +84,11 @@ function statement(over: Partial<AccountSuccession> = {}): AccountSuccession {
 }
 const wire = (s: AccountSuccession, signature: Hex = GOOD_SIG) => ({ statement: { ...s, authorityId: s.authorityId.toString() }, signature });
 
-function harness(chainOpts: Parameters<typeof fakeChain>[0] = {}, generations: PlaneGeneration[] = GENERATIONS) {
+function harness(
+  chainOpts: Parameters<typeof fakeChain>[0] = {},
+  generations: PlaneGeneration[] = GENERATIONS,
+  records: () => Promise<'kyc' | 'work' | null> = async () => null,
+) {
   const db = handlesD1();
   const registry = new D1HandleRegistry(db.d1);
   const { chain, signed } = fakeChain(chainOpts);
@@ -92,7 +104,14 @@ function harness(chainOpts: Parameters<typeof fakeChain>[0] = {}, generations: P
   const successions = sqlSuccessionStore(sqlite());
   h.route(
     '/v1/handles',
-    createHandlesSuccessionRoutes({ now: () => NOW_S * 1000, chain: () => counted, registry: () => registry, successions: () => successions, generations }),
+    createHandlesSuccessionRoutes({
+      now: () => NOW_S * 1000,
+      chain: () => counted,
+      registry: () => registry,
+      successions: () => successions,
+      successorRecords: records,
+      generations,
+    }),
   );
   const env = { HANDLES_MAP_KEY: MAP_KEY, HANDLES_ACCOUNT_RL: rl } as unknown as Env;
   const post = async (body: unknown) => {
@@ -165,6 +184,8 @@ describe('POST /v1/handles/succession', () => {
     const taken = await u.registry.ensureIdentity(await u.tag(SUCCESSOR), NOW_S * 1000);
     insertHandle(u.db, { label: 'bob', handle_id: '0x' + '02'.repeat(32), identity: taken });
     expect(await u.post(wire(statement()))).toMatchObject({ status: 409, body: { error: 'successor_taken' } });
+    // Refused before the succession is written: the root stays the successor's own.
+    expect(await u.successions.previousOf(SUCCESSOR)).toBeNull();
     expect(await u.registry.identityOf(await u.tag(SUCCESSOR))).toBe(taken);
   });
 
@@ -286,8 +307,9 @@ describe('the account succession record and the root (decision 0114)', () => {
     await store.record(b, c, 2);
     const env = { ENVIRONMENT: 'test' } as unknown as Env;
     expect(await accountRootOf(env, c, store, 10)).toBe(a);
-    expect(await accountRootOf(env, b.toUpperCase().replace('0X', '0x'), store, 10)).toBe(a);
-    expect(await accountRootOf(env, a, store, 10)).toBe(a);
+    // The accounts that have moved answer as moved, not as roots.
+    await expect(accountRootOf(env, b.toUpperCase().replace('0X', '0x'), store, 10)).rejects.toBeInstanceOf(AccountMovedError);
+    await expect(accountRootOf(env, a, store, 10)).rejects.toBeInstanceOf(AccountMovedError);
     expect(await accountRootOf(env, '0x' + 'dd'.repeat(20), null)).toBe('0x' + 'dd'.repeat(20));
     const broken: AccountSuccessionPort = { ...store, previousOf: async () => Promise.reject(new Error('down')) };
     await expect(accountRootOf(env, '0x' + 'ee'.repeat(20), broken, 10)).rejects.toThrow('down');
@@ -303,6 +325,65 @@ describe('the account succession record and the root (decision 0114)', () => {
     const plain = { KYC_IDENTITY_KEY: 'k'.repeat(40), ENVIRONMENT: 'test' } as unknown as Env;
     expect(await kycIdentityOf(env, SUCCESSOR)).toBe(await kycIdentityOf(plain, PREVIOUS));
     expect(await kycIdentityOf(plain, SUCCESSOR)).not.toBe(await kycIdentityOf(plain, PREVIOUS));
+    forgetRoots();
+  });
+});
+
+describe('the successor and the moved account (decision 0114, review round 1)', () => {
+  it("refuses a successor that holds a KYC record or listings of its own, before anything is written (no block escape)", async () => {
+    for (const held of ['kyc', 'work'] as const) {
+      const t = harness({}, GENERATIONS, async () => held);
+      await t.registry.ensureIdentity(await t.tag(PREVIOUS), NOW_S * 1000);
+      expect(await t.post(wire(statement()))).toMatchObject({ status: 409, body: { error: 'successor_has_records', records: held } });
+      expect(await t.successions.previousOf(SUCCESSOR)).toBeNull();
+      expect(await t.registry.identityOf(await t.tag(SUCCESSOR))).toBeNull();
+    }
+    // A store that cannot be read: 503, nothing written.
+    const down = harness({}, GENERATIONS, async () => Promise.reject(new Error('kyc down')));
+    expect(await down.post(wire(statement()))).toMatchObject({ status: 503, body: { error: 'succession_unavailable' } });
+    expect(await down.successions.previousOf(SUCCESSOR)).toBeNull();
+  });
+
+  it('answers a repeat of a recorded succession without the successor checks, which its own records would now fail', async () => {
+    let calls = 0;
+    const t = harness({}, GENERATIONS, async () => (calls++ === 0 ? null : 'kyc'));
+    expect((await t.post(wire(statement()))).body).toMatchObject({ ok: true, recorded: 'recorded' });
+    expect((await t.post(wire(statement()))).body).toMatchObject({ ok: true, recorded: 'already' });
+  });
+
+  it('refuses the moved account on every root-keyed route (409 account_moved), and fails closed on a store error', async () => {
+    forgetRoots();
+    const store = sqlSuccessionStore(sqlite());
+    const [p, s2] = ['0x' + 'a2'.repeat(20), '0x' + 'b2'.repeat(20)];
+    await store.record(p, s2, 1);
+    const env = { ENVIRONMENT: 'test' } as unknown as Env;
+    await expect(accountRootOf(env, p, store, 10)).rejects.toBeInstanceOf(AccountMovedError);
+    expect(await accountRootOf(env, s2, store, 10)).toBe(p);
+    const ns = (port: AccountSuccessionPort) => ({ get: () => port, idFromName: () => 'id' }) as unknown as Env['ACCOUNT_SUCCESSION_DO'];
+    forgetRoots();
+    expect(await rootRefusal({ ACCOUNT_SUCCESSION_DO: ns(store), ENVIRONMENT: 'staging' }, p)).toEqual({
+      status: 409,
+      body: { ok: false, error: 'account_moved', successor: s2 },
+    });
+    expect(await rootRefusal({ ACCOUNT_SUCCESSION_DO: ns(store), ENVIRONMENT: 'staging' }, s2)).toBeNull();
+    const broken: AccountSuccessionPort = { ...store, successorOf: async () => Promise.reject(new Error('down')) };
+    forgetRoots();
+    expect(await rootRefusal({ ACCOUNT_SUCCESSION_DO: ns(broken), ENVIRONMENT: 'staging' }, '0x' + 'c2'.repeat(20))).toEqual({
+      status: 503,
+      body: { ok: false, error: 'succession_unavailable' },
+    });
+    forgetRoots();
+  });
+
+  it('remembers "no predecessor" for seconds only, so a succession written in another isolate takes over fast', async () => {
+    forgetRoots();
+    const store = sqlSuccessionStore(sqlite());
+    const [p, s2] = ['0x' + 'a3'.repeat(20), '0x' + 'b3'.repeat(20)];
+    const env = { ENVIRONMENT: 'test' } as unknown as Env;
+    expect(await accountRootOf(env, s2, store, 1_000)).toBe(s2);
+    await store.record(p, s2, 2);
+    expect(await accountRootOf(env, s2, store, 2_000)).toBe(s2); // within the open TTL
+    expect(await accountRootOf(env, s2, store, 7_000)).toBe(p); // past it
     forgetRoots();
   });
 });

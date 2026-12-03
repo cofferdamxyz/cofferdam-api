@@ -36,6 +36,7 @@
  * (pt, es) picks the fixed replies' language when the router is unsure of it.
  */
 
+import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
 import { Hono, type Context } from 'hono';
 import { getAddress } from 'viem';
@@ -193,6 +194,9 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
         401,
       );
     }
+    // The meter keys on the account's root (workspace decision 0114): a moved account, or a store that cannot be read, stops here.
+    const moved = await rootRefusal(c.env, account);
+    if (moved) return c.json(moved.body, moved.status);
     return null;
   }
 

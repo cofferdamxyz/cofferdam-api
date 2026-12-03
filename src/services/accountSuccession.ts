@@ -114,9 +114,28 @@ export function successionPortOf(env: SuccessionEnv): AccountSuccessionPort | nu
   };
 }
 
-/** A minute of memory per isolate: roots change once per generation move, and a move answers only after it is written. */
-const ROOT_TTL_MS = 60_000;
-const memo = new Map<string, { root: string; at: number }>();
+/**
+ * Memory per isolate. A found predecessor never changes (an account with a
+ * successor cannot gain a predecessor), nor does a found successor: a minute.
+ * "Neither" can turn into either at any time, in another isolate: five
+ * seconds, so a write lands under the wrong root for at most that long.
+ */
+const SETTLED_TTL_MS = 60_000;
+const OPEN_TTL_MS = 5_000;
+const memo = new Map<string, { root: string; moved: boolean; at: number; ttl: number }>();
+
+/**
+ * The account has moved to a new generation (it has a successor): the records
+ * that key on the root answer it no more (409 `account_moved`), so an old
+ * device that still holds a passkey on the previous account, a lost one the
+ * user revoked on the new account included, cannot reach them.
+ */
+export class AccountMovedError extends Error {
+  constructor(readonly successor: string) {
+    super('account_moved');
+    this.name = 'AccountMovedError';
+  }
+}
 
 /** Forget the memo (the tests; a succession the same isolate just wrote). */
 export function forgetRoots(): void {
@@ -125,9 +144,10 @@ export function forgetRoots(): void {
 
 /**
  * The account's root, lower-cased: itself, or the first account of the chain
- * it succeeds. Throws when the store cannot be read or the chain is longer
- * than `MAX_HOPS`. Without the binding (a test, a local run) every account is
- * its own root.
+ * it succeeds. Throws `AccountMovedError` for an account that has a successor,
+ * and an error when the store cannot be read or the chain is longer than
+ * `MAX_HOPS`. Without the binding (a test, a local run) every account is its
+ * own root.
  */
 export async function accountRootOf(
   env: SuccessionEnv,
@@ -138,7 +158,15 @@ export async function accountRootOf(
   const start = checkAddress(account);
   if (!port) return start;
   const hit = memo.get(start);
-  if (hit && now - hit.at < ROOT_TTL_MS) return hit.root;
+  if (hit && now - hit.at < hit.ttl) {
+    if (hit.moved) throw new AccountMovedError(hit.root);
+    return hit.root;
+  }
+  const successor = await port.successorOf(start);
+  if (successor) {
+    memo.set(start, { root: successor, moved: true, at: now, ttl: SETTLED_TTL_MS });
+    throw new AccountMovedError(successor);
+  }
   let cur = start;
   for (let hop = 0; ; hop++) {
     const prev = await port.previousOf(cur);
@@ -146,6 +174,24 @@ export async function accountRootOf(
     if (hop >= MAX_HOPS) throw new Error('account succession: the chain is too long');
     cur = prev;
   }
-  memo.set(start, { root: cur, at: now });
+  memo.set(start, { root: cur, moved: false, at: now, ttl: cur === start ? OPEN_TTL_MS : SETTLED_TTL_MS });
   return cur;
+}
+
+/**
+ * A route's gate on the root, after its session and High checks: null when the
+ * account may go on, else the answer: 409 `account_moved` (with the successor)
+ * or 503 `succession_unavailable`.
+ */
+export async function rootRefusal(
+  env: SuccessionEnv,
+  account: string,
+): Promise<{ status: 409 | 503; body: { ok: false; error: string; successor?: string } } | null> {
+  try {
+    await accountRootOf(env, account);
+    return null;
+  } catch (err) {
+    if (err instanceof AccountMovedError) return { status: 409, body: { ok: false, error: 'account_moved', successor: err.successor } };
+    return { status: 503, body: { ok: false, error: 'succession_unavailable' } };
+  }
 }

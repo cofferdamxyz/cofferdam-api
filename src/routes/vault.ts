@@ -56,7 +56,7 @@
  * account's own slot, and it never reaches a log.
  */
 
-import { accountRootOf } from '../services/accountSuccession.js';
+import { accountRootOf, rootRefusal } from '../services/accountSuccession.js';
 import { Hono, type Context } from 'hono';
 import { getAddress, isAddress } from 'viem';
 
@@ -259,7 +259,9 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
       // deployed Worker never takes the prefix from the path.
       const tolerated = result.body.error === 'attestation_required' && c.env.ENVIRONMENT === 'development';
       if (!tolerated) return c.json(result.body, result.status);
-      prefix = account.toLowerCase();
+      const moved = await rootRefusal(c.env, account);
+      if (moved) return c.json(moved.body, moved.status);
+      prefix = await accountRootOf(c.env, account);
     } else {
       const att = result.session;
       // Anyone can mint an envelope for any address; only a High passkey on
@@ -278,6 +280,8 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
       }
       // The account's root (workspace decision 0114): an account moved to a new generation keeps its Vault and its
       // ledger. A store that cannot be read answers 503, never another account's prefix.
+      const moved = await rootRefusal(c.env, att.accountAddress);
+      if (moved) return c.json(moved.body, moved.status);
       try {
         prefix = await accountRootOf(c.env, att.accountAddress);
       } catch {

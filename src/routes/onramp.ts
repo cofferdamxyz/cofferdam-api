@@ -35,6 +35,7 @@
  * never an account, an address, an amount, an order or a link.
  */
 
+import { rootRefusal } from '../services/accountSuccession.js';
 import { Hono, type Context } from 'hono';
 import { getAddress, isAddress, zeroAddress, type Address } from 'viem';
 
@@ -139,6 +140,9 @@ export function createOnrampRoutes(deps: OnrampRouteDeps = defaultOnrampRouteDep
     const store = deps.store(c.env);
     if (!store) return c.json({ ok: false, error: 'onramp_unprovisioned' }, 503);
     const config = onrampConfigOf(c.env);
+    // The identity keys on the account's root (workspace decision 0114).
+    const moved = await rootRefusal(c.env, admitted.account);
+    if (moved) return c.json(moved.body, moved.status);
     const identity = await onrampIdentityOf(c.env, admitted.account);
     if (!config || !identity) return c.json({ ok: false, error: 'onramp_unconfigured' }, 503);
     return { ...admitted, identity, store, config };

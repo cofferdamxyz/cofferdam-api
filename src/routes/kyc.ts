@@ -31,6 +31,7 @@
  * operation and a code, never an account, an identity or a field's value.
  */
 
+import { rootRefusal } from '../services/accountSuccession.js';
 import { Hono, type Context } from 'hono';
 
 import type { Env } from '../env.js';
@@ -114,6 +115,9 @@ export function createKycRoutes(deps: KycRouteDeps = defaultKycRouteDeps) {
     });
     if (admitted instanceof Response) return admitted;
     const { account, body, ip } = admitted;
+    // The identity keys on the account's root (workspace decision 0114).
+    const moved = await rootRefusal(c.env, account);
+    if (moved) return c.json(moved.body, moved.status);
 
     const port = deps.port(c.env);
     const identity = await kycIdentityOf(c.env, account);

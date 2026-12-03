@@ -145,6 +145,17 @@ export class D1HandleRegistry {
    * before the move); otherwise `successor_taken`. Idempotent: a repeat after
    * the move answers `already`.
    */
+  /**
+   * Whether the successor's tag names an identity, other than the previous
+   * account's, that holds a handle: the succession is then refused before
+   * anything is written.
+   */
+  async holdsHandle(toTag: string, fromTag: string): Promise<boolean> {
+    const to = await this.identityOf(toTag);
+    if (!to || to === (await this.identityOf(fromTag))) return false;
+    return (await this.rowsOf(to)).length > 0;
+  }
+
   async succeed(fromTag: string, toTag: string): Promise<'moved' | 'already' | 'no_identity' | 'successor_taken'> {
     const from = await this.identityOf(fromTag);
     const to = await this.identityOf(toTag);
