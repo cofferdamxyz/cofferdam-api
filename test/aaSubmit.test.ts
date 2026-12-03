@@ -25,7 +25,11 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 
 import type { Env } from '../src/env.js';
 import { UserOpSubmitError, submitUserOperation } from '../src/routes/aa.js';
-import { ENTRY_POINT_ABI, ENTRY_POINT_V07, parseUserOperationBody } from '../src/services/userOp.js';
+import { SEPOLIA_GENERATIONS } from '../src/chain/generations.js';
+import { ENTRY_POINT_ABI, parseUserOperationBody } from '../src/services/userOp.js';
+
+// The default Sepolia lane is the current generation's EntryPoint (workspace decision 0114).
+const ENTRY_POINT = SEPOLIA_GENERATIONS[0]!.entryPoint;
 import { ENTRY_POINT_EVENTS_ABI } from '../src/services/userOpOutcome.js';
 
 const chain = vi.hoisted(() => ({
@@ -62,13 +66,13 @@ const nodeError = (details: string) => Object.assign(new Error('HTTP request fai
 const OP_HASH = keccak256('0x01');
 /** The EntryPoint's `UserOperationEvent` for an op of `sender` and `nonce`. */
 const opEvent = (success: boolean, sender: Address = SENDER, nonce = 26n) => ({
-  address: ENTRY_POINT_V07,
+  address: ENTRY_POINT,
   topics: encodeEventTopics({ abi: ENTRY_POINT_EVENTS_ABI, eventName: 'UserOperationEvent', args: { userOpHash: OP_HASH, sender, paymaster: SENDER } }),
   data: encodeAbiParameters([{ type: 'uint256' }, { type: 'bool' }, { type: 'uint256' }, { type: 'uint256' }], [nonce, success, 1n, 1n]),
 });
 /** Its `UserOperationRevertReason`, carrying `reason`. */
 const revertEvent = (reason: Hex) => ({
-  address: ENTRY_POINT_V07,
+  address: ENTRY_POINT,
   topics: encodeEventTopics({ abi: ENTRY_POINT_EVENTS_ABI, eventName: 'UserOperationRevertReason', args: { userOpHash: OP_HASH, sender: SENDER } }),
   data: encodeAbiParameters([{ type: 'uint256' }, { type: 'bytes' }], [26n, reason]),
 });
@@ -89,7 +93,7 @@ const logged = () => warn.mock.calls.map(([line]) => JSON.parse(String(line)) as
 beforeEach(() => {
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   chain.simulateContract.mockResolvedValue({
-    request: { abi: ENTRY_POINT_ABI, functionName: 'handleOps', args: [[op], SENDER], address: ENTRY_POINT_V07 },
+    request: { abi: ENTRY_POINT_ABI, functionName: 'handleOps', args: [[op], SENDER], address: ENTRY_POINT },
   });
   chain.simulateBlocks.mockResolvedValue(simulated([opEvent(true)]));
   chain.waitForTransactionReceipt.mockResolvedValue({ status: 'success', logs: [opEvent(true)] });
@@ -178,7 +182,7 @@ describe('submitUserOperation: the execution pre-flight and the op\'s own outcom
     chain.sendRawTransaction.mockResolvedValue(keccak256(RAW));
     await submitUserOperation(env, op);
     const [{ blocks }] = chain.simulateBlocks.mock.calls[0] as [{ blocks: { calls: { to: Address; data: Hex }[] }[] }];
-    expect(blocks[0]!.calls[0]!.to).toBe(ENTRY_POINT_V07);
+    expect(blocks[0]!.calls[0]!.to).toBe(ENTRY_POINT);
     expect(blocks[0]!.calls[0]!.data.slice(0, 10)).toBe('0x765e827f'); // handleOps
   });
 

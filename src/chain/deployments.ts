@@ -156,8 +156,12 @@ export const SEPOLIA_DEPLOYMENTS = {
   NullifierRegistry: {
     address: '0xF025204964A355D3125CF15Bd606B8CFc92FbDB6',
   },
-  /** ERC-4337 EntryPoint (canonical address on Base). */
+  /** ERC-4337 EntryPoint v0.9, the current account generation's (workspace decision 0114, 2026-12-02). */
   EntryPoint: {
+    address: '0x433709009B8330FDa32311DF1C2AFA402eD8D009',
+  },
+  /** ERC-4337 EntryPoint v0.7, the previous generation's (`CofferdamAccountFactory4337V07`). */
+  EntryPointV07: {
     address: '0x0000000071727De22E5E9d8BAf0edAc6f37da032',
   },
   /** Mock USDC token for Base Sepolia testing. */
@@ -181,11 +185,27 @@ export const SEPOLIA_DEPLOYMENTS = {
   // through the pre-0016 factory (`0x35CeBf87…1F3D`) and the decision 0016
   // factory of the same day (`0xC0F4EEd3…bF3E`) are orphaned, not migrated.
 
-  /** CREATE2 factory for per-user `CofferdamAccount4337` instances; pins the NullifierRegistry above and both registries below. */
+  /**
+   * The current generation's CREATE2 factory (workspace decision 0114): EntryPoint v0.9, deployed 2026-12-02 by
+   * base-contracts `deploy-account-generation.ts` from CofferdamDev; pins the NullifierRegistry above, both registries
+   * below, `RECOVERY_DELAY` 0 and `PROBATION_PERIOD` 600, as the previous factory does.
+   */
   CofferdamAccountFactory4337: {
+    address: '0x925E02964EE5F18A05B6Ee720bD8029919A1343E',
+    // This factory's account code (its CofferdamRelayPaymaster pins the same), then the previous generation's: the
+    // modules are the same singletons, so sessions of the previous generation's accounts still check until they move.
+    accountCodes: [
+      { hash: '0xdf9e892853d3a177032ceba52501eaa2646cadf708f4aca33373e59de4b34496', size: 20687, maskOffsets: [19785, 19839] },
+      { hash: '0x60d36d9c25d50ef94e52e7026774a011cec3a1e35da94dd453b6c55f35b3a644', size: 20341, maskOffsets: [19446, 19500] },
+    ],
+  },
+  /**
+   * The previous generation's factory (EntryPoint v0.7, deployed 2026-10-14): its accounts move their balances to the
+   * current generation (decision 0025 Layer A), sponsored by `CofferdamPaymaster` below. Read on chain 2026-12-01:
+   * every account it had deployed (7) runs the second account code above.
+   */
+  CofferdamAccountFactory4337V07: {
     address: '0xbfe7c71A3D423316bc8B7C40858eC6B9736847E2',
-    // The paymaster's below, read on chain 2026-12-01: every account the factory had deployed (7) runs it.
-    accountCodes: [{ hash: '0x60d36d9c25d50ef94e52e7026774a011cec3a1e35da94dd453b6c55f35b3a644', size: 20341, maskOffsets: [19446, 19500] }],
   },
   /** Authority modules an account may install (`MODULE_REGISTRY` of the factory). */
   CofferdamModuleRegistry: {
@@ -204,11 +224,20 @@ export const SEPOLIA_DEPLOYMENTS = {
     address: '0x44A2B59d5D39f773C2e65469e0Dd3217E53823Af',
   },
   /**
-   * Sponsors only ops the plane's relayer submits for an account of the factory
-   * above (decision 0071; redeployed 2026-11-04); owner-only withdrawals (decision 0014).
+   * The previous (v0.7) generation's paymaster: sponsors only ops the plane's relayer submits for an account of
+   * `CofferdamAccountFactory4337V07` (decision 0071; redeployed 2026-11-04); owner-only withdrawals (decision 0014).
+   * It keeps a deposit for the moves out of that generation.
    */
   CofferdamPaymaster: {
     address: '0x706eD953bd3172D8B1B2875ccba1F3eAa1eDB548',
+  },
+  /**
+   * The current (v0.9) generation's paymaster (workspace decision 0114 Q4), deployed 2026-12-02: owned by the test Safe
+   * below from its first block, sponsoring only the relayer `0x8b5A…4176` for accounts of the current factory, under
+   * 0.002 ETH an op.
+   */
+  CofferdamRelayPaymaster: {
+    address: '0x2Bb8278ff796969c790ec72ABBA19019b0f528D7',
   },
   /**
    * High-tier platform-passkey authority (WebAuthn assertion), pinned to the

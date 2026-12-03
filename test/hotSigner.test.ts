@@ -20,7 +20,11 @@ import type * as CdpClientModule from '../src/services/cdp/client.js';
 import { registrarOf, statementSignerOf } from '../src/services/handles/anchor.js';
 import { hotSigner, keySpec, sendThroughCdp, signerMissing, signerSpecOf, type SignerSpec } from '../src/services/hotSigner.js';
 import { SendRefusedError } from '../src/services/relaySend.js';
-import { ENTRY_POINT_V07, parseUserOperationBody } from '../src/services/userOp.js';
+import { SEPOLIA_GENERATIONS } from '../src/chain/generations.js';
+import { parseUserOperationBody } from '../src/services/userOp.js';
+
+// The default Sepolia lane is the current generation's EntryPoint (workspace decision 0114).
+const ENTRY_POINT = SEPOLIA_GENERATIONS[0]!.entryPoint;
 import { ENTRY_POINT_EVENTS_ABI } from '../src/services/userOpOutcome.js';
 
 const chain = vi.hoisted(() => ({
@@ -97,7 +101,7 @@ describe('signerSpecOf: which signer a role uses', () => {
 });
 
 describe('sendThroughCdp: one idempotency key, no second transaction', () => {
-  const tx = { to: ENTRY_POINT_V07, data: '0x765e827f' as Hex };
+  const tx = { to: ENTRY_POINT, data: '0x765e827f' as Hex };
 
   it('resends a timeout and a 503 under the same key, then answers the hash', async () => {
     const { client, sends } = fakeCdp([new CdpApiError(0, 'timeout', undefined, ''), new CdpApiError(503, 'service_unavailable', 'c-1', ''), TX_HASH]);
@@ -166,7 +170,7 @@ describe('hotSigner', () => {
   it('refuses to send on a chain CDP does not serve', async () => {
     const { client, sends } = fakeCdp();
     const signer = hotSigner(spec, { ...ctx, chain: celo, cdp: client });
-    await expect(signer.sendTransaction({ to: ENTRY_POINT_V07, data: '0x' })).rejects.toBeInstanceOf(SendRefusedError);
+    await expect(signer.sendTransaction({ to: ENTRY_POINT, data: '0x' })).rejects.toBeInstanceOf(SendRefusedError);
     expect(sends).toHaveLength(0);
   });
 
@@ -212,14 +216,14 @@ describe('the relay on a CDP account', () => {
     ...CREDS,
   } as unknown as Env;
   const opEvent = {
-    address: ENTRY_POINT_V07,
+    address: ENTRY_POINT,
     topics: encodeEventTopics({ abi: ENTRY_POINT_EVENTS_ABI, eventName: 'UserOperationEvent', args: { userOpHash: keccak256('0x01'), sender: SENDER, paymaster: SENDER } }),
     data: encodeAbiParameters([{ type: 'uint256' }, { type: 'bool' }, { type: 'uint256' }, { type: 'uint256' }], [26n, true, 1n, 1n]),
   };
 
   beforeEach(() => {
     vi.clearAllMocks();
-    chain.simulateContract.mockResolvedValue({ request: { address: ENTRY_POINT_V07, abi: [{ type: 'function', name: 'handleOps', inputs: [{ type: 'bytes' }, { type: 'address' }], outputs: [], stateMutability: 'nonpayable' }], functionName: 'handleOps', args: ['0x', CDP_ACCOUNT.address] } });
+    chain.simulateContract.mockResolvedValue({ request: { address: ENTRY_POINT, abi: [{ type: 'function', name: 'handleOps', inputs: [{ type: 'bytes' }, { type: 'address' }], outputs: [], stateMutability: 'nonpayable' }], functionName: 'handleOps', args: ['0x', CDP_ACCOUNT.address] } });
     chain.simulateBlocks.mockResolvedValue([{ calls: [{ status: 'success', logs: [opEvent] }] }]);
     chain.waitForTransactionReceipt.mockResolvedValue({ status: 'success', logs: [opEvent] });
   });

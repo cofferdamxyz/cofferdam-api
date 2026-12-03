@@ -17,7 +17,7 @@
 import type { Address } from 'viem';
 
 import { SEPOLIA_DEPLOYMENTS } from './deployments.js';
-import { ENTRY_POINT_V07, type RelayGeneration } from '../services/userOp.js';
+import { ENTRY_POINT_V07, ENTRY_POINT_V09, type RelayGeneration } from '../services/userOp.js';
 
 /** A generation the relay serves, with the WebAuthn module its accounts' genesis uses. */
 export interface PlaneGeneration extends RelayGeneration {
@@ -28,9 +28,16 @@ export interface PlaneGeneration extends RelayGeneration {
 /** Base Sepolia's generations, current first. */
 export const SEPOLIA_GENERATIONS: readonly PlaneGeneration[] = [
   {
+    id: 'base-sepolia-2',
+    entryPoint: ENTRY_POINT_V09,
+    factory: SEPOLIA_DEPLOYMENTS.CofferdamAccountFactory4337.address,
+    paymaster: SEPOLIA_DEPLOYMENTS.CofferdamRelayPaymaster.address,
+    passkeyModule: SEPOLIA_DEPLOYMENTS.WebAuthnPasskeyAuthority.address,
+  },
+  {
     id: 'base-sepolia-1',
     entryPoint: ENTRY_POINT_V07,
-    factory: SEPOLIA_DEPLOYMENTS.CofferdamAccountFactory4337.address,
+    factory: SEPOLIA_DEPLOYMENTS.CofferdamAccountFactory4337V07.address,
     paymaster: SEPOLIA_DEPLOYMENTS.CofferdamPaymaster.address,
     passkeyModule: SEPOLIA_DEPLOYMENTS.WebAuthnPasskeyAuthority.address,
   },
