@@ -9,6 +9,7 @@
  * tax id to start (`/start` takes a `form`), or an API form.
  */
 
+import { accountRootOf, type SuccessionEnv } from '../accountSuccession.js';
 import type { Env } from '../../env.js';
 import { cdpCustomersAdapter, cdpCustomersConfigOf } from './cdpCustomers.js';
 import { KycConfigError, kycRouter, uniquenessOf, type KycDeps } from './core.js';
@@ -64,9 +65,14 @@ const enc = new TextEncoder();
  * joins to a KYC record. Null while the key is unset or under 32 characters.
  * Rotating it strands every record, blocked ones included: never a routine step.
  */
-export async function kycIdentityOf(env: Pick<Env, 'KYC_IDENTITY_KEY'>, account: string): Promise<string | null> {
+export async function kycIdentityOf(
+  env: Pick<Env, 'KYC_IDENTITY_KEY'> & SuccessionEnv,
+  accountIn: string,
+): Promise<string | null> {
   const secret = env.KYC_IDENTITY_KEY?.trim();
   if (!secret || secret.length < 32) return null;
+  // The account's root (workspace decision 0114): a moved account keeps its record, a block included.
+  const account = await accountRootOf(env, accountIn);
   const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${IDENTITY_DOMAIN}\u0000${account.toLowerCase()}`)));
   return Array.from(mac, (b) => b.toString(16).padStart(2, '0')).join('');

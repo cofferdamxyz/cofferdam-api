@@ -22,6 +22,7 @@ import type { OnrampDO } from './services/onrampDO.js';
 import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
 import type { VaultQuotaDO } from './services/vaultQuotaDO.js';
+import type { AccountSuccessionDO } from './services/accountSuccessionDO.js';
 
 export interface Env {
   // ── vars ────────────────────────────────────────────────────────
@@ -537,6 +538,13 @@ export interface Env {
    * `vault_quota_unprovisioned`; reads and deletes go on.
    */
   VAULT_QUOTA_DO?: DurableObjectNamespace<VaultQuotaDO>;
+
+  /**
+   * Every account succession, one object per environment (services/accountSuccessionDO.ts, workspace decision 0114,
+   * migration `v11-account-successions`): the account root the Vault, the chat meter, KYC, the card ramp and the Work
+   * pseudonym key on. Unbound, every account is its own root and `POST /v1/handles/succession` answers 503.
+   */
+  ACCOUNT_SUCCESSION_DO?: DurableObjectNamespace<AccountSuccessionDO>;
 
   /**
    * The attachment quota (services/attachmentQuotaDO.ts, workspace decision 0093): one object per account

@@ -36,6 +36,7 @@
  * (pt, es) picks the fixed replies' language when the router is unsure of it.
  */
 
+import { accountRootOf } from '../services/accountSuccession.js';
 import { Hono, type Context } from 'hono';
 import { getAddress } from 'viem';
 
@@ -78,7 +79,7 @@ export interface ChatRouteDeps {
 }
 
 function envUsageStore(env: Env): ChatUsageStore | null {
-  return env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO) : null;
+  return env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO, (a) => accountRootOf(env, a)) : null;
 }
 
 export const defaultChatRouteDeps: ChatRouteDeps = {

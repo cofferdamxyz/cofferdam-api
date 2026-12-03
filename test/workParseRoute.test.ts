@@ -515,7 +515,8 @@ describe('zero retention (decision 0021 (h)): the plane keeps and logs nothing o
     });
     // The meter wrote its two rows, numbers and the model's id only (the plane's own clock names the month).
     const records = calls.filter((c) => c.method === 'record');
-    expect(records.map((c) => c.binding)).toEqual([`CHAT_USAGE_DO/${fxAccount.toLowerCase()}`, 'CHAT_USAGE_DO/plane:global']);
+    // The account's row resolves its root first (workspace decision 0114), so the two writes land in either order.
+    expect(records.map((c) => c.binding).sort()).toEqual([`CHAT_USAGE_DO/${fxAccount.toLowerCase()}`, 'CHAT_USAGE_DO/plane:global'].sort());
     for (const r of records) expect(stringsIn(r.args)).toEqual([monthOf(Date.now()), DEEPSEEK]);
     expect(lines.some((l) => l.includes('"event":"work_parse"'))).toBe(true);
     expectNothingKept();

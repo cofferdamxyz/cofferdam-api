@@ -327,12 +327,19 @@ export function readUsage(sql: UsageSql, month: string): ChatMonthUsage | null {
   };
 }
 
-/** One Durable Object per account, named by the lower-cased address. */
+/**
+ * One Durable Object per account, named by the lower-cased address of its root
+ * (`root`, workspace decision 0114: an account moved to a new generation keeps
+ * its month's meter); without `root`, the account itself.
+ */
 export class DurableChatUsageStore implements ChatUsageStore {
-  constructor(private readonly namespace: DurableObjectNamespace<ChatUsageDO>) {}
+  constructor(
+    private readonly namespace: DurableObjectNamespace<ChatUsageDO>,
+    private readonly root: (account: Address) => Promise<string> = async (a) => a,
+  ) {}
 
-  private stub(account: Address) {
-    return this.namespace.getByName(account.toLowerCase());
+  private async stub(account: Address) {
+    return this.namespace.getByName((await this.root(account)).toLowerCase());
   }
 
   private global() {
@@ -349,11 +356,11 @@ export class DurableChatUsageStore implements ChatUsageStore {
   }
 
   async record(account: Address, month: string, delta: ChatUsageDelta): Promise<void> {
-    await this.stub(account).record(month, delta);
+    await (await this.stub(account)).record(month, delta);
   }
 
   async read(account: Address, month: string): Promise<ChatMonthUsage | null> {
-    const row = await this.stub(account).read(month);
+    const row = await (await this.stub(account)).read(month);
     return (row as ChatMonthUsage | null) ?? null;
   }
 }

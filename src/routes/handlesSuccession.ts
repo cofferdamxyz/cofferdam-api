@@ -20,7 +20,8 @@
  * Errors: 400 bad_request | no_previous_generation | stale |
  * not_current_generation | not_a_high (also an address with no account, or an
  * unknown authority) | bad_signature | not_same_genesis, 409 successor_taken,
- * 429 rate_limited, 503 chain_unavailable | handles_db_unavailable |
+ * 409 succession_conflict (either account is in another succession), 429 rate_limited,
+ * 503 chain_unavailable | succession_unavailable | succession_store_unprovisioned | handles_db_unavailable |
  * handles_db_unprovisioned | handles_map_key_unprovisioned.
  *
  * The global brake and the per-IP ceiling run first; the account's own bucket,
@@ -30,13 +31,14 @@
  */
 
 import { Hono } from 'hono';
-import type { Address, Hex } from 'viem';
+import { getAddress, isAddress, type Address, type Hex } from 'viem';
 
 import { getBaseSepoliaClient } from '../chain/client.js';
 import { DEFAULT_BASE_SEPOLIA_RPC_URL } from '../chain/chains.js';
 import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import { SEPOLIA_GENERATIONS, type PlaneGeneration } from '../chain/generations.js';
 import type { Env } from '../env.js';
+import { forgetRoots, successionPortOf, type AccountSuccessionPort } from '../services/accountSuccession.js';
 import { D1HandleRegistry } from '../services/handles/registry.js';
 import { mapKeysOf } from '../services/handles/mapKey.js';
 import { ERC1271_MAGIC, SuccessionError, checkSuccession, parseSuccessionBody, type SuccessionChain } from '../services/succession.js';
@@ -130,6 +132,8 @@ export interface HandlesSuccessionDeps {
   now(): number;
   chain(env: Env): SuccessionChain;
   registry(env: Env): D1HandleRegistry | null;
+  /** The account successions (`services/accountSuccession.ts`), or null when `ACCOUNT_SUCCESSION_DO` is unbound. */
+  successions(env: Env): AccountSuccessionPort | null;
   generations: readonly PlaneGeneration[];
 }
 
@@ -137,6 +141,7 @@ export const defaultHandlesSuccessionDeps: HandlesSuccessionDeps = {
   now: () => Date.now(),
   chain: rpcSuccessionChain,
   registry: (env) => (env.HANDLES_DB ? new D1HandleRegistry(env.HANDLES_DB) : null),
+  successions: successionPortOf,
   generations: SEPOLIA_GENERATIONS,
 };
 
@@ -189,6 +194,21 @@ export function createHandlesSuccessionRoutes(deps: HandlesSuccessionDeps = defa
       if (await overLimit(c.env.HANDLES_ACCOUNT_RL, `handles-succession:${statement.previous.toLowerCase()}`)) {
         return c.json({ ok: false, error: 'rate_limited' }, 429);
       }
+      // The succession first: the account root every other record keys on (decision 0114). Written once; a repeat
+      // answers `already`, a second successor for one account `conflict`.
+      const successions = deps.successions(c.env);
+      if (!successions) return c.json({ ok: false, error: 'succession_store_unprovisioned' }, 503);
+      let recorded;
+      try {
+        recorded = await successions.record(statement.previous, statement.successor, deps.now());
+      } catch (err) {
+        console.warn(JSON.stringify({ event: 'account_succession', error: err instanceof Error ? err.name : typeof err }));
+        return c.json({ ok: false, error: 'succession_unavailable' }, 503);
+      }
+      if (recorded === 'conflict') {
+        return c.json({ ok: false, error: 'succession_conflict', message: 'one of the accounts is already in another succession' }, 409);
+      }
+      forgetRoots();
       let result;
       try {
         result = await registry.succeed(
@@ -199,16 +219,39 @@ export function createHandlesSuccessionRoutes(deps: HandlesSuccessionDeps = defa
         console.warn(JSON.stringify({ event: 'handles_succession', error: err instanceof Error ? err.name : typeof err }));
         return c.json({ ok: false, error: 'handles_db_unavailable' }, 503);
       }
-      console.log(JSON.stringify({ event: 'handles_succession', from: from.id, result }));
+      console.log(JSON.stringify({ event: 'handles_succession', from: from.id, recorded, result }));
       if (result === 'successor_taken') {
-        return c.json({ ok: false, error: 'successor_taken', message: 'the new account already holds a handle of its own' }, 409);
+        return c.json({ ok: false, error: 'successor_taken', message: 'the new account already holds a handle of its own', recorded }, 409);
       }
-      return c.json({ ok: true, result });
+      return c.json({ ok: true, result, recorded });
     } catch (err) {
       if (err instanceof SuccessionError) return c.json({ ok: false, error: err.code, message: err.message }, STATUS[err.code]);
       throw err;
     }
   });
+  /**
+   * GET /v1/handles/succession/:account → `{ ok, successor }`: the account that
+   * succeeds `:account`, or null. Public: the move between them is a public
+   * transfer on Base. A linked phone, whose record pins its old account, asks
+   * it and then checks on Base that its own passkey is an authority of the
+   * successor before it follows.
+   */
+  routes.get('/succession/:account', async (c) => {
+    if (await overLimit(c.env.HANDLES_GLOBAL_RL, 'handles-read:global')) return c.json({ ok: false, error: 'rate_limited' }, 429);
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip && (await overLimit(c.env.HANDLES_IP_RL, `handles-read-ip:${ip}`))) return c.json({ ok: false, error: 'rate_limited' }, 429);
+    const account = c.req.param('account');
+    if (!isAddress(account, { strict: false })) return c.json({ ok: false, error: 'bad_request' }, 400);
+    const successions = deps.successions(c.env);
+    if (!successions) return c.json({ ok: false, error: 'succession_store_unprovisioned' }, 503);
+    try {
+      const successor = await successions.successorOf(account);
+      return c.json({ ok: true, successor: successor ? getAddress(successor) : null });
+    } catch {
+      return c.json({ ok: false, error: 'succession_unavailable' }, 503);
+    }
+  });
+
   return routes;
 }
 

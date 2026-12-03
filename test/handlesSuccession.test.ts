@@ -3,6 +3,8 @@
 
 /** The succession statement and the handles map following it (workspace decisions 0025 and 0114, Q2). */
 
+import { DatabaseSync } from 'node:sqlite';
+
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 import { concat, getAddress, hashTypedData, keccak256, toHex, type Address, type Hex } from 'viem';
@@ -10,6 +12,8 @@ import { concat, getAddress, hashTypedData, keccak256, toHex, type Address, type
 import type { PlaneGeneration } from '../src/chain/generations.js';
 import type { Env } from '../src/env.js';
 import { createHandlesSuccessionRoutes } from '../src/routes/handlesSuccession.js';
+import { accountRootOf, forgetRoots, sqlSuccessionStore, type AccountSuccessionPort, type SuccessionSql } from '../src/services/accountSuccession.js';
+import { kycIdentityOf } from '../src/services/kyc/config.js';
 import { mapKeysOf } from '../src/services/handles/mapKey.js';
 import { D1HandleRegistry } from '../src/services/handles/registry.js';
 import { ENTRY_POINT_V07, ENTRY_POINT_V09 } from '../src/services/userOp.js';
@@ -27,6 +31,17 @@ const GENERATIONS: PlaneGeneration[] = [
 ];
 const CONFIG: Hex = ('0x' + '11'.repeat(64)) as Hex; // abi.encode(qx, qy)
 const SALT: Hex = keccak256(toHex('cofferdam-native-account|cofferdam-1'));
+
+/** `node:sqlite` behind the slice of `ctx.storage.sql` the succession store uses. */
+function sqlite(): SuccessionSql {
+  const db = new DatabaseSync(':memory:');
+  return {
+    exec(query, ...bindings) {
+      const rows = db.prepare(query).all(...(bindings as never[])) as Record<string, unknown>[];
+      return { toArray: () => rows };
+    },
+  };
+}
 
 /** CREATE2 stand-in: an address that is a function of (factory, config, salt). */
 const derived = (factory: Address, config: Hex, salt: Hex): Address => getAddress('0x' + keccak256(concat([factory, config, salt])).slice(26));
@@ -74,14 +89,22 @@ function harness(chainOpts: Parameters<typeof fakeChain>[0] = {}, generations: P
   const keys: string[] = [];
   const rl = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }) };
   const h = new Hono<{ Bindings: Env }>();
-  h.route('/v1/handles', createHandlesSuccessionRoutes({ now: () => NOW_S * 1000, chain: () => counted, registry: () => registry, generations }));
+  const successions = sqlSuccessionStore(sqlite());
+  h.route(
+    '/v1/handles',
+    createHandlesSuccessionRoutes({ now: () => NOW_S * 1000, chain: () => counted, registry: () => registry, successions: () => successions, generations }),
+  );
   const env = { HANDLES_MAP_KEY: MAP_KEY, HANDLES_ACCOUNT_RL: rl } as unknown as Env;
   const post = async (body: unknown) => {
     const res = await h.request('/v1/handles/succession', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, env);
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const tag = async (a: Address) => (await mapKeysOf(MAP_KEY))!.tag('account', a);
-  return { db, registry, post, tag, signed, reads, keys };
+  const get = async (account: string) => {
+    const res = await h.request(`/v1/handles/succession/${account}`, {}, env);
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  return { db, registry, post, get, tag, signed, reads, keys, successions };
 }
 
 describe('the succession digest', () => {
@@ -104,7 +127,7 @@ describe('POST /v1/handles/succession', () => {
     const identity = await t.registry.ensureIdentity(await t.tag(PREVIOUS), NOW_S * 1000);
     insertHandle(t.db, { label: 'ana', handle_id: '0x' + '01'.repeat(32), identity });
     const res = await t.post(wire(statement()));
-    expect(res).toEqual({ status: 200, body: { ok: true, result: 'moved' } });
+    expect(res).toEqual({ status: 200, body: { ok: true, result: 'moved', recorded: 'recorded' } });
     expect(await t.registry.identityOf(await t.tag(SUCCESSOR))).toBe(identity);
     expect(await t.registry.identityOf(await t.tag(PREVIOUS))).toBeNull();
     // The previous account signed the statement's EIP-712 digest.
@@ -127,14 +150,14 @@ describe('POST /v1/handles/succession', () => {
       }),
     );
     // A repeat is idempotent.
-    expect((await t.post(wire(statement()))).body).toEqual({ ok: true, result: 'already' });
+    expect((await t.post(wire(statement()))).body).toEqual({ ok: true, result: 'already', recorded: 'already' });
   });
 
   it('replaces an empty identity the new account minted before the move, never one holding a handle', async () => {
     const t = harness();
     const old = await t.registry.ensureIdentity(await t.tag(PREVIOUS), NOW_S * 1000);
     await t.registry.ensureIdentity(await t.tag(SUCCESSOR), NOW_S * 1000);
-    expect((await t.post(wire(statement()))).body).toEqual({ ok: true, result: 'moved' });
+    expect((await t.post(wire(statement()))).body).toEqual({ ok: true, result: 'moved', recorded: 'recorded' });
     expect(await t.registry.identityOf(await t.tag(SUCCESSOR))).toBe(old);
 
     const u = harness();
@@ -146,7 +169,7 @@ describe('POST /v1/handles/succession', () => {
   });
 
   it('answers no_identity when the previous account never had one', async () => {
-    expect((await harness().post(wire(statement()))).body).toEqual({ ok: true, result: 'no_identity' });
+    expect((await harness().post(wire(statement()))).body).toEqual({ ok: true, result: 'no_identity', recorded: 'recorded' });
   });
 
   it('refuses a stale statement, another generation, a non-High signer, a bad signature and another passkey', async () => {
@@ -228,5 +251,58 @@ describe('D1HandleRegistry.succeed', () => {
     expect(await registry.succeed(from, to)).toBe('successor_taken');
     expect(await registry.identityOf(to)).toBe(taken);
     expect(await registry.identityOf(from)).not.toBeNull();
+  });
+});
+
+describe('the account succession record and the root (decision 0114)', () => {
+  it('records the succession with the handles map, and answers the successor to a linked phone', async () => {
+    const t = harness();
+    await t.registry.ensureIdentity(await t.tag(PREVIOUS), NOW_S * 1000);
+    expect((await t.post(wire(statement()))).body).toMatchObject({ ok: true, recorded: 'recorded' });
+    expect(await t.get(PREVIOUS.toLowerCase())).toEqual({ status: 200, body: { ok: true, successor: SUCCESSOR } });
+    expect(await t.get(SUCCESSOR)).toEqual({ status: 200, body: { ok: true, successor: null } });
+    expect((await t.get('0x1234')).status).toBe(400);
+  });
+
+  it('refuses a second successor for one account, and an account succeeding two', async () => {
+    const store = sqlSuccessionStore(sqlite());
+    const [a, b, c] = ['0x' + 'aa'.repeat(20), '0x' + 'bb'.repeat(20), '0x' + 'cc'.repeat(20)];
+    expect(await store.record(a, b, 1)).toBe('recorded');
+    expect(await store.record(a.toUpperCase().replace('0X', '0x'), b, 2)).toBe('already');
+    expect(await store.record(a, c, 3)).toBe('conflict');
+    expect(await store.record(c, b, 4)).toBe('conflict');
+    expect(await store.record(c, c, 5)).toBe('conflict');
+    // A loop: b's successor cannot be a, nor any account that is a previous one already.
+    expect(await store.record(b, a, 6)).toBe('conflict');
+    expect(await store.previousOf(b)).toBe(a);
+    expect(await store.successorOf(a)).toBe(b);
+  });
+
+  it('resolves an account to the first of its chain, itself without one, and fails closed', async () => {
+    forgetRoots();
+    const store = sqlSuccessionStore(sqlite());
+    const [a, b, c] = ['0x' + 'a1'.repeat(20), '0x' + 'b1'.repeat(20), '0x' + 'c1'.repeat(20)];
+    await store.record(a, b, 1);
+    await store.record(b, c, 2);
+    const env = { ENVIRONMENT: 'test' } as unknown as Env;
+    expect(await accountRootOf(env, c, store, 10)).toBe(a);
+    expect(await accountRootOf(env, b.toUpperCase().replace('0X', '0x'), store, 10)).toBe(a);
+    expect(await accountRootOf(env, a, store, 10)).toBe(a);
+    expect(await accountRootOf(env, '0x' + 'dd'.repeat(20), null)).toBe('0x' + 'dd'.repeat(20));
+    const broken: AccountSuccessionPort = { ...store, previousOf: async () => Promise.reject(new Error('down')) };
+    await expect(accountRootOf(env, '0x' + 'ee'.repeat(20), broken, 10)).rejects.toThrow('down');
+    forgetRoots();
+  });
+
+  it("keys the KYC identity on the root, so a moved account keeps its record (a block included)", async () => {
+    forgetRoots();
+    const store = sqlSuccessionStore(sqlite());
+    await store.record(PREVIOUS, SUCCESSOR, 1);
+    const ns = { get: () => store, idFromName: () => 'id' } as unknown as Env['ACCOUNT_SUCCESSION_DO'];
+    const env = { KYC_IDENTITY_KEY: 'k'.repeat(40), ACCOUNT_SUCCESSION_DO: ns, ENVIRONMENT: 'test' } as unknown as Env;
+    const plain = { KYC_IDENTITY_KEY: 'k'.repeat(40), ENVIRONMENT: 'test' } as unknown as Env;
+    expect(await kycIdentityOf(env, SUCCESSOR)).toBe(await kycIdentityOf(plain, PREVIOUS));
+    expect(await kycIdentityOf(plain, SUCCESSOR)).not.toBe(await kycIdentityOf(plain, PREVIOUS));
+    forgetRoots();
   });
 });

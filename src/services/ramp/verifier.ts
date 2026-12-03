@@ -38,6 +38,7 @@
  * account's address, so only test accounts belong in it.
  */
 
+import { accountRootOf, type SuccessionEnv } from '../accountSuccession.js';
 import { zeroAddress, type Address, type Hex } from 'viem';
 
 import type { Env } from '../../env.js';
@@ -208,9 +209,9 @@ export function isCanonicalTest(env: Pick<Env, 'ENVIRONMENT' | 'RAMP_CANONICAL_T
 }
 
 /** The account's commitment in a provider's statement, or null without `WORK_PSEUDONYM_KEY`. */
-export async function rampPersonOf(env: Pick<Env, 'WORK_PSEUDONYM_KEY'>, account: string, provider: string): Promise<Hex | null> {
+export async function rampPersonOf(env: Pick<Env, 'WORK_PSEUDONYM_KEY'> & SuccessionEnv, account: string, provider: string): Promise<Hex | null> {
   const key = pseudonymKey(env.WORK_PSEUDONYM_KEY);
-  return key ? rampPerson(key, provider, await workPseudonym(key, account)) : null;
+  return key ? rampPerson(key, provider, await workPseudonym(key, await accountRootOf(env, account))) : null;
 }
 
 /** The statement's verifier from the env, or null while a part of it is missing. */

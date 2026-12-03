@@ -56,6 +56,7 @@
  * account's own slot, and it never reaches a log.
  */
 
+import { accountRootOf } from '../services/accountSuccession.js';
 import { Hono, type Context } from 'hono';
 import { getAddress, isAddress } from 'viem';
 
@@ -275,7 +276,13 @@ export function createVaultRoutes(deps: VaultRouteDeps = defaultVaultRouteDeps) 
           401,
         );
       }
-      prefix = att.accountAddress.toLowerCase();
+      // The account's root (workspace decision 0114): an account moved to a new generation keeps its Vault and its
+      // ledger. A store that cannot be read answers 503, never another account's prefix.
+      try {
+        prefix = await accountRootOf(c.env, att.accountAddress);
+      } catch {
+        return c.json({ ok: false, error: 'succession_unavailable' }, 503);
+      }
     }
 
     // Counted only now: account addresses are public on Base.

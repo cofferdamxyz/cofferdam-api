@@ -29,6 +29,7 @@
  * `services/work/meter.ts`).
  */
 
+import { accountRootOf } from '../services/accountSuccession.js';
 import type { Context } from 'hono';
 import { getAddress, type Address } from 'viem';
 
@@ -63,7 +64,7 @@ export interface WorkRouteDeps {
 }
 
 export function envUsageStore(env: Env): ChatUsageStore | null {
-  return env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO) : null;
+  return env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO, (a) => accountRootOf(env, a)) : null;
 }
 
 /** One instance per isolate: the three Work routers share its authority memo. */

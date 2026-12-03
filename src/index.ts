@@ -26,6 +26,7 @@ export { KycDO } from './services/kycDO.js';
 export { OnrampDO } from './services/onrampDO.js';
 export { VaultHandoffDO } from './services/vaultHandoffDO.js';
 export { VaultQuotaDO } from './services/vaultQuotaDO.js';
+export { AccountSuccessionDO } from './services/accountSuccessionDO.js';
 // The tool layer's named entrypoint for the connector's service binding (workspace build plan B3).
 export { ToolsEntrypoint } from './tools/entrypoint.js';
 export { AttachmentKeysEntrypoint } from './routes/attachmentKeysEntrypoint.js';
@@ -144,6 +145,7 @@ app.get('/', (c) => {
       { method: 'POST', path: '/v1/handles/hold' },
       { method: 'POST', path: '/v1/handles/claim' },
       { method: 'POST', path: '/v1/handles/succession' },
+      { method: 'GET', path: '/v1/handles/succession/:account' },
       { method: 'POST', path: '/v1/handles/:label/discoverable' },
       { method: 'POST', path: '/v1/handles/:label/addresses' },
       { method: 'POST', path: '/v1/handles/:label/release' },

@@ -67,6 +67,7 @@
  * shapes per generation, decision 0080).
  */
 
+import { accountRootOf } from '../services/accountSuccession.js';
 import { Hono } from 'hono';
 import type { Address } from 'viem';
 
@@ -230,7 +231,7 @@ export function createWorkListingRoutes(deps: ListingRouteDeps = defaultWorkRout
       now,
       log: workLog,
     };
-    const draft: ListingDraft = { ...input, tier, pseudonym: await workPseudonym(key, account) };
+    const draft: ListingDraft = { ...input, tier, pseudonym: await workPseudonym(key, await accountRootOf(c.env, account)) };
     let outcome: PublishOutcome;
     try {
       outcome = await publishListing({ inference, registry, listings: stores.listings, index: stores.listingIndex, now, log: workLog }, draft, client.value);
@@ -289,7 +290,7 @@ export function createWorkListingRoutes(deps: ListingRouteDeps = defaultWorkRout
     // this refresh only lower it or raise a claimed listing.
     const personhood = publishedTier(1, bound);
     try {
-      const done = await refreshPersonhood({ listings: stores.listings, index: stores.listingIndex }, await workPseudonym(key, account), personhood, deps.now());
+      const done = await refreshPersonhood({ listings: stores.listings, index: stores.listingIndex }, await workPseudonym(key, await accountRootOf(c.env, account)), personhood, deps.now());
       workLog({ event: 'work_listing_personhood', personhood, listings: done.listings, vectors: done.vectors, pending: done.pending });
       return c.json({ ok: true, personhood, ...done });
     } catch (err) {
@@ -311,7 +312,7 @@ export function createWorkListingRoutes(deps: ListingRouteDeps = defaultWorkRout
     if (!key) return c.json({ ok: false, error: 'pseudonym_key_unprovisioned' }, 503);
     let listingId: string;
     try {
-      listingId = await unpublishListing({ listings: stores.listings, index: stores.listingIndex }, await workPseudonym(key, account), profileId);
+      listingId = await unpublishListing({ listings: stores.listings, index: stores.listingIndex }, await workPseudonym(key, await accountRootOf(c.env, account)), profileId);
     } catch (err) {
       workLog({ event: 'work_listing_failed', on: false, reason: failureOf(err) });
       return c.json({ ok: false, error: 'work_store_unavailable' }, 503);

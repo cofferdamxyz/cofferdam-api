@@ -52,6 +52,7 @@
  * call is metered as on /v1/work, a failed plan's included.
  */
 
+import { accountRootOf } from '../services/accountSuccession.js';
 import { Hono } from 'hono';
 
 import type { Env } from '../env.js';
@@ -166,7 +167,7 @@ export function createJobsRoutes(deps: JobsRouteDeps = defaultWorkRouteDeps) {
       index: stores.listingIndex,
       listings: stores.listings,
       remoteCountries: parseRemoteCountries(c.env.WORK_REMOTE_COUNTRIES),
-      excludePseudonym: key ? await workPseudonym(key, account) : undefined,
+      excludePseudonym: key ? await workPseudonym(key, await accountRootOf(c.env, account)) : undefined,
       // The decision pass (S8, decision 0069) reads the registry's names for each finalist's tokens.
       store: registry.store,
       now,

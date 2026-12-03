@@ -259,7 +259,10 @@
       { "name": "KEY_BUDGET_DO", "class_name": "KeyBudgetDO" },
       { "name": "KYC_DO", "class_name": "KycDO" },
       { "name": "ONRAMP_DO", "class_name": "OnrampDO" },
-      { "name": "VAULT_QUOTA_DO", "class_name": "VaultQuotaDO" }
+      { "name": "VAULT_QUOTA_DO", "class_name": "VaultQuotaDO" },
+      // Every account succession (workspace decision 0114): the account root the Vault, the chat meter, KYC, the card
+      // ramp and the Work pseudonym key on.
+      { "name": "ACCOUNT_SUCCESSION_DO", "class_name": "AccountSuccessionDO" }
     ]
   },
   // Workers AI, reached only through src/services/inference (decision 0037).
@@ -279,7 +282,8 @@
     { "tag": "v7-key-budget", "new_sqlite_classes": ["KeyBudgetDO"] },
     { "tag": "v8-kyc", "new_sqlite_classes": ["KycDO"] },
     { "tag": "v9-onramp", "new_sqlite_classes": ["OnrampDO"] },
-    { "tag": "v10-vault-quota", "new_sqlite_classes": ["VaultQuotaDO"] }
+    { "tag": "v10-vault-quota", "new_sqlite_classes": ["VaultQuotaDO"] },
+    { "tag": "v11-account-successions", "new_sqlite_classes": ["AccountSuccessionDO"] }
   ],
 
   // ─────────────────────────────────────────────────────────────────
