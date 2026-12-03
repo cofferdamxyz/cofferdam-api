@@ -447,7 +447,9 @@ export async function submitUserOperation(
     try {
       code = await publicClient.getCode({ address: op.sender });
     } catch (err) {
-      throw new UserOpSubmitError('preflight_unavailable', revertReason(err));
+      const reason = revertReason(err);
+      logRelay('aa_preflight_unavailable', op, { reason, step: 'getCode' });
+      throw new UserOpSubmitError('preflight_unavailable', reason);
     }
     if (code && code !== '0x') {
       logRelay('aa_init_code_on_deployed', op, {});

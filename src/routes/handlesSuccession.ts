@@ -17,9 +17,16 @@
  * route; a new account that already minted an identity holding a handle keeps
  * it (`successor_taken`, 409).
  *
- * Errors: 400 bad_request | stale | not_current_generation | not_a_high |
- * bad_signature | not_same_genesis, 409 successor_taken, 429 rate_limited,
- * 503 chain_unavailable | handles_db_unprovisioned | handles_map_key_unprovisioned.
+ * Errors: 400 bad_request | no_previous_generation | stale |
+ * not_current_generation | not_a_high (also an address with no account, or an
+ * unknown authority) | bad_signature | not_same_genesis, 409 successor_taken,
+ * 429 rate_limited, 503 chain_unavailable | handles_db_unavailable |
+ * handles_db_unprovisioned | handles_map_key_unprovisioned.
+ *
+ * The global brake and the per-IP ceiling run first; the account's own bucket,
+ * `handles-succession:<previous>` (apart from the handle writes' bucket, so a
+ * stranger's junk statements never spend the account's), only once the
+ * statement checks.
  */
 
 import { Hono } from 'hono';
@@ -84,13 +91,24 @@ const ABI = [
 
 const NO_PERMISSION = { targets: [], selectors: [], codeHashes: [], codeSelectors: [], valueCap: 0n, expiry: 0 } as const;
 
+/** A read that the chain answered with a refusal (a revert, or an address with no code), not a node failure. */
+function refused(err: unknown): boolean {
+  return err instanceof Error && /revert|returned no data|zero data/i.test(err.message);
+}
+
 /** Base Sepolia through viem: the reads `checkSuccession` makes. */
 export function rpcSuccessionChain(env: Env): SuccessionChain {
   const client = getBaseSepoliaClient(env.BASE_SEPOLIA_RPC_URL ?? DEFAULT_BASE_SEPOLIA_RPC_URL);
   return {
     async authority(account, authorityId) {
-      const [module, tier, active, config] = await client.readContract({ address: account, abi: ABI, functionName: 'getAuthority', args: [authorityId] });
-      return { module, tier, active, config };
+      try {
+        const [module, tier, active, config] = await client.readContract({ address: account, abi: ABI, functionName: 'getAuthority', args: [authorityId] });
+        return { module, tier, active, config };
+      } catch (err) {
+        // No account there, or no such authority: not a High, never a retry.
+        if (refused(err)) return { module: '0x0000000000000000000000000000000000000000', tier: 0, active: false, config: '0x' };
+        throw err;
+      }
     },
     async isValidSignature(account, digest, signature) {
       try {
@@ -98,7 +116,7 @@ export function rpcSuccessionChain(env: Env): SuccessionChain {
         return magic.toLowerCase() === ERC1271_MAGIC;
       } catch (err) {
         // A revert (a malformed signature) is a refusal; a node error is not.
-        if (err instanceof Error && /revert/i.test(err.message)) return false;
+        if (refused(err)) return false;
         throw err;
       }
     },
@@ -133,6 +151,7 @@ async function overLimit(rl: RateLimit | undefined, key: string): Promise<boolea
 
 const STATUS = {
   bad_request: 400,
+  no_previous_generation: 400,
   stale: 400,
   not_current_generation: 400,
   not_a_high: 400,
@@ -155,9 +174,6 @@ export function createHandlesSuccessionRoutes(deps: HandlesSuccessionDeps = defa
         throw new SuccessionError('bad_request', 'Invalid JSON body');
       }
       const { statement, signature } = parseSuccessionBody(body);
-      if (await overLimit(c.env.HANDLES_ACCOUNT_RL, `handles-acct:${statement.previous.toLowerCase()}`)) {
-        return c.json({ ok: false, error: 'rate_limited' }, 429);
-      }
       const registry = deps.registry(c.env);
       if (!registry) return c.json({ ok: false, error: 'handles_db_unprovisioned' }, 503);
       const keys = await mapKeysOf(c.env.HANDLES_MAP_KEY);
@@ -170,10 +186,19 @@ export function createHandlesSuccessionRoutes(deps: HandlesSuccessionDeps = defa
         signature as Hex,
         Math.floor(deps.now() / 1000),
       );
-      const result = await registry.succeed(
-        await keys.tag('account', statement.previous as Address),
-        await keys.tag('account', statement.successor as Address),
-      );
+      if (await overLimit(c.env.HANDLES_ACCOUNT_RL, `handles-succession:${statement.previous.toLowerCase()}`)) {
+        return c.json({ ok: false, error: 'rate_limited' }, 429);
+      }
+      let result;
+      try {
+        result = await registry.succeed(
+          await keys.tag('account', statement.previous as Address),
+          await keys.tag('account', statement.successor as Address),
+        );
+      } catch (err) {
+        console.warn(JSON.stringify({ event: 'handles_succession', error: err instanceof Error ? err.name : typeof err }));
+        return c.json({ ok: false, error: 'handles_db_unavailable' }, 503);
+      }
       console.log(JSON.stringify({ event: 'handles_succession', from: from.id, result }));
       if (result === 'successor_taken') {
         return c.json({ ok: false, error: 'successor_taken', message: 'the new account already holds a handle of its own' }, 409);

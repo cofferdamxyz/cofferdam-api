@@ -61,19 +61,27 @@ function statement(over: Partial<AccountSuccession> = {}): AccountSuccession {
 }
 const wire = (s: AccountSuccession, signature: Hex = GOOD_SIG) => ({ statement: { ...s, authorityId: s.authorityId.toString() }, signature });
 
-function harness(chainOpts: Parameters<typeof fakeChain>[0] = {}) {
+function harness(chainOpts: Parameters<typeof fakeChain>[0] = {}, generations: PlaneGeneration[] = GENERATIONS) {
   const db = handlesD1();
   const registry = new D1HandleRegistry(db.d1);
   const { chain, signed } = fakeChain(chainOpts);
+  const reads = { n: 0 };
+  const counted: SuccessionChain = {
+    authority: (...a) => (reads.n++, chain.authority(...a)),
+    isValidSignature: (...a) => (reads.n++, chain.isValidSignature(...a)),
+    derive: (...a) => (reads.n++, chain.derive(...a)),
+  };
+  const keys: string[] = [];
+  const rl = { limit: async ({ key }: { key: string }) => (keys.push(key), { success: true }) };
   const h = new Hono<{ Bindings: Env }>();
-  h.route('/v1/handles', createHandlesSuccessionRoutes({ now: () => NOW_S * 1000, chain: () => chain, registry: () => registry, generations: GENERATIONS }));
-  const env = { HANDLES_MAP_KEY: MAP_KEY } as unknown as Env;
+  h.route('/v1/handles', createHandlesSuccessionRoutes({ now: () => NOW_S * 1000, chain: () => counted, registry: () => registry, generations }));
+  const env = { HANDLES_MAP_KEY: MAP_KEY, HANDLES_ACCOUNT_RL: rl } as unknown as Env;
   const post = async (body: unknown) => {
     const res = await h.request('/v1/handles/succession', { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }, env);
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const tag = async (a: Address) => (await mapKeysOf(MAP_KEY))!.tag('account', a);
-  return { db, registry, post, tag, signed };
+  return { db, registry, post, tag, signed, reads, keys };
 }
 
 describe('the succession digest', () => {
@@ -161,5 +169,64 @@ describe('POST /v1/handles/succession', () => {
     // Nothing moved.
     expect(await t.registry.identityOf(await t.tag(PREVIOUS))).toBe(id);
     expect(await t.registry.identityOf(await t.tag(SUCCESSOR))).toBeNull();
+  });
+
+  it('refuses before reading Base while one generation is listed', async () => {
+    const t = harness({}, [GENERATIONS[0]!]);
+    expect(await t.post(wire(statement()))).toMatchObject({ status: 400, body: { error: 'no_previous_generation' } });
+    expect(t.reads.n).toBe(0);
+  });
+
+  it('refuses a signature by another authority than the statement names', async () => {
+    const other = ('0x' + '00'.repeat(31) + '01' + 'ab'.repeat(40)) as Hex;
+    const t = harness({ signs: () => true });
+    expect((await t.post(wire(statement(), other))).body).toMatchObject({ error: 'bad_signature' });
+  });
+
+  it("counts the account's own bucket only once the statement checks, apart from the handle writes' bucket", async () => {
+    const t = harness();
+    await t.post(wire(statement(), ('0x' + '00'.repeat(32) + 'cd'.repeat(40)) as Hex));
+    expect(t.keys).toEqual([]);
+    await t.post(wire(statement()));
+    expect(t.keys).toEqual([`handles-succession:${PREVIOUS.toLowerCase()}`]);
+  });
+});
+
+describe('D1HandleRegistry.succeed', () => {
+  it('moves once when two requests race, and never deletes the moved row', async () => {
+    const db = handlesD1();
+    const registry = new D1HandleRegistry(db.d1);
+    const tag = async (a: Address) => (await mapKeysOf(MAP_KEY))!.tag('account', a);
+    const [from, to] = [await tag(PREVIOUS), await tag(SUCCESSOR)];
+    const identity = await registry.ensureIdentity(from, NOW_S * 1000);
+    // B reads both tags before A's batch runs (D1 serialises the batches; the fake replays B's stale reads).
+    const stale = new D1HandleRegistry(db.d1);
+    // B's first two reads are stale (from = the identity, to = none); its final read after the batch is live.
+    let n = 0;
+    stale.identityOf = async (t: string) => (n++ < 2 ? (t === from ? identity : null) : registry.identityOf(t));
+    expect(await registry.succeed(from, to)).toBe('moved');
+    expect(await stale.succeed(from, to)).toBe('already');
+    expect(n).toBe(3);
+    expect(await registry.identityOf(to)).toBe(identity);
+    expect(await registry.identityOf(from)).toBeNull();
+  });
+
+  it('keeps an identity the successor claimed a handle with after the check', async () => {
+    const db = handlesD1();
+    const registry = new D1HandleRegistry(db.d1);
+    const tag = async (a: Address) => (await mapKeysOf(MAP_KEY))!.tag('account', a);
+    const [from, to] = [await tag(PREVIOUS), await tag(SUCCESSOR)];
+    await registry.ensureIdentity(from, NOW_S * 1000);
+    const taken = await registry.ensureIdentity(to, NOW_S * 1000);
+    // The handle lands between succeed's read of rowsOf(to) and its batch.
+    const rowsOf = registry.rowsOf.bind(registry);
+    registry.rowsOf = async (identity: string) => {
+      const rows = await rowsOf(identity);
+      insertHandle(db, { label: 'late', handle_id: '0x' + '03'.repeat(32), identity: taken });
+      return rows;
+    };
+    expect(await registry.succeed(from, to)).toBe('successor_taken');
+    expect(await registry.identityOf(to)).toBe(taken);
+    expect(await registry.identityOf(from)).not.toBeNull();
   });
 });

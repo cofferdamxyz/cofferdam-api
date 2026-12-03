@@ -12,9 +12,10 @@
  * digest the way it signs any ERC-1271 hash. The plane accepts it when:
  *   - it is fresh (`issuedAt` at most `MAX_AGE_S` old, at most `SKEW_S` ahead);
  *   - `successorFactory` is the current generation's factory;
- *   - the previous account's authority `authorityId` is an active High of the
- *     generation's WebAuthn module, and `isValidSignature(digest, signature)`
- *     answers the ERC-1271 magic value;
+ *   - the signature's own authority id (its first word, which the account
+ *     reads) is the statement's `authorityId`, that authority is an active
+ *     High of the generation's WebAuthn module, and
+ *     `isValidSignature(digest, signature)` answers the ERC-1271 magic value;
  *   - a previous generation's factory derives `previous` from that authority's
  *     module and config, no permission and `salt`, and the current factory
  *     derives `successor` from the same: the same genesis passkey on both
@@ -58,6 +59,7 @@ export class SuccessionError extends Error {
   constructor(
     readonly code:
       | 'bad_request'
+      | 'no_previous_generation'
       | 'stale'
       | 'not_current_generation'
       | 'not_a_high'
@@ -128,10 +130,16 @@ export async function checkSuccession(
     throw new SuccessionError('stale', 'the statement is too old or from the future: sign it again');
   }
   const [current, ...previous] = generations;
+  // Nothing to succeed while one generation is listed: refused before any read of Base.
+  if (previous.length === 0) throw new SuccessionError('no_previous_generation', 'no earlier account generation is listed');
   if (!current || getAddress(current.factory) !== statement.successorFactory) {
     throw new SuccessionError('not_current_generation', 'the successor is not of the current generation');
   }
   if (statement.previous === statement.successor) throw new SuccessionError('not_same_genesis', 'an account cannot succeed itself');
+  // The account takes the signing authority from the signature's first word: it must be the one the statement names.
+  if (BigInt(signature.slice(0, 66)) !== statement.authorityId) {
+    throw new SuccessionError('bad_signature', 'the signature is not by the authority the statement names');
+  }
   const read = async <T>(p: Promise<T>): Promise<T> => {
     try {
       return await p;

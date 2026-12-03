@@ -150,15 +150,33 @@ export class D1HandleRegistry {
     const to = await this.identityOf(toTag);
     if (!from) return to ? 'already' : 'no_identity';
     if (to === from) {
-      await this.db.prepare('DELETE FROM identity_accounts WHERE account_tag = ?').bind(fromTag).run();
+      await this.db.prepare('DELETE FROM identity_accounts WHERE account_tag = ? AND identity = ?').bind(fromTag, from).run();
       return 'already';
     }
     if (to && (await this.rowsOf(to)).length > 0) return 'successor_taken';
-    await this.db.batch([
-      this.db.prepare('DELETE FROM identity_accounts WHERE account_tag = ?').bind(toTag),
-      this.db.prepare('UPDATE identity_accounts SET account_tag = ? WHERE account_tag = ?').bind(toTag, fromTag),
+    // One transaction whose statements hold only for what was read: a concurrent succession (a retry) or a handle the
+    // successor's identity claimed in between makes them change nothing, and the answer is read again.
+    const own = "SELECT 1 FROM handles WHERE identity = ? AND state IN ('held', 'active', 'releasing')";
+    const results = await this.db.batch([
+      ...(to
+        ? [
+            this.db
+              .prepare(
+                `DELETE FROM identity_accounts WHERE account_tag = ? AND identity = ? AND NOT EXISTS (${own})
+                   AND EXISTS (SELECT 1 FROM identity_accounts WHERE account_tag = ? AND identity = ?)`,
+              )
+              .bind(toTag, to, to, fromTag, from),
+          ]
+        : []),
+      this.db
+        .prepare(
+          `UPDATE identity_accounts SET account_tag = ? WHERE account_tag = ? AND identity = ?
+             AND NOT EXISTS (SELECT 1 FROM identity_accounts WHERE account_tag = ?)`,
+        )
+        .bind(toTag, fromTag, from, toTag),
     ]);
-    return 'moved';
+    if (Number(results[results.length - 1]?.meta.changes ?? 0) === 1) return 'moved';
+    return (await this.identityOf(toTag)) === from ? 'already' : 'successor_taken';
   }
 
   // ── Reads ─────────────────────────────────────────────────────────────────
