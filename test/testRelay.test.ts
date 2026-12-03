@@ -45,6 +45,7 @@ import { ENTRY_POINT_EVENTS_ABI } from '../src/services/userOpOutcome.js';
 const sepolia = vi.hoisted(() => ({ name: 'sepolia' }));
 const base = vi.hoisted(() => ({
   readContract: vi.fn(),
+  getCode: vi.fn(),
   getBlock: vi.fn(),
   simulateContract: vi.fn(),
   simulateBlocks: vi.fn(),
@@ -237,6 +238,7 @@ describe('submitUserOperation on the mainnet test lane', () => {
       functionName === 'check' ? [IDENTIFIER, '0x0000000000000000000000000000000000000000'] : 30_000_000_000_000n, // L1 fee 0.00003 ETH
     );
     base.getBlock.mockResolvedValue({ baseFeePerGas: 10_000_000n });
+    base.getCode.mockResolvedValue(undefined); // a sender with no code yet
     base.simulateContract.mockImplementation(async ({ abi, functionName, args }: { abi: unknown; functionName: string; args: unknown }) => ({
       request: { abi, functionName, args, address: ENTRY_POINT_V07 },
     }));
@@ -307,6 +309,37 @@ describe('submitUserOperation on the mainnet test lane', () => {
     expect(base.readContract).not.toHaveBeenCalledWith(expect.objectContaining({ functionName: 'check' }));
   });
 
+  it('refuses initCode on a sender that already has code, before any simulation (workspace decision 0114 rule 5)', async () => {
+    base.getCode.mockResolvedValue('0x6080');
+    await expect(submitUserOperation(env, op({ callData: '0x', initCode: FACTORY + 'abcd' }), undefined, 10, lane)).rejects.toMatchObject({
+      code: 'init_code_on_deployed',
+    });
+    expect(base.simulateContract).not.toHaveBeenCalled();
+    expect(base.sendRawTransaction).not.toHaveBeenCalled();
+    // Without initCode the code is never read.
+    base.getCode.mockClear();
+    await submitUserOperation(env, op(), undefined, 10, lane);
+    expect(base.getCode).not.toHaveBeenCalled();
+  });
+
+  it("simulates, sends to and reads the outcome from the lane's EntryPoint", async () => {
+    const V09 = '0x433709009B8330FDa32311DF1C2AFA402eD8D009';
+    base.simulateContract.mockImplementation(async ({ abi, functionName, args, address }: { abi: unknown; functionName: string; args: unknown; address: string }) => ({
+      request: { abi, functionName, args, address },
+    }));
+    const ev = { ...opEvent(true), address: V09 };
+    base.simulateBlocks.mockResolvedValue([{ calls: [{ status: 'success', logs: [ev], data: '0x', gasUsed: 1n }] }]);
+    base.waitForTransactionReceipt.mockResolvedValue({ status: 'success', logs: [ev] });
+    const out = await submitUserOperation(env, op(), undefined, 10, { ...lane, entryPoint: V09 });
+    expect(out.receipt).toBe('success');
+    expect(base.simulateContract).toHaveBeenCalledWith(expect.objectContaining({ address: V09 }));
+    expect(base.simulateBlocks.mock.calls[0]![0].blocks[0].calls[0].to).toBe(V09);
+    // The v0.7 EntryPoint's event does not count for a v0.9 op.
+    base.waitForTransactionReceipt.mockResolvedValue({ status: 'success', logs: [opEvent(true)] });
+    base.simulateBlocks.mockResolvedValue([{ calls: [{ status: 'success', logs: [ev], data: '0x', gasUsed: 1n }] }]);
+    await expect(submitUserOperation(env, op(), undefined, 10, { ...lane, entryPoint: V09 })).rejects.toMatchObject({ code: 'user_op_reverted' });
+  });
+
   it('logs a fee refusal by its code', async () => {
     await expect(submitUserOperation(env, op({ preVerificationGas: '0' }), undefined, 10, lane)).rejects.toMatchObject({ code: 'pre_verification_gas_too_low' });
     base.getBlock.mockResolvedValue({ baseFeePerGas: 20_000_001n });
@@ -342,7 +375,7 @@ describe('submitUserOperation on the mainnet test lane', () => {
 });
 
 describe('POST /v1/aa/user-operation on chain 8453', () => {
-  const policy = { ...DEFAULT_USER_OP_POLICY, paymaster: OTHER, factory: OTHER };
+  const policy = { ...DEFAULT_USER_OP_POLICY, generations: [{ id: 'g', entryPoint: ENTRY_POINT_V07, paymaster: OTHER, factory: OTHER }] };
   const wire = (o: PackedUserOperationWire) => ({
     ...o,
     nonce: o.nonce.toString(),

@@ -58,6 +58,7 @@ import { testnetRoutes } from './routes/testnet.js';
 import { announcementsRoutes } from './routes/announcements.js';
 import { handlesRoutes, redactHandlePath } from './routes/handles.js';
 import { handlesWriteRoutes } from './routes/handlesWrite.js';
+import { handlesSuccessionRoutes } from './routes/handlesSuccession.js';
 import { handshakeRoutes } from './routes/handshake.js';
 import { runHandlesCron } from './services/handles/cron.js';
 import { identityLogLine, scrubIdentifiers } from './services/identityLog.js';
@@ -188,6 +189,7 @@ app.route('/v1/pepper', pepperRoutes);
 app.route('/v1/onramp', onrampRoutes);
 app.route('/v1/handles', handlesRoutes);
 app.route('/v1/handles', handlesWriteRoutes);
+app.route('/v1/handles', handlesSuccessionRoutes);
 app.route('/v1/handshake', handshakeRoutes);
 app.route('/v1/announcements', announcementsRoutes);
 

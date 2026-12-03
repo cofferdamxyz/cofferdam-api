@@ -136,6 +136,31 @@ export class D1HandleRegistry {
     return id;
   }
 
+  /**
+   * Move an identity from a previous account generation's tag to its
+   * successor's (workspace decision 0114, Q2; the caller has checked the
+   * succession statement). The old tag stops naming the identity. A successor
+   * tag that already names another identity is replaced only when that
+   * identity holds no handle (it was minted by a call the new account made
+   * before the move); otherwise `successor_taken`. Idempotent: a repeat after
+   * the move answers `already`.
+   */
+  async succeed(fromTag: string, toTag: string): Promise<'moved' | 'already' | 'no_identity' | 'successor_taken'> {
+    const from = await this.identityOf(fromTag);
+    const to = await this.identityOf(toTag);
+    if (!from) return to ? 'already' : 'no_identity';
+    if (to === from) {
+      await this.db.prepare('DELETE FROM identity_accounts WHERE account_tag = ?').bind(fromTag).run();
+      return 'already';
+    }
+    if (to && (await this.rowsOf(to)).length > 0) return 'successor_taken';
+    await this.db.batch([
+      this.db.prepare('DELETE FROM identity_accounts WHERE account_tag = ?').bind(toTag),
+      this.db.prepare('UPDATE identity_accounts SET account_tag = ? WHERE account_tag = ?').bind(toTag, fromTag),
+    ]);
+    return 'moved';
+  }
+
   // ── Reads ─────────────────────────────────────────────────────────────────
 
   /** The identity's rows that are its own: held, active and releasing. */

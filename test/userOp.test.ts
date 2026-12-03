@@ -12,6 +12,7 @@ import { UserOpSubmitError, createAaRoutes } from '../src/routes/aa.js';
 import {
   DEFAULT_USER_OP_POLICY,
   ENTRY_POINT_V07,
+  ENTRY_POINT_V09,
   checkUserOperationPolicy,
   parseUserOperationBody,
   unpackGasFees,
@@ -22,7 +23,12 @@ import {
 const PAYMASTER: Address = '0x5ffb8bA851DCf7A592B85fc2567e72449214204e';
 const FACTORY: Address = '0x35CeBf87f5DAE7be7cf755067d30fC65Fa541F3D';
 const SENDER: Address = '0x80967a159A00dcabe2DeAF86b68249acfc45C265';
-const policy = { ...DEFAULT_USER_OP_POLICY, paymaster: PAYMASTER, factory: FACTORY };
+// Two generations (workspace decision 0114): the v0.9 one current, the v0.7 one previous.
+const PAYMASTER_09: Address = '0x00000000000000000000000000000000000009a0';
+const FACTORY_09: Address = '0x00000000000000000000000000000000000009f0';
+const G07 = { id: 'g07', entryPoint: ENTRY_POINT_V07, paymaster: PAYMASTER, factory: FACTORY };
+const G09 = { id: 'g09', entryPoint: ENTRY_POINT_V09, paymaster: PAYMASTER_09, factory: FACTORY_09 };
+const policy = { ...DEFAULT_USER_OP_POLICY, generations: [G09, G07] };
 
 const pack = (a: bigint, b: bigint): Hex => encodePacked(['uint128', 'uint128'], [a, b]);
 const pmData = (paymaster: Address = PAYMASTER): Hex =>
@@ -46,13 +52,14 @@ function wireOp(overrides: Partial<Record<string, string>> = {}) {
 describe('parseUserOperationBody', () => {
   it('parses decimal and hex bigints and checksums the sender', () => {
     const { entryPoint, userOp } = parseUserOperationBody({ userOp: wireOp({ nonce: '0x1a', preVerificationGas: '42' }) });
-    expect(entryPoint).toBe(ENTRY_POINT_V07);
+    expect(entryPoint).toBeNull(); // named by the paymaster's generation in the policy
+    expect(parseUserOperationBody({ entryPoint: ENTRY_POINT_V09.toLowerCase(), userOp: wireOp() }).entryPoint).toBe(ENTRY_POINT_V09);
     expect(userOp.nonce).toBe(26n);
     expect(userOp.preVerificationGas).toBe(42n);
     expect(userOp.sender).toBe(SENDER);
   });
-  it('rejects another entry point and malformed fields', () => {
-    expect(() => parseUserOperationBody({ entryPoint: SENDER, userOp: wireOp() })).toThrow(/EntryPoint v0.7/);
+  it('rejects malformed fields', () => {
+    expect(() => parseUserOperationBody({ entryPoint: 'nope', userOp: wireOp() })).toThrow(/address/);
     expect(() => parseUserOperationBody({ userOp: wireOp({ accountGasLimits: '0x00' }) })).toThrow(/32 bytes/);
     expect(() => parseUserOperationBody({ userOp: wireOp({ nonce: '-1' }) })).toThrow(/nonce/);
     expect(() => parseUserOperationBody({ userOp: wireOp({ sender: 'nope' }) })).toThrow(/address/);
@@ -70,18 +77,32 @@ describe('packing helpers', () => {
 
 describe('checkUserOperationPolicy', () => {
   const parse = (o: Partial<Record<string, string>>) => parseUserOperationBody({ userOp: wireOp(o) }).userOp;
-  it('accepts a sponsored op from our factory', () => {
-    expect(() => checkUserOperationPolicy(parse({ initCode: FACTORY + 'ab'.repeat(40) }), policy)).not.toThrow();
+  it("accepts a sponsored op from a generation's factory and answers its generation", () => {
+    expect(checkUserOperationPolicy(parse({ initCode: FACTORY + 'ab'.repeat(40) }), policy, null)).toBe(G07);
+    expect(checkUserOperationPolicy(parse({ initCode: FACTORY + 'ab'.repeat(40) }), policy, ENTRY_POINT_V07)).toBe(G07);
+    const v09 = parse({ paymasterAndData: pmData(PAYMASTER_09), initCode: FACTORY_09 + 'ab'.repeat(40) });
+    expect(checkUserOperationPolicy(v09, policy, ENTRY_POINT_V09)).toBe(G09);
+    expect(checkUserOperationPolicy(v09, policy, null)).toBe(G09);
   });
   it('refuses an unsponsored op, a foreign paymaster and a foreign factory', () => {
-    expect(() => checkUserOperationPolicy(parse({ paymasterAndData: '0x' }), policy)).toThrow(/sponsored/);
-    expect(() => checkUserOperationPolicy(parse({ paymasterAndData: pmData(SENDER) }), policy)).toThrow(/not the Cofferdam paymaster/);
-    expect(() => checkUserOperationPolicy(parse({ initCode: SENDER + 'ab'.repeat(40) }), policy)).toThrow(/factory/);
+    expect(() => checkUserOperationPolicy(parse({ paymasterAndData: '0x' }), policy, null)).toThrow(/sponsored/);
+    expect(() => checkUserOperationPolicy(parse({ paymasterAndData: pmData(SENDER) }), policy, null)).toThrow(/not the Cofferdam paymaster/);
+    expect(() => checkUserOperationPolicy(parse({ initCode: SENDER + 'ab'.repeat(40) }), policy, null)).toThrow(/factory/);
+  });
+  it("refuses an EntryPoint no generation pins, and mixes of two generations' parts", () => {
+    expect(() => checkUserOperationPolicy(parse({}), policy, SENDER)).toThrow(/no Cofferdam generation/);
+    // The v0.7 paymaster through v0.9, and the v0.9 paymaster through v0.7.
+    expect(() => checkUserOperationPolicy(parse({}), policy, ENTRY_POINT_V09)).toThrow(/paymaster .* for this EntryPoint/);
+    expect(() => checkUserOperationPolicy(parse({ paymasterAndData: pmData(PAYMASTER_09) }), policy, ENTRY_POINT_V07)).toThrow(/for this EntryPoint/);
+    // One generation's paymaster with the other's factory.
+    expect(() => checkUserOperationPolicy(parse({ paymasterAndData: pmData(PAYMASTER_09), initCode: FACTORY + 'ab'.repeat(40) }), policy, null)).toThrow(
+      /factory_not_ours|not the Cofferdam factory of this generation/,
+    );
   });
   it('caps gas, fees and the prefund', () => {
-    expect(() => checkUserOperationPolicy(parse({ accountGasLimits: pack(6_000_000n, 1n) }), policy)).toThrow(/verificationGasLimit/);
-    expect(() => checkUserOperationPolicy(parse({ gasFees: pack(1n, 20_000_000_000n) }), policy)).toThrow(/maxFeePerGas/);
-    expect(() => checkUserOperationPolicy(parse({ accountGasLimits: pack(4_000_000n, 4_000_000n), gasFees: pack(1n, 10_000_000_000n) }), policy)).toThrow(/prefund/);
+    expect(() => checkUserOperationPolicy(parse({ accountGasLimits: pack(6_000_000n, 1n) }), policy, null)).toThrow(/verificationGasLimit/);
+    expect(() => checkUserOperationPolicy(parse({ gasFees: pack(1n, 20_000_000_000n) }), policy, null)).toThrow(/maxFeePerGas/);
+    expect(() => checkUserOperationPolicy(parse({ accountGasLimits: pack(4_000_000n, 4_000_000n), gasFees: pack(1n, 10_000_000_000n) }), policy, null)).toThrow(/prefund/);
   });
 });
 

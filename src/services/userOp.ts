@@ -8,18 +8,32 @@
  * from the paymaster's deposit. A not-yet-deployed account arrives with
  * `initCode`, so the first sponsored op is the deployment (decision 0012).
  *
- * Policy, before anything is simulated or sent:
- *   - the paymaster named in `paymasterAndData` is ours (we only front gas
- *     the Cofferdam paymaster refunds);
- *   - `initCode`, when present, starts with our factory;
+ * Policy, before anything is simulated or sent (workspace decision 0114: per
+ * account generation, each its own EntryPoint, paymaster and factory):
+ *   - the op's EntryPoint and the paymaster named in `paymasterAndData` are
+ *     one listed generation's (we only front gas a Cofferdam paymaster
+ *     refunds, through its own EntryPoint);
+ *   - `initCode`, when present, starts with that generation's factory;
  *   - gas limits and fees stay under caps, so one op cannot drain the deposit.
  * The EntryPoint enforces the rest (signature, nonce, AA14 sender/initCode).
  */
 
 import { getAddress, isAddress, isHex, type Address, type Hex } from 'viem';
 
-/** Canonical EntryPoint v0.7 (preinstalled on Base). */
+/** ERC-4337 EntryPoint v0.7 (preinstalled on Base): Base Sepolia's first generation and the mainnet test generation. */
 export const ENTRY_POINT_V07: Address = '0x0000000071727De22E5E9d8BAf0edAc6f37da032';
+/** ERC-4337 EntryPoint v0.9 (release v0.9.0, preinstalled on Base): every generation from decision 0114 on. */
+export const ENTRY_POINT_V09: Address = '0x433709009B8330FDa32311DF1C2AFA402eD8D009';
+
+/** One account generation the relay serves: its EntryPoint, the paymaster that sponsors it and its factory. */
+export interface RelayGeneration {
+  readonly id: string;
+  readonly entryPoint: Address;
+  /** The only paymaster this relayer fronts gas for, for this generation. */
+  readonly paymaster: Address;
+  /** The only factory an `initCode` may name, for this generation. */
+  readonly factory: Address;
+}
 
 /** Packed operation as the SDK signs it (bigints parsed from decimal strings). */
 export interface PackedUserOperationWire {
@@ -45,10 +59,8 @@ export class UserOpRequestError extends Error {
 }
 
 export interface UserOpPolicy {
-  /** `CofferdamPaymaster` — the only paymaster this relayer fronts gas for. */
-  paymaster: Address;
-  /** `CofferdamAccountFactory4337` — the only factory an `initCode` may name. */
-  factory: Address;
+  /** The generations the relay serves, current first (`chain/generations.ts`). */
+  generations: readonly RelayGeneration[];
   maxVerificationGas: bigint;
   maxCallGas: bigint;
   maxPreVerificationGas: bigint;
@@ -59,7 +71,7 @@ export interface UserOpPolicy {
 }
 
 /** Permissive testnet caps: a deployment op is ~3.5M gas at a few Mwei. */
-export const DEFAULT_USER_OP_POLICY: Omit<UserOpPolicy, 'paymaster' | 'factory'> = {
+export const DEFAULT_USER_OP_POLICY: Omit<UserOpPolicy, 'generations'> = {
   maxVerificationGas: 5_000_000n,
   maxCallGas: 5_000_000n,
   maxPreVerificationGas: 1_000_000n,
@@ -140,14 +152,16 @@ function addressField(v: unknown, name: string): Address {
   return getAddress(v);
 }
 
-/** Parse `{ entryPoint?, userOp }`. Throws `UserOpRequestError('bad_user_op' | 'bad_entry_point')`. */
-export function parseUserOperationBody(body: unknown): { entryPoint: Address; userOp: PackedUserOperationWire } {
+/**
+ * Parse `{ entryPoint?, userOp }`. `entryPoint` is null when the body names
+ * none: the policy then takes the generation whose paymaster the op names.
+ * Throws `UserOpRequestError('bad_user_op')`; an EntryPoint no generation
+ * pins is the policy's `bad_entry_point`.
+ */
+export function parseUserOperationBody(body: unknown): { entryPoint: Address | null; userOp: PackedUserOperationWire } {
   if (!body || typeof body !== 'object') throw new UserOpRequestError('bad_user_op', 'body must be a JSON object');
   const b = body as Record<string, unknown>;
-  const entryPoint = b.entryPoint === undefined ? ENTRY_POINT_V07 : addressField(b.entryPoint, 'entryPoint');
-  if (entryPoint !== ENTRY_POINT_V07) {
-    throw new UserOpRequestError('bad_entry_point', `only EntryPoint v0.7 (${ENTRY_POINT_V07}) is relayed`);
-  }
+  const entryPoint = b.entryPoint === undefined ? null : addressField(b.entryPoint, 'entryPoint');
   const op = b.userOp;
   if (!op || typeof op !== 'object') throw new UserOpRequestError('bad_user_op', 'userOp must be an object');
   const o = op as Record<string, unknown>;
@@ -167,7 +181,7 @@ export function parseUserOperationBody(body: unknown): { entryPoint: Address; us
   };
 }
 
-/** v0.7 packs two uint128 into a bytes32: high half first. */
+/** v0.7 (and v0.9) pack two uint128 into a bytes32: high half first. */
 function unpackPair(packed: Hex): [bigint, bigint] {
   const hex = packed.slice(2);
   return [BigInt('0x' + hex.slice(0, 32)), BigInt('0x' + hex.slice(32, 64))];
@@ -196,18 +210,28 @@ export function unpackPaymasterAndData(
   };
 }
 
-/** Refuse anything the relayer should not front gas for. Throws `UserOpRequestError`. */
-export function checkUserOperationPolicy(op: PackedUserOperationWire, policy: UserOpPolicy): void {
+/**
+ * Refuse anything the relayer should not front gas for, and answer the
+ * generation the op belongs to: the one whose EntryPoint (`entryPoint`, or any
+ * when null) and paymaster the op names. Throws `UserOpRequestError`.
+ */
+export function checkUserOperationPolicy(op: PackedUserOperationWire, policy: UserOpPolicy, entryPoint: Address | null): RelayGeneration {
+  if (entryPoint && !policy.generations.some((g) => getAddress(g.entryPoint) === entryPoint)) {
+    throw new UserOpRequestError('bad_entry_point', `EntryPoint ${entryPoint} is no Cofferdam generation's`);
+  }
   const pm = unpackPaymasterAndData(op.paymasterAndData);
   if (!pm) throw new UserOpRequestError('paymaster_required', 'the op must be sponsored by the Cofferdam paymaster');
-  if (pm.paymaster !== getAddress(policy.paymaster)) {
-    throw new UserOpRequestError('paymaster_not_ours', `paymaster ${pm.paymaster} is not the Cofferdam paymaster`);
+  const generation = policy.generations.find(
+    (g) => getAddress(g.paymaster) === pm.paymaster && (!entryPoint || getAddress(g.entryPoint) === entryPoint),
+  );
+  if (!generation) {
+    throw new UserOpRequestError('paymaster_not_ours', `paymaster ${pm.paymaster} is not the Cofferdam paymaster for this EntryPoint`);
   }
   if (op.initCode !== '0x') {
     if (op.initCode.length < 42) throw new UserOpRequestError('bad_user_op', 'initCode shorter than a factory address');
     const factory = getAddress(op.initCode.slice(0, 42));
-    if (factory !== getAddress(policy.factory)) {
-      throw new UserOpRequestError('factory_not_ours', `initCode factory ${factory} is not the Cofferdam factory`);
+    if (factory !== getAddress(generation.factory)) {
+      throw new UserOpRequestError('factory_not_ours', `initCode factory ${factory} is not the Cofferdam factory of this generation`);
     }
   }
   const { verificationGasLimit, callGasLimit } = unpackGasLimits(op.accountGasLimits);
@@ -219,4 +243,5 @@ export function checkUserOperationPolicy(op: PackedUserOperationWire, policy: Us
   const prefund =
     (verificationGasLimit + callGasLimit + op.preVerificationGas + pm.verificationGasLimit + pm.postOpGasLimit) * maxFeePerGas;
   if (prefund > policy.maxPrefund) throw new UserOpRequestError('prefund_too_high', 'the op would prefund more than the per-op cap');
+  return generation;
 }

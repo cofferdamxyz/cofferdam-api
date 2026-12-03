@@ -8,11 +8,14 @@
  *     Body: `{ entryPoint?, userOp }` — a `PackedUserOperation` signed by the
  *     account's passkey (bigints as decimal strings, bytes as hex; see
  *     `@cofferdam/sdk` `serializeUserOperation`). The Worker checks the policy
- *     in `services/userOp.ts` (our paymaster, our factory, gas and fee caps),
+ *     in `services/userOp.ts` (one listed account generation's EntryPoint,
+ *     paymaster and factory, workspace decision 0114; gas and fee caps),
+ *     refuses `initCode` on a sender that already has code (v0.9 would ignore
+ *     it; the relay keeps one meaning: `initCode` deploys),
  *     simulates `handleOps` from the relayer so a failing op costs nothing,
  *     then runs the execution pre-flight: the same `handleOps` through
  *     `eth_simulateV1`, whose logs say whether the op's own call succeeded
- *     (EntryPoint v0.7 catches a revert inside `account.execute`, so the
+ *     (the EntryPoint catches a revert inside `account.execute`, so the
  *     first simulation passes a bind the registry will refuse; decision 0080,
  *     `services/userOpOutcome.ts`). It then submits with
  *     `RELAYER_PRIVATE_KEY`, waits up to `RECEIPT_WAIT_MS` for the receipt,
@@ -25,6 +28,7 @@
  *     no app ever holds a funded key.
  *
  *     Errors: 400 bad_user_op | bad_entry_point | paymaster_* | factory_not_ours
+ *     | init_code_on_deployed
  *     | gas_limit_exceeded | fee_too_high | prefund_too_high | simulation_failed
  *     (with the EntryPoint's AAxx reason) | execution_reverted (with the
  *     revert's error name; nothing sent), 422 user_op_reverted (mined, and the
@@ -61,7 +65,8 @@ import { base, baseSepolia } from 'viem/chains';
 
 import { getBaseClient, getBaseSepoliaClient, type ChainClient } from '../chain/client.js';
 import { DEFAULT_BASE_SEPOLIA_RPC_URL, chainRpcUrl } from '../chain/chains.js';
-import { BASE_MAINNET_CHAIN_ID, BASE_SEPOLIA_CHAIN_ID, SEPOLIA_DEPLOYMENTS } from '../chain/deployments.js';
+import { BASE_MAINNET_CHAIN_ID, BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
+import { SEPOLIA_GENERATIONS } from '../chain/generations.js';
 import type { Env } from '../env.js';
 import {
   DEFAULT_USER_OP_POLICY,
@@ -96,6 +101,7 @@ export class UserOpSubmitError extends Error {
   constructor(
     readonly code:
       | 'simulation_failed'
+      | 'init_code_on_deployed'
       | 'execution_reverted'
       | 'identity_check_failed'
       | 'fee_too_low'
@@ -149,6 +155,8 @@ export interface AaRouteDeps {
  */
 export interface RelayLane {
   readonly chainId: typeof BASE_SEPOLIA_CHAIN_ID | typeof BASE_MAINNET_CHAIN_ID;
+  /** The EntryPoint of the op's generation: simulated, sent to and read from (workspace decision 0114). */
+  readonly entryPoint: Address;
   readonly rpcUrl: string;
   /** Who signs and sends `handleOps`: a raw key or a CDP account (`services/hotSigner.ts`). */
   readonly signer: SignerSpec;
@@ -163,11 +171,12 @@ export interface RelayLane {
  * picks (`RELAYER_PRIVATE_KEY` by default, a CDP account under `cdp`), nothing
  * added. Null while that signer is not configured.
  */
-export function sepoliaLane(env: Env): RelayLane | null {
+export function sepoliaLane(env: Env, entryPoint: Address = SEPOLIA_GENERATIONS[0]!.entryPoint): RelayLane | null {
   const signer = signerSpecOf(env, 'relayer');
   if (!signer) return null;
   return {
     chainId: BASE_SEPOLIA_CHAIN_ID,
+    entryPoint,
     rpcUrl: env.BASE_SEPOLIA_RPC_URL ?? DEFAULT_BASE_SEPOLIA_RPC_URL,
     signer,
   };
@@ -181,6 +190,8 @@ export function testLane(env: Env, config: TestRelayConfig): RelayLane | null {
   if (!rpcUrl || !signer) return null;
   return {
     chainId: BASE_MAINNET_CHAIN_ID,
+    // The test generation zkp-test-1 pins v0.7 (testRelay.ts).
+    entryPoint: ENTRY_POINT_V07,
     rpcUrl,
     signer,
     identityRegistry: config.registry,
@@ -293,11 +304,12 @@ async function preflightExecution(
   from: Hex,
   data: Hex,
   op: PackedUserOperationWire,
+  entryPoint: Address,
 ): Promise<void> {
   let call;
   try {
     const [block] = await client.simulateBlocks({
-      blocks: [{ calls: [{ account: from, to: ENTRY_POINT_V07, data }] }],
+      blocks: [{ calls: [{ account: from, to: entryPoint, data }] }],
     });
     call = block?.calls[0];
   } catch (err) {
@@ -316,7 +328,7 @@ async function preflightExecution(
     logRelay('aa_simulation_failed', op, { reason, preflight: true });
     throw new UserOpSubmitError('simulation_failed', reason);
   }
-  const outcome = opOutcome((call.logs ?? []) as OutcomeLog[], ENTRY_POINT_V07, op.sender, op.nonce);
+  const outcome = opOutcome((call.logs ?? []) as OutcomeLog[], entryPoint, op.sender, op.nonce);
   if (outcome.status === 'success') return;
   const reason = outcome.status === 'reverted' ? outcome.reason : 'not_executed';
   logRelay('aa_execution_reverted', op, { reason });
@@ -427,10 +439,25 @@ export async function submitUserOperation(
     sendRaw: (raw) => publicClient.sendRawTransaction({ serializedTransaction: raw }),
   });
   if (lane.identityRegistry) await registryPreflight(publicClient, lane.identityRegistry, op);
+  // `initCode` deploys and nothing else: EntryPoint v0.9 ignores it on a sender
+  // that has code (decision 0114 rule 5), and the test lane relaxes its policy
+  // for a deployment, so an existing account never sends one.
+  if (op.initCode !== '0x') {
+    let code: Hex | undefined;
+    try {
+      code = await publicClient.getCode({ address: op.sender });
+    } catch (err) {
+      throw new UserOpSubmitError('preflight_unavailable', revertReason(err));
+    }
+    if (code && code !== '0x') {
+      logRelay('aa_init_code_on_deployed', op, {});
+      throw new UserOpSubmitError('init_code_on_deployed', 'the sender is deployed: send the op without initCode');
+    }
+  }
   let request;
   try {
     ({ request } = await publicClient.simulateContract({
-      address: ENTRY_POINT_V07,
+      address: lane.entryPoint,
       abi: ENTRY_POINT_ABI,
       functionName: 'handleOps',
       args: [[op], relayer.address],
@@ -443,7 +470,7 @@ export async function submitUserOperation(
   }
   const data = encodeFunctionData({ abi: request.abi, functionName: request.functionName, args: request.args });
   if (lane.opPaysL1) await l1FeePreflight(publicClient, op, data);
-  await preflightExecution(publicClient, relayer.address, data, op);
+  await preflightExecution(publicClient, relayer.address, data, op, lane.entryPoint);
   await admit();
   // The key's daily budget (decision 0090 item 11): refused only at the hard
   // stop, set well above normal use; counted per signer and chain.
@@ -497,7 +524,7 @@ export async function submitUserOperation(
     logRelay('aa_handle_ops_reverted', op, { txHash });
     return { txHash, receipt: 'unknown' };
   }
-  const outcome = opOutcome(receipt.logs as OutcomeLog[], ENTRY_POINT_V07, op.sender, op.nonce);
+  const outcome = opOutcome(receipt.logs as OutcomeLog[], lane.entryPoint, op.sender, op.nonce);
   if (outcome.status === 'success') return { txHash, receipt: 'success' };
   const reason = outcome.status === 'reverted' ? outcome.reason : 'not_executed';
   logRelay('aa_user_op_reverted', op, { txHash, reason });
@@ -507,6 +534,7 @@ export async function submitUserOperation(
 /** The answer's status per submission failure. */
 const SUBMIT_STATUS = {
   simulation_failed: 400,
+  init_code_on_deployed: 400,
   execution_reverted: 400,
   identity_check_failed: 400,
   fee_too_low: 400,
@@ -544,10 +572,18 @@ export function createAaRoutes(deps: AaRouteDeps) {
       return c.json({ ok: false, error: 'rate_limited', message: 'too many requests from this network; retry shortly' }, 429);
     }
     let parsed;
+    let entryPoint: Address = ENTRY_POINT_V07;
     try {
       parsed = parseUserOperationBody(body);
-      if (config) checkTestRelayPolicy(parsed.userOp, config);
-      else checkUserOperationPolicy(parsed.userOp, deps.policy);
+      if (config) {
+        // The test generation zkp-test-1 pins v0.7.
+        if (parsed.entryPoint && parsed.entryPoint !== ENTRY_POINT_V07) {
+          throw new UserOpRequestError('bad_entry_point', `the mainnet test relay serves EntryPoint v0.7 (${ENTRY_POINT_V07}) only`);
+        }
+        checkTestRelayPolicy(parsed.userOp, config);
+      } else {
+        entryPoint = checkUserOperationPolicy(parsed.userOp, deps.policy, parsed.entryPoint).entryPoint;
+      }
     } catch (err) {
       if (err instanceof UserOpRequestError) {
         // On the mainnet test lane, one line per op its policy refuses, by
@@ -568,7 +604,7 @@ export function createAaRoutes(deps: AaRouteDeps) {
       }
       lane = test;
     } else {
-      const sepolia = sepoliaLane(c.env);
+      const sepolia = sepoliaLane(c.env, entryPoint);
       if (!sepolia) {
         return c.json({ ok: false, error: 'relayer_not_configured', message: signerMissing(c.env, 'relayer') }, 503);
       }
@@ -604,7 +640,7 @@ export function createAaRoutes(deps: AaRouteDeps) {
         }
       };
       const { txHash, receipt } = await deps.submit(c.env, parsed.userOp, admit, lane, defer);
-      return c.json({ ok: true, txHash, entryPoint: parsed.entryPoint, chainId: lane.chainId, receipt }, 202);
+      return c.json({ ok: true, txHash, entryPoint: lane.entryPoint, chainId: lane.chainId, receipt }, 202);
     } catch (err) {
       if (err instanceof UserOpSubmitError) {
         const status = SUBMIT_STATUS[err.code];
@@ -621,10 +657,6 @@ export function createAaRoutes(deps: AaRouteDeps) {
 }
 
 export const aaRoutes = createAaRoutes({
-  policy: {
-    ...DEFAULT_USER_OP_POLICY,
-    paymaster: SEPOLIA_DEPLOYMENTS.CofferdamPaymaster.address,
-    factory: SEPOLIA_DEPLOYMENTS.CofferdamAccountFactory4337.address,
-  },
+  policy: { ...DEFAULT_USER_OP_POLICY, generations: SEPOLIA_GENERATIONS },
   submit: (env, op, admit, lane, defer) => submitUserOperation(env, op, admit, RECEIPT_WAIT_MS, lane, defer),
 });
