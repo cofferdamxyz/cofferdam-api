@@ -34,7 +34,9 @@
  *     revert's error name; nothing sent), 422 user_op_reverted (mined, and the
  *     op's call reverted; with `txHash` and the error name), 429 rate_limited
  *     (the relay's limits, or the node refused every send as rate-limited:
- *     nothing was sent), 503 relayer_not_configured | preflight_unavailable
+ *     nothing was sent), 403 not_test_account (the mainnet test lane) |
+ *     relay_refused (every send refused with nothing taken: CDP's policy, or the
+ *     node's answer when the gas estimate passed), 503 relayer_not_configured | preflight_unavailable
  *     (the node cannot run `eth_simulateV1`), 502 relay_failed (the send may
  *     have reached the node).
  *
