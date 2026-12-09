@@ -142,7 +142,7 @@ describe('planEscoImport', () => {
     expect(line).toEqual({
       id: label.labelId,
       values: [0, 0.333333, 0.666667, 1],
-      metadata: { token: 'pos:ship-engineer', kind: 'pos', lang: 'en', label: 'ship engineer', source: 'esco', isco: '9990' },
+      metadata: { token: 'pos:ship-engineer', kind: 'pos', lang: 'en', label: 'ship engineer', source: 'esco', label_kind: 'preferred', state: 'active', isco: '9990' },
     });
   });
 });

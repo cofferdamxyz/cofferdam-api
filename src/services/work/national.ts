@@ -91,6 +91,8 @@ export function nationalVectorLine(label: NationalLabel, token: RegistryToken, v
     source: token.source,
     region: label.region,
     layer: label.source.split(':')[0] ?? label.source,
+    label_kind: label.kind,
+    state: 'active',
     ...(token.iscoCode ? { isco: token.iscoCode } : {}),
   };
   return JSON.stringify({ id: label.labelId, values: values.map((v) => Math.round(v * 1e6) / 1e6), metadata });

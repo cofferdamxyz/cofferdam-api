@@ -509,7 +509,7 @@ describe('the layer in the registry', () => {
     expect(line).toEqual({
       id: label.labelId,
       values: [0.123457, -0.5],
-      metadata: { token: label.token, kind: 'pos', lang: 'en', label: 'Sprinkler System Installer', source: 'esco', region: 'us', layer: 'onet', isco: '9990' },
+      metadata: { token: label.token, kind: 'pos', lang: 'en', label: 'Sprinkler System Installer', source: 'esco', region: 'us', layer: 'onet', label_kind: 'alternative', state: 'active', isco: '9990' },
     });
   });
 });

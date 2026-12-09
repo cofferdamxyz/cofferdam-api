@@ -302,6 +302,9 @@ export function vectorLine(label: RegistryLabel, token: RegistryToken, values: n
     lang: label.lang,
     label: label.label.slice(0, LABEL_META_MAX),
     source: token.source,
+    // The label's kind and state (workspace decision 0119): what a τ_auto take may read without a model.
+    label_kind: label.kind,
+    state: 'active',
     ...(token.iscoCode ? { isco: token.iscoCode } : {}),
   };
   return JSON.stringify({ id: label.labelId, values: values.map((v) => Math.round(v * 1e6) / 1e6), metadata });

@@ -83,6 +83,13 @@
  * certificate stays unmatched. A certificate claim reads no market
  * (`listings.ts` `claimSnapInput`).
  *
+ * The Cofferdam layer (workspace decision 0119, `layer.ts`) adds generated
+ * and corrected labels, and a state over any label. Such a label, or one
+ * marked ambiguous, brings its token in as a candidate and never decides
+ * without a model: the exact-label shortcut and the pivot's English lists
+ * leave it out, a τ_auto take never counts it, and a decision it routed names
+ * it. A withdrawn label is out of both.
+ *
  * No model ever writes an ESCO or ISCO code: those come only from the ESCO
  * export (`esco.ts`). Clef answers which of the candidates it was shown, by
  * key. Every decision past the exact-label shortcut is recorded
@@ -165,12 +172,87 @@ export function labelLangs(lang: string): string[] {
   return lang === 'en' ? ['en'] : [lang, 'en'];
 }
 
-/** A label's id, which is its vector's id: stable for (token, language, label), 44 characters. */
-export async function labelIdOf(token: string, lang: string, norm: string): Promise<string> {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${token}\u0000${lang}\u0000${norm}`)));
+/**
+ * A label's id, which is its vector's id: stable for (token, language, label), 44 characters. The Cofferdam layer's
+ * labels (decision 0119) pass their `space`, `generated` or `correction:<change id>`, so one never takes the id of
+ * ESCO's, a national layer's or an observed label of the same words, and a withdrawal or a revert never reaches those.
+ */
+export async function labelIdOf(token: string, lang: string, norm: string, space?: 'generated' | `correction:${string}`): Promise<string> {
+  const key = `${token}\u0000${lang}\u0000${norm}${space ? `\u0000${space}` : ''}`;
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)));
   let b64 = '';
   for (const b of bytes) b64 += String.fromCharCode(b);
   return `l${btoa(b64).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+}
+
+// ── Labels that may decide (workspace decision 0119) ───────────────────────
+
+/**
+ * A label's state (`registry_label_states`, migration 0004, an overlay over any
+ * label, ESCO's own included; no row is active): `ambiguous` keeps it as a
+ * candidate in retrieval that never decides without a model, `withdrawn` takes
+ * it out of the exact-label shortcut and the index.
+ */
+export const LABEL_STATES = ['active', 'ambiguous', 'withdrawn'] as const;
+export type LabelState = (typeof LABEL_STATES)[number];
+
+/**
+ * The Cofferdam layer's own labels (decision 0119, ruling 5): a generated
+ * label (source `generated:<layer version>:<batch>`, vector metadata `layer:
+ * 'generated'`) and a corrected one (`correction:<change id>`, `layer:
+ * 'correction'`). Never preferred and never deciding without a model: they
+ * feed retrieval only.
+ */
+export const LAYER_SOURCE_PREFIXES = ['generated:', 'correction:'] as const;
+export const LAYER_VECTOR_LAYERS: ReadonlySet<string> = new Set(['generated', 'correction']);
+
+/** Whether a label's source is the Cofferdam layer's (`LAYER_SOURCE_PREFIXES`). */
+export function isLayerSource(source: string | null | undefined): boolean {
+  return typeof source === 'string' && LAYER_SOURCE_PREFIXES.some((p) => source.startsWith(p));
+}
+
+/**
+ * The labels the exact-label shortcut and the pivot's English lists may read,
+ * as SQL over `registry_labels l`: not the layer's own, and not marked
+ * ambiguous or withdrawn. Every one of them was a deciding label before
+ * migration 0004, so nothing loaded before it changes.
+ */
+const NOT_LAYER_SQL = `(l.source IS NULL OR (${LAYER_SOURCE_PREFIXES.map((p) => `l.source NOT LIKE '${p}%'`).join(' AND ')}))`;
+const DECIDING_LABEL_SQL = `${NOT_LAYER_SQL}
+           AND NOT EXISTS (SELECT 1 FROM registry_label_states s WHERE s.label_id = l.label_id AND s.state <> 'active')`;
+/** Every label but a withdrawn one: what a mint must not copy (a layer or ambiguous label still holds its words). */
+const HELD_LABEL_SQL = `NOT EXISTS (SELECT 1 FROM registry_label_states s WHERE s.label_id = l.label_id AND s.state = 'withdrawn')`;
+
+/**
+ * Whether the database has migration 0004's state overlay. A plane deployed before the migration is applied
+ * reads no state (no label can have one then) rather than failing every snap; once seen, it is remembered for the
+ * isolate, and a miss is asked again after a minute.
+ */
+const overlaySeen = new WeakMap<D1Database, { has: boolean; at: number }>();
+async function hasStateOverlay(db: D1Database): Promise<boolean> {
+  const seen = overlaySeen.get(db);
+  if (seen && (seen.has || Date.now() - seen.at < 60_000)) return seen.has;
+  const row = await db.prepare(`SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'registry_label_states'`).first<{ ok: number }>();
+  overlaySeen.set(db, { has: !!row, at: Date.now() });
+  return !!row;
+}
+
+/**
+ * Whether a label's vector may take its token at τ_auto, read from its
+ * metadata: not a layer label (`layer` generated or correction) and not
+ * marked (`state` other than active). A vector loaded before the fields
+ * existed carries neither and decides as before.
+ */
+export function vectorMayDecide(metadata: Record<string, unknown> | undefined): boolean {
+  const layer = metadata?.layer;
+  const state = metadata?.state;
+  if (typeof layer === 'string' && LAYER_VECTOR_LAYERS.has(layer)) return false;
+  return state === undefined || state === 'active';
+}
+
+/** Whether a label's vector is still a candidate at all: a withdrawn one is not, though its vector has not been deleted yet. */
+export function vectorInRetrieval(metadata: Record<string, unknown> | undefined): boolean {
+  return metadata?.state !== 'withdrawn';
 }
 
 // ── The store (D1) ──────────────────────────────────────────────────────────
@@ -186,7 +268,7 @@ export interface SnapRecord {
   score: number | null;
   probability: number | null;
   /** The nearest candidates with their cosines, then the English pivot's token when the band showed it after them (with the English name, no cosine). */
-  candidates: ({ token: string; score: number } | { token: string; pivot: string })[];
+  candidates: ({ token: string; score: number; via?: string } | { token: string; pivot: string })[];
   model: string | null;
   at: number;
 }
@@ -198,7 +280,7 @@ export interface RegistryStore {
    * languages holds it, the tokens that hold it there only as an observed
    * alias are left out.
    */
-  tokensByLabel(norm: string, kind: TokenKind, langs?: readonly string[], labelKinds?: readonly LabelKind[]): Promise<RegistryToken[]>;
+  tokensByLabel(norm: string, kind: TokenKind, langs?: readonly string[], labelKinds?: readonly LabelKind[], opts?: { held?: boolean }): Promise<RegistryToken[]>;
   /**
    * The tokens of the kind whose curated English labels (never an observed alias) hold any of these words as whole
    * words, the most words first, then the shorter label, with that label: at most `limit`, merges followed. The
@@ -274,13 +356,19 @@ export class D1RegistryStore implements RegistryStore {
     return out;
   }
 
-  async tokensByLabel(norm: string, kind: TokenKind, langs?: readonly string[], labelKinds?: readonly LabelKind[]): Promise<RegistryToken[]> {
+  /**
+   * Only labels that may decide (decision 0119: not the layer's own, not ambiguous or withdrawn); with `held`, every
+   * label but a withdrawn one, for a mint's check that no label holds the words already.
+   */
+  async tokensByLabel(norm: string, kind: TokenKind, langs?: readonly string[], labelKinds?: readonly LabelKind[], opts: { held?: boolean } = {}): Promise<RegistryToken[]> {
     if ((langs && !langs.length) || (labelKinds && !labelKinds.length)) return [];
+    const overlay = await hasStateOverlay(this.db);
+    const which = opts.held ? (overlay ? HELD_LABEL_SQL : 'true') : overlay ? DECIDING_LABEL_SQL : NOT_LAYER_SQL;
     // `observed` is 1 for a token that holds the label, in the languages read, only as an alias a snap observed.
     const { results } = await this.db
       .prepare(
         `SELECT t.token, MIN(l.kind = 'observed') AS observed FROM registry_labels l JOIN registry_tokens t ON t.token = l.token
-         WHERE l.label_norm = ? AND t.kind = ?${langs ? ` AND l.lang IN (${langs.map(() => '?').join(', ')})` : ''}${
+         WHERE l.label_norm = ? AND t.kind = ? AND ${which}${langs ? ` AND l.lang IN (${langs.map(() => '?').join(', ')})` : ''}${
            labelKinds ? ` AND l.kind IN (${labelKinds.map(() => '?').join(', ')})` : ''
          } GROUP BY t.token`,
       )
@@ -299,10 +387,11 @@ export class D1RegistryStore implements RegistryStore {
     if (!unique.length || limit < 1) return [];
     // Whole words of the folded label: the label padded with spaces holds " word ".
     const like = unique.map(() => `(' ' || l.label_norm || ' ' LIKE ?)`);
+    const deciding = (await hasStateOverlay(this.db)) ? DECIDING_LABEL_SQL : NOT_LAYER_SQL;
     const { results } = await this.db
       .prepare(
         `SELECT l.token, l.label, ${like.join(' + ')} AS hits FROM registry_labels l JOIN registry_tokens t ON t.token = l.token
-         WHERE l.lang = 'en' AND l.kind <> 'observed' AND t.kind = ? AND t.status <> 'merged' AND (${like.join(' OR ')})
+         WHERE l.lang = 'en' AND l.kind <> 'observed' AND ${deciding} AND t.kind = ? AND t.status <> 'merged' AND (${like.join(' OR ')})
          ORDER BY hits DESC, length(l.label) ASC, l.label ASC, l.token ASC LIMIT ?`,
       )
       .bind(...unique.map((w) => `% ${w} %`), kind, ...unique.map((w) => `% ${w} %`), limit * 20)
@@ -783,9 +872,17 @@ export interface Candidate {
   score: number;
   /**
    * With the languages `candidatesFor` was given: the best score through one
-   * of the nearest labels in them, null when none of those is.
+   * of the nearest labels in them that may decide (`vectorMayDecide`), null
+   * when none of those is.
    */
   scoped?: number | null;
+  /**
+   * The matched label's id when it is the Cofferdam layer's own (generated or
+   * corrected) or marked ambiguous: recorded with the decision, so a decision
+   * that label routed can be found and snapped again after a withdrawal
+   * (decision 0119, ruling 5).
+   */
+  via?: string;
 }
 
 /** The English pivot as a snap read it (`work-pivot`). */
@@ -1242,7 +1339,7 @@ async function fallbackFind(
   const own = await pivotToken(deps.store, kind, english, ['preferred']);
   if (own) return { token: own, english, via: 'title' };
   // A title another label holds (an alternative label, a hidden one) is no new token's to take: a mint would copy it.
-  const held = (await deps.store.tokensByLabel(labelNorm(english), kind, ['en'])).length > 0;
+  const held = (await deps.store.tokensByLabel(labelNorm(english), kind, ['en'], undefined, { held: true })).length > 0;
   const words = labelNorm(english)
     .split(' ')
     .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
@@ -1304,8 +1401,9 @@ export async function requestFallback(
  * language and, for a national layer's label, its region, from the vector.
  */
 export async function candidatesFor(deps: Pick<RegistryDeps, 'store' | 'index'>, kind: TokenKind, vector: number[], langs?: readonly string[]): Promise<Candidate[]> {
-  const matches = await deps.index.query(vector, { topK: 20, filter: { kind } });
-  const inLangs = (m: IndexMatch) => langs !== undefined && typeof m.metadata?.lang === 'string' && langs.includes(m.metadata.lang);
+  const matches = (await deps.index.query(vector, { topK: 20, filter: { kind } })).filter((m) => vectorInRetrieval(m.metadata));
+  // A layer label or an ambiguous one brings its token in, but never counts toward a τ_auto take.
+  const inLangs = (m: IndexMatch) => langs !== undefined && typeof m.metadata?.lang === 'string' && langs.includes(m.metadata.lang) && vectorMayDecide(m.metadata);
   const best = new Map<string, IndexMatch>();
   const scoped = new Map<string, number>();
   for (const m of matches) {
@@ -1333,6 +1431,7 @@ export async function candidatesFor(deps: Pick<RegistryDeps, 'store' | 'index'>,
       matchedLang: typeof m.metadata?.lang === 'string' ? m.metadata.lang : null,
       matchedRegion: typeof m.metadata?.region === 'string' ? m.metadata.region : null,
       score: m.score,
+      ...(vectorMayDecide(m.metadata) ? {} : { via: m.id }),
     });
   }
   if (langs) for (const c of out.values()) c.scoped = scopedLive.get(c.token) ?? null;
@@ -1381,7 +1480,7 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
       score: r.score,
       probability: r.probability,
       candidates: [
-        ...r.candidates.map((c) => ({ token: c.token, score: Math.round(c.score * 1e4) / 1e4 })),
+        ...r.candidates.map((c) => ({ token: c.token, score: Math.round(c.score * 1e4) / 1e4, ...(c.via ? { via: c.via } : {}) })),
         ...(seen?.added && seen.token ? [{ token: seen.token, pivot: seen.english }] : []),
       ],
       model,
@@ -1391,8 +1490,12 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
   };
   // A worker's string becomes an alias of the token it snapped to. A hirer's words never do: a phrase that leaves a
   // licence's state open ("licensed electrician") would otherwise decide a state-bound licence for every worker's claim.
-  const observe = async (token: string) => {
+  // A token only a layer label or an ambiguous one brought in (`Candidate.via`) is not observed: the alias would
+  // decide by label from then on, and outlive the label's withdrawal (decision 0119, ruling 5).
+  let shown: Candidate[] = [];
+  const observe = async (token: string, throughDecidingLabel = false) => {
     if (input.mint === false) return;
+    if (!throughDecidingLabel && shown.some((c) => c.token === token && c.via)) return;
     await deps.store.addLabels([{ labelId: await labelIdOf(token, input.lang, norm), token, lang: input.lang, label: raw, labelNorm: norm, kind: 'observed', embedded: false }], at);
   };
 
@@ -1432,6 +1535,7 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
     queryModel = embedding.call.model;
   }
   const candidates = (await candidatesFor(deps, input.kind, vector, langs)).slice(0, ADJUDICATION_CANDIDATES);
+  shown = candidates;
   const top = candidates[0];
 
   // Without a model only through a label the shortcut would read: bge-m3 puts
@@ -1440,7 +1544,8 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
   // at τ_auto. The best token is taken when one of its labels in those
   // languages is at τ_auto; when only another language's is, Clef decides, as in the band.
   if (top && top.scoped != null && top.scoped >= tau.auto) {
-    await observe(top.token);
+    // A τ_auto take is always through a label that may decide (`scoped`), whatever matched best.
+    await observe(top.token, true);
     // Named by the model that made the query vector: the pin for a phone's, the stand-in for the plane's (decision 0084).
     return record({ decision: 'auto', token: top.token, labelEn: top.labelEn, specialization: false, score: top.score, probability: null, candidates }, queryModel);
   }
@@ -1565,9 +1670,9 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
   };
   const vectors: IndexVector[] = [];
   const pivotVector = docVector(0);
-  if (pivotVector) vectors.push({ id: labels[0]!.labelId, values: pivotVector.values, metadata: { token, kind: input.kind, lang: 'en', label: english, source: 'emergent', model: pivotVector.model } });
+  if (pivotVector) vectors.push({ id: labels[0]!.labelId, values: pivotVector.values, metadata: { token, kind: input.kind, lang: 'en', label: english, source: 'emergent', label_kind: 'preferred', state: 'active', model: pivotVector.model } });
   const rawVector = labels[1] ? docVector(1) : undefined;
-  if (labels[1] && rawVector) vectors.push({ id: labels[1].labelId, values: rawVector.values, metadata: { token, kind: input.kind, lang: input.lang, label: raw, source: 'emergent', model: rawVector.model } });
+  if (labels[1] && rawVector) vectors.push({ id: labels[1].labelId, values: rawVector.values, metadata: { token, kind: input.kind, lang: input.lang, label: raw, source: 'emergent', label_kind: 'observed', state: 'active', model: rawVector.model } });
   // A label is marked embedded only once its vector is in: one whose document
   // call failed stays at embedded = 0, where the exact-label shortcut still
   // finds it and no vector holds it (nothing embeds it later yet).
