@@ -108,6 +108,7 @@ export class UserOpSubmitError extends Error {
       | 'pre_verification_gas_too_low'
       | 'preflight_unavailable'
       | 'relay_failed'
+      | 'relay_refused'
       | 'rate_limited'
       | 'budget_exhausted'
       | 'user_op_reverted',
@@ -498,6 +499,12 @@ export async function submitUserOperation(
     if (err instanceof SendRefusedError && err.rateLimited) {
       throw new UserOpSubmitError('rate_limited', "Base's node is busy and nothing was sent; retry shortly");
     }
+    // Refused for good on every attempt with nothing taken (CDP's policy or another 4xx; a node's "insufficient
+    // funds"): a 4xx too, so no client, older SDKs included, waits two minutes for an op that was never sent.
+    // The Pixel's first v0.9 deploy of 2026-12-09 stayed on "Deploying" behind a CDP 403 answered as 502.
+    if (err instanceof SendRefusedError && err.nothingSent) {
+      throw new UserOpSubmitError('relay_refused', `the relayer could not send this op and nothing was sent: ${revertReason(err)}`);
+    }
     throw new UserOpSubmitError('relay_failed', revertReason(err));
   }
 
@@ -544,6 +551,7 @@ const SUBMIT_STATUS = {
   user_op_reverted: 422,
   rate_limited: 429,
   relay_failed: 502,
+  relay_refused: 403,
   budget_exhausted: 503,
   preflight_unavailable: 503,
 } as const satisfies Record<UserOpSubmitError['code'], number>;

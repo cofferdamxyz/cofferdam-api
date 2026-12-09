@@ -116,11 +116,15 @@ describe('submitUserOperation with the op nonce a bigint', () => {
     ]);
   });
 
-  it("answers relay_failed with the node's own error once the send is refused for good", async () => {
+  it("answers relay_refused, nothing sent, with the node's own error once the node refuses for good", async () => {
     chain.sendRawTransaction.mockRejectedValue(nodeError('insufficient funds for gas * price + value'));
     const failure = submitUserOperation(env, op);
     await expect(failure).rejects.toBeInstanceOf(UserOpSubmitError);
-    await expect(failure).rejects.toMatchObject({ code: 'relay_failed', message: 'insufficient funds for gas * price + value' });
+    await expect(failure).rejects.toMatchObject({
+      code: 'relay_refused',
+      message: 'the relayer could not send this op and nothing was sent: insufficient funds for gas * price + value',
+    });
+    expect(chain.waitForTransactionReceipt).not.toHaveBeenCalled();
     expect(logged()).toMatchObject([{ event: 'aa_send_refused', nonce: '26', class: 'fatal' }]);
   });
 
@@ -138,6 +142,11 @@ describe('submitUserOperation with the op nonce a bigint', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("answers relay_failed when the node's refusal is one nobody has read (it may have taken the bytes)", async () => {
+    chain.sendRawTransaction.mockRejectedValue(nodeError('execution aborted (some answer no rule names)'));
+    expect(await submitUserOperation(env, op).catch((e: unknown) => e)).toMatchObject({ code: 'relay_failed' });
   });
 
   it('answers relay_failed when a refused attempt may have reached the node', async () => {

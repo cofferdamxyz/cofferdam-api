@@ -301,7 +301,7 @@ describe('/v1/aa/user-operation logs (a bind is an op of the account itself)', (
 
   it('a refused send, a failed simulation and an unavailable pre-flight log no part of the op', async () => {
     chain.sendRawTransaction.mockRejectedValue(Object.assign(new Error('HTTP request failed.'), { details: 'insufficient funds for gas * price + value' }));
-    expect((await post()).status).toBe(502);
+    expect((await post()).status).toBe(403);
     chain.simulateContract.mockRejectedValue(new BaseError('execution reverted'));
     expect((await post()).status).toBe(400);
     chain.simulateContract.mockReset();
