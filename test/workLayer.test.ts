@@ -84,7 +84,7 @@ const clefMatch = (choice: string, p: number) => ({
   usage: { input_tokens: 180 },
 });
 
-async function correct(layer: D1LayerStore, label: string, tok: string, account: string, opts: { region?: string; tier?: 'high' | 'partner'; proposed?: string | null } = {}) {
+async function correct(layer: D1LayerStore, label: string, tok: string, account: string, opts: { region?: string; tier?: 'bound' | 'unbound'; proposed?: string | null } = {}) {
   const norm = labelNorm(label);
   return layer.recordCorrection({
     label,
@@ -93,7 +93,7 @@ async function correct(layer: D1LayerStore, label: string, tok: string, account:
     kind: 'pos',
     token: tok,
     proposed: opts.proposed === undefined ? 'pos:carpet-fitter' : opts.proposed,
-    tier: opts.tier ?? 'high',
+    tier: opts.tier ?? 'bound',
     source: 'cv_review',
     mark: await correctionMark(KEY, account, norm, 'pt', 'pos'),
     at: NOW,
@@ -170,17 +170,17 @@ describe('corrections (decision 0075)', () => {
     await expect(correctionMark('short', '0xabc', 'encanador', 'pt', 'pos')).rejects.toThrow(/32/);
   });
 
-  it('counts a worker once per string, moves a changed mind, and keeps Partner-tier apart', async () => {
+  it('counts a worker once per string, moves a changed mind, and keeps unbound accounts apart', async () => {
     const { layer, db } = await world();
     await correct(layer, 'Encanador', 'pos:plumber', '0x1');
     await correct(layer, 'encanador ', 'pos:plumber', '0x1');
-    await correct(layer, 'Encanador', 'pos:plumber', '0x2', { tier: 'partner' });
-    const rows = () => db.sqlite.prepare('SELECT token, workers, partners FROM registry_corrections ORDER BY token').all();
-    expect(rows()).toEqual([{ token: 'pos:plumber', workers: 1, partners: 1 }]);
+    await correct(layer, 'Encanador', 'pos:plumber', '0x2', { tier: 'unbound' });
+    const rows = () => db.sqlite.prepare('SELECT token, workers, unbound FROM registry_corrections ORDER BY token').all();
+    expect(rows()).toEqual([{ token: 'pos:plumber', workers: 1, unbound: 1 }]);
     expect((await correct(layer, 'Encanador', 'pos:welder', '0x1')).moved).toBe(true);
     expect(rows()).toEqual([
-      { token: 'pos:plumber', workers: 0, partners: 1 },
-      { token: 'pos:welder', workers: 1, partners: 0 },
+      { token: 'pos:plumber', workers: 0, unbound: 1 },
+      { token: 'pos:welder', workers: 1, unbound: 0 },
     ]);
     // Nothing of the account is kept, and times are days, so one review's marks cannot be joined by time.
     expect(JSON.stringify(db.sqlite.prepare('SELECT * FROM registry_correction_marks').all())).not.toMatch(/0x1/);
@@ -195,7 +195,7 @@ describe('corrections (decision 0075)', () => {
       lang: 'pt',
       country: 'br',
       kind: 'pos',
-      tallies: tallies.map(([t, w]) => ({ token: t, workers: w, partners: 0 })),
+      tallies: tallies.map(([t, w]) => ({ token: t, workers: w, unbound: 0 })),
       proposed: [],
     });
     expect(eligibleCorrection(group([['pos:plumber', LAYER_MIN_WORKERS - 1]]))).toBeNull();
@@ -247,7 +247,7 @@ describe('corrections to proposals (decision 0119 rule 6)', () => {
     expect(p).toMatchObject({ change: 'add_label', status: 'proposed', token: 'pos:plumber', proposedToken: 'pos:carpet-fitter', region: 'br', probability: 0.86 });
     // The carpet fitter's observed alias holds the string: the exact check fails and says who holds it.
     expect(p.checks).toMatchObject({ exact: { pass: false, own: false, holders: [{ token: 'pos:carpet-fitter', kind: 'observed' }] }, nearest: { pass: true, otherToken: 'pos:carpet-fitter' }, placement: 'offline' });
-    expect(p.counts).toMatchObject({ workers: 5, total: 5, partners: 0 });
+    expect(p.counts).toMatchObject({ workers: 5, total: 5, unbound: 0 });
     // Clef read the string, both tokens and the label that decided; no account.
     const state = (calls.find((c) => c.op === 'work-adjudicate')!.input as { state: string }).state;
     expect(state).toContain('"Encanador"');

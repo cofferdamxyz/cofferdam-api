@@ -394,14 +394,18 @@
   // WORK_PSEUDONYM_KEY (set 2026-10-24): the HMAC key of the account's Work
   // pseudonym. Rotating it changes every pseudonym, and no listing can be
   // re-keyed in place, so a rotation takes every listing down first and the
-  // phones publish again.
+  // phones publish again. POST /v1/work/corrections (workspace decision 0075)
+  // needs the secret WORK_CORRECTION_KEY (not set: the founder's) and
+  // migration 0004 on cofferdam-work; it answers 503 without either.
   //
   // "remote": true (the founder, 2026-10-24): wrangler dev, which the app on a
   // device tests against, reaches these live resources, since Vectorize has
   // no local mode. So a local run reads and writes the deployed plane's
   // registry and listings: a listing published from wrangler dev is a real
   // listing, and .dev.vars needs the deployed WORK_PSEUDONYM_KEY, or it lands
-  // under a pseudonym the deployed Worker never derives.
+  // under a pseudonym the deployed Worker never derives. A correction sent to
+  // wrangler dev is a real correction too, counted under .dev.vars'
+  // WORK_CORRECTION_KEY: a test key there counts every worker again.
   // ─────────────────────────────────────────────────────────────────
   "d1_databases": [
     { "binding": "WORK_DB", "database_name": "cofferdam-work", "database_id": "bcaf84d1-c870-4e4e-85e9-6b0dd822ecd5", "migrations_dir": "migrations/work", "remote": true },

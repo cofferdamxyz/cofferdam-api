@@ -417,6 +417,19 @@ export interface Env {
    * does that yet. Never swap it quietly.
    */
   WORK_PSEUDONYM_KEY?: string;
+  /**
+   * The key of a worker correction's mark (workspace decision 0075 rule 2;
+   * `services/work/layer.ts` `correctionMark`): HMAC-SHA-256 of the account's
+   * root and the string, so one worker counts once per string and no two
+   * strings of one worker can be linked. A secret of its own, never
+   * `WORK_PSEUDONYM_KEY`, at least 32 characters (`openssl rand -base64 32`),
+   * set by the founder with `wrangler secret put WORK_CORRECTION_KEY`. Unset or
+   * shorter, `POST /v1/work/corrections` answers 503
+   * `correction_key_unprovisioned`. Rotating it restarts the dedupe: every
+   * worker can count once more on every string, so rotate only with the
+   * corrections table emptied or the proposals paused.
+   */
+  WORK_CORRECTION_KEY?: string;
   /** `/v1/work/*` and `/v1/jobs/*`: a global brake per route family, and per account after the gate passes. */
   WORK_RL?: RateLimit;
   /** `/v1/work/*` and `/v1/jobs/*`: a generous per-IP ceiling before the gate. */

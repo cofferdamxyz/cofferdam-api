@@ -148,6 +148,12 @@ export interface Admission<T> {
    * admits a request with no token.
    */
   chainId: number;
+  /**
+   * Whether a session was checked. False only when development admits a
+   * request with no token, for any account the body names: a route that
+   * writes on that account's behalf to a shared store refuses it.
+   */
+  verified: boolean;
 }
 
 export interface ModelAdmission<T> extends Admission<T> {
@@ -185,7 +191,7 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
   }
 
   /** The session pinned to the account, then an active High on it: the session's chain when the caller may go on. */
-  async function gate(c: WorkContext, account: Address): Promise<Response | { chainId: number }> {
+  async function gate(c: WorkContext, account: Address): Promise<Response | { chainId: number; verified: boolean }> {
     const result = await checkSession(
       {
         env: c.env,
@@ -203,7 +209,7 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
       },
     );
     if (isRefusal(result)) {
-      if (result.body.error === 'attestation_required' && c.env.ENVIRONMENT === 'development') return { chainId: BASE_SEPOLIA_CHAIN_ID };
+      if (result.body.error === 'attestation_required' && c.env.ENVIRONMENT === 'development') return { chainId: BASE_SEPOLIA_CHAIN_ID, verified: false };
       return c.json(result.body, result.status);
     }
     const check = await authority(c.env, result.session);
@@ -220,7 +226,7 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
     // The pseudonym and the meter key on the account's root (workspace decision 0114).
     const moved = await rootRefusal(c.env, account);
     if (moved) return c.json(moved.body, moved.status);
-    return { chainId: result.session.chainId };
+    return { chainId: result.session.chainId, verified: true };
   }
 
   /** The global brake and the account's cap, before any model call. An unreadable meter lets the call through. */
@@ -279,7 +285,7 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
     if (await overLimit(c.env.WORK_RL, `${keys.account}${account.toLowerCase()}`)) {
       return c.json({ ok: false, error: 'rate_limited', message: 'slow down a little; retry shortly' }, 429);
     }
-    return { account, input, chainId: gated.chainId };
+    return { account, input, chainId: gated.chainId, verified: gated.verified };
   }
 
   return {

@@ -18,14 +18,16 @@ CREATE TABLE registry_corrections (
   kind TEXT NOT NULL CHECK (kind IN ('pos', 'skill', 'cert')),
   -- The token the worker confirmed or chose: always one the registry holds.
   token TEXT NOT NULL REFERENCES registry_tokens (token),
-  -- Distinct passport-bound (High tier) workers, the only ones that count; Partner-tier
-  -- workers are kept apart and shown in the split only (decision 0119, ruling 2).
+  -- Distinct passport-bound workers, the only ones that count; accounts with no passport
+  -- are kept apart and shown in the split only (decisions 0075 rule 2, 0119 ruling 2).
   workers INTEGER NOT NULL DEFAULT 0,
-  partners INTEGER NOT NULL DEFAULT 0,
+  unbound INTEGER NOT NULL DEFAULT 0,
   first_at INTEGER NOT NULL,
   last_at INTEGER NOT NULL,
   UNIQUE (label_norm, lang, region, kind, token)
-);
+-- WITHOUT ROWID, here and on the marks: rows are kept in key order (a hash), so no
+-- rowid records the order of writes, which would join one review's strings again.
+) WITHOUT ROWID;
 CREATE INDEX registry_corrections_string ON registry_corrections (label_norm, lang, kind);
 
 -- Each correction's one-way mark: an HMAC, under WORK_CORRECTION_KEY, of the account
@@ -37,14 +39,15 @@ CREATE TABLE registry_correction_marks (
   string_id TEXT NOT NULL,
   mark TEXT NOT NULL,
   correction_id TEXT NOT NULL REFERENCES registry_corrections (id),
-  tier TEXT NOT NULL CHECK (tier IN ('high', 'partner')),
+  -- Whether the account was bound to a passport when the correction was captured.
+  tier TEXT NOT NULL CHECK (tier IN ('bound', 'unbound')),
   -- Where the worker said it: the CV review, or the chat.
   source TEXT NOT NULL CHECK (source IN ('cv_review', 'chat')),
   -- The token the pipeline proposed for this claim; NULL when it found none.
   proposed TEXT REFERENCES registry_tokens (token),
   at INTEGER NOT NULL,
   PRIMARY KEY (string_id, mark)
-);
+) WITHOUT ROWID;
 CREATE INDEX registry_correction_marks_correction ON registry_correction_marks (correction_id);
 
 -- Decision 0119: every change to the layer, proposed, ruled and applied, with its

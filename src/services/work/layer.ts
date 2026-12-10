@@ -20,9 +20,9 @@
  *   at the end of the CV review leaves one count, under a one-way mark of the
  *   account and the string (`correctionMark`), so a worker counts once per
  *   string and no two strings of one worker can be linked. Only a
- *   passport-bound (High) worker counts; a Partner-tier one is kept apart.
- *   Nothing here captures one yet: the route is decision 0075 rule 5's, built
- *   with the app's side.
+ *   passport-bound worker counts; an account with no passport is kept apart
+ *   (`unbound`). `POST /v1/work/corrections` (`routes/workCorrections.ts`)
+ *   captures them (decision 0075 rule 5); the app does not send them yet.
  * - **Corrections to proposals** (decision 0119 rule 6, rulings 2 and 3).
  *   When `LAYER_MIN_WORKERS` distinct passport-bound workers in one language
  *   and country chose one token for a string, with at least `LAYER_MIN_SHARE`
@@ -95,7 +95,13 @@ async function digestId(prefix: string, parts: readonly string[]): Promise<strin
 
 // ── Corrections (decision 0075) ─────────────────────────────────────────────
 
-export type CorrectionTier = 'high' | 'partner';
+/**
+ * Whether the worker's account is bound to a passport, read on chain when the
+ * correction is captured. Only `bound` counts (decision 0075 rule 2: one person
+ * cannot vote with throwaway accounts); `unbound` is kept apart. The Work gate
+ * admits only a High session, so a Partner-tier account never reaches it.
+ */
+export type CorrectionTier = 'bound' | 'unbound';
 export type CorrectionSource = 'cv_review' | 'chat';
 
 /** The string a correction is about, as one worker counts once for it: its normalized form, language and kind. */
@@ -146,7 +152,8 @@ export interface CorrectionInput {
 export interface CorrectionTally {
   token: string;
   workers: number;
-  partners: number;
+  /** Accounts with no passport: kept, never counted. */
+  unbound: number;
 }
 
 /** A string's corrections in one language and country, the token most chose first. */
@@ -172,7 +179,7 @@ export interface EligibleCorrection {
   share: number;
 }
 
-/** Ruling 2: at least `LAYER_MIN_WORKERS` passport-bound workers for one token, with `LAYER_MIN_SHARE` of the string's. Partner-tier counts never count. */
+/** Ruling 2: at least `LAYER_MIN_WORKERS` passport-bound workers for one token, with `LAYER_MIN_SHARE` of the string's. Unbound accounts never count. */
 export function eligibleCorrection(group: CorrectionGroup, rule = { minWorkers: LAYER_MIN_WORKERS, minShare: LAYER_MIN_SHARE }): EligibleCorrection | null {
   const total = group.tallies.reduce((n, t) => n + t.workers, 0);
   const top = [...group.tallies].sort((a, b) => b.workers - a.workers || a.token.localeCompare(b.token))[0];
@@ -338,7 +345,7 @@ export class D1LayerStore {
     await this.db.batch([
       this.db
         .prepare(
-          `INSERT INTO registry_corrections (id, label_norm, label, lang, region, kind, token, workers, partners, first_at, last_at)
+          `INSERT INTO registry_corrections (id, label_norm, label, lang, region, kind, token, workers, unbound, first_at, last_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
            ON CONFLICT (id) DO UPDATE SET label = excluded.label, last_at = excluded.last_at`,
         )
@@ -354,13 +361,28 @@ export class D1LayerStore {
       this.db
         .prepare(
           `UPDATE registry_corrections SET
-             workers = (SELECT COUNT(*) FROM registry_correction_marks m WHERE m.correction_id = registry_corrections.id AND m.tier = 'high'),
-             partners = (SELECT COUNT(*) FROM registry_correction_marks m WHERE m.correction_id = registry_corrections.id AND m.tier = 'partner')
+             workers = (SELECT COUNT(*) FROM registry_correction_marks m WHERE m.correction_id = registry_corrections.id AND m.tier = 'bound'),
+             unbound = (SELECT COUNT(*) FROM registry_correction_marks m WHERE m.correction_id = registry_corrections.id AND m.tier = 'unbound')
            WHERE label_norm = ? AND lang = ? AND kind = ?`,
         )
         .bind(norm, c.lang, c.kind),
     ]);
     return { correctionId: id, moved: !!before && before.correction_id !== id };
+  }
+
+  /** The registry's rows for these tokens, as a correction is checked against them: kind and status. */
+  async tokenKinds(tokens: readonly string[]): Promise<Map<string, { kind: TokenKind; status: string }>> {
+    const out = new Map<string, { kind: TokenKind; status: string }>();
+    const unique = [...new Set(tokens)];
+    for (let i = 0; i < unique.length; i += 50) {
+      const part = unique.slice(i, i + 50);
+      const { results } = await this.db
+        .prepare(`SELECT token, kind, status FROM registry_tokens WHERE token IN (${part.map(() => '?').join(', ')})`)
+        .bind(...part)
+        .all<{ token: string; kind: TokenKind; status: string }>();
+      for (const r of results) out.set(r.token, { kind: r.kind, status: r.status });
+    }
+    return out;
   }
 
   /**
@@ -374,13 +396,13 @@ export class D1LayerStore {
       .prepare(
         `WITH c AS (SELECT *, ${country} AS country FROM registry_corrections),
               hot AS (SELECT label_norm, lang, kind, country FROM c GROUP BY 1, 2, 3, 4 HAVING SUM(workers) >= ?)
-         SELECT c.label_norm, c.lang, c.kind, c.country, c.token, SUM(c.workers) AS workers, SUM(c.partners) AS partners,
+         SELECT c.label_norm, c.lang, c.kind, c.country, c.token, SUM(c.workers) AS workers, SUM(c.unbound) AS unbound,
                 (SELECT c2.label FROM c c2 WHERE c2.label_norm = c.label_norm AND c2.lang = c.lang AND c2.kind = c.kind AND c2.country = c.country ORDER BY c2.last_at DESC LIMIT 1) AS label
          FROM c JOIN hot USING (label_norm, lang, kind, country)
          GROUP BY c.label_norm, c.lang, c.kind, c.country, c.token`,
       )
       .bind(minWorkers)
-      .all<{ label_norm: string; lang: string; kind: TokenKind; country: string; token: string; workers: number; partners: number; label: string }>();
+      .all<{ label_norm: string; lang: string; kind: TokenKind; country: string; token: string; workers: number; unbound: number; label: string }>();
     const groups = new Map<string, CorrectionGroup>();
     for (const r of results) {
       const key = [r.label_norm, r.lang, r.kind, r.country].join('\u0000');
@@ -389,7 +411,7 @@ export class D1LayerStore {
         g = { labelNorm: r.label_norm, label: r.label, lang: r.lang, country: r.country, kind: r.kind, tallies: [], proposed: [] };
         groups.set(key, g);
       }
-      g.tallies.push({ token: r.token, workers: r.workers, partners: r.partners });
+      g.tallies.push({ token: r.token, workers: r.workers, unbound: r.unbound });
     }
     for (const g of groups.values()) {
       g.tallies.sort((a, b) => b.workers - a.workers || a.token.localeCompare(b.token));
@@ -397,7 +419,7 @@ export class D1LayerStore {
       const { results: split } = await this.db
         .prepare(
           `SELECT m.proposed AS token, COUNT(*) AS workers FROM registry_correction_marks m JOIN registry_corrections c ON c.id = m.correction_id
-           WHERE c.label_norm = ? AND c.lang = ? AND c.kind = ? AND c.token = ? AND m.tier = 'high'
+           WHERE c.label_norm = ? AND c.lang = ? AND c.kind = ? AND c.token = ? AND m.tier = 'bound'
              AND (CASE WHEN instr(c.region, '-') > 0 THEN substr(c.region, 1, instr(c.region, '-') - 1) ELSE c.region END) = ?
            GROUP BY m.proposed ORDER BY workers DESC, m.proposed ASC`,
         )
@@ -832,7 +854,7 @@ export async function proposeFromCorrections(deps: ProposeDeps): Promise<Propose
         workers: eligible.workers,
         total: eligible.total,
         share: Math.round(eligible.share * 1e4) / 1e4,
-        partners: group.tallies.reduce((n, t) => n + t.partners, 0),
+        unbound: group.tallies.reduce((n, t) => n + t.unbound, 0),
         split: group.tallies,
         proposed: group.proposed,
       };

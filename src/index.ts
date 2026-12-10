@@ -52,6 +52,7 @@ import { integrityRoutes } from './routes/integrity.js';
 import { kycRoutes } from './routes/kyc.js';
 import { onrampRoutes } from './routes/onramp.js';
 import { workRoutes } from './routes/work.js';
+import { workCorrectionRoutes } from './routes/workCorrections.js';
 import { workListingRoutes } from './routes/workListing.js';
 import { redactVaultPath, vaultRoutes } from './routes/vault.js';
 import { attachmentRoutes } from './routes/attachments.js';
@@ -126,6 +127,7 @@ app.get('/', (c) => {
       { method: 'PUT', path: '/v1/work/listing' },
       { method: 'DELETE', path: '/v1/work/listing' },
       { method: 'POST', path: '/v1/work/listing/personhood' },
+      { method: 'POST', path: '/v1/work/corrections' },
       { method: 'POST', path: '/v1/jobs/intent' },
       { method: 'GET', path: '/v1/privacy/ai' },
       { method: 'PUT', path: '/v1/vault/:account/objects/:kind/:id' },
@@ -178,6 +180,7 @@ app.route('/v1/ceremony', ceremonyRoutes);
 app.route('/v1/locale', localeRoutes);
 app.route('/v1/work', workRoutes);
 app.route('/v1/work', workListingRoutes);
+app.route('/v1/work', workCorrectionRoutes);
 app.route('/v1/jobs', jobsRoutes);
 app.route('/v1/vault', vaultRoutes);
 app.route('/v1/messages/attachments', attachmentRoutes);
