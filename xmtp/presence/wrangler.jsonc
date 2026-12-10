@@ -1,0 +1,42 @@
+/**
+ * cofferdam-presence: the typing relay (workspace decision 0121). Deploy from
+ * the Mac only:
+ *
+ *   cd xmtp/presence && direnv exec ../../.. npx wrangler deploy
+ *
+ * Secret (wrangler secret put, from this directory):
+ *   PRESENCE_APP_KEYS  the backend's [auth.api_keys] value(s), comma-separated;
+ *                      a socket without one is refused (503 while unset)
+ *
+ * One PresenceDO per room on the WebSocket Hibernation API. It relays frames it
+ * cannot open (AES-GCM under a key only the conversation's members hold) to the
+ * room's other sockets and stores nothing: no storage call, no KV, D1, R2,
+ * Analytics Engine or Queue binding. It logs nothing: observability and Logpush
+ * off, no console call (test/xmtp/presence.test.ts fails on one). The room id
+ * travels in a header, never in the URL.
+ *
+ * On workers.dev during development; it moves to presence.cofferdam.xyz in one
+ * migration with the attachments gate (decision 0121 ruling 6).
+ */
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "cofferdam-presence",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-05-30",
+
+  "observability": { "enabled": false },
+  "logpush": false,
+  "workers_dev": true,
+  "preview_urls": false,
+
+  "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "PresenceDO" }] },
+  "migrations": [{ "tag": "v1-presence", "new_sqlite_classes": ["PresenceDO"] }],
+
+  // Counters are per Cloudflare location, in memory, never stored. PRESENCE_IP_RL:
+  // socket opens per caller (a hash of the IP, never kept). PRESENCE_GLOBAL_RL:
+  // all callers.
+  "ratelimits": [
+    { "name": "PRESENCE_IP_RL", "namespace_id": "1221", "simple": { "limit": 60, "period": 60 } },
+    { "name": "PRESENCE_GLOBAL_RL", "namespace_id": "1222", "simple": { "limit": 6000, "period": 60 } }
+  ]
+}
