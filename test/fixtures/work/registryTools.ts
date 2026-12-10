@@ -121,7 +121,7 @@ export function readLabelExport(text: string): ExportedLabel[] {
 export function exportedLabelLine(row: ExportedLabel, values: readonly number[]): string {
   const label: RegistryLabel = { labelId: row.label_id, token: row.token, lang: row.lang, label: row.label, labelNorm: labelNorm(row.label), kind: 'observed', embedded: true };
   const token: RegistryToken = { token: row.token, kind: row.kind, source: row.source, labelEn: row.label, escoUri: null, iscoCode: row.isco_code, status: 'pending', mergedInto: null };
-  // The export names neither the label's kind nor its state (workspace decision 0119), so the line claims neither:
+  // The export names neither the label's kind nor its state (workspace decision 0120), so the line claims neither:
   // a vector without them decides as one loaded before they existed.
   const line = JSON.parse(vectorLine(label, token, [...values])) as { id: string; values: number[]; metadata: Record<string, string> };
   delete line.metadata.label_kind;

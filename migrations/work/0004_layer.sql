@@ -1,5 +1,5 @@
 -- The generated Cofferdam layer over ESCO and the worker corrections that feed it
--- (workspace decisions 0075 and 0119, docs/product/engine.md, Token registry).
+-- (workspace decisions 0075 and 0120, docs/product/engine.md, Token registry).
 -- ESCO stays the spine: nothing here edits ESCO's rows. Apply with:
 --   wrangler d1 migrations apply cofferdam-work --remote
 
@@ -19,7 +19,7 @@ CREATE TABLE registry_corrections (
   -- The token the worker confirmed or chose: always one the registry holds.
   token TEXT NOT NULL REFERENCES registry_tokens (token),
   -- Distinct passport-bound workers, the only ones that count; accounts with no passport
-  -- are kept apart and shown in the split only (decisions 0075 rule 2, 0119 ruling 2).
+  -- are kept apart and shown in the split only (decisions 0075 rule 2, 0120 ruling 2).
   workers INTEGER NOT NULL DEFAULT 0,
   unbound INTEGER NOT NULL DEFAULT 0,
   first_at INTEGER NOT NULL,
@@ -50,7 +50,7 @@ CREATE TABLE registry_correction_marks (
 ) WITHOUT ROWID;
 CREATE INDEX registry_correction_marks_correction ON registry_correction_marks (correction_id);
 
--- Decision 0119: every change to the layer, proposed, ruled and applied, with its
+-- Decision 0120: every change to the layer, proposed, ruled and applied, with its
 -- rationale, counts and checks. A correction's proposal comes from Clef's choice among
 -- the four change types; a generated batch's load and withdrawal are logged here too.
 CREATE TABLE registry_layer_changes (
@@ -85,7 +85,7 @@ CREATE TABLE registry_layer_changes (
   -- JSON: the counts the change rests on, and rule 3's checks with their numbers.
   counts TEXT NOT NULL DEFAULT '{}',
   checks TEXT NOT NULL DEFAULT '{}',
-  -- Who ruled (the founder while the queue is young, decision 0119 ruling 3), and why.
+  -- Who ruled (the founder while the queue is young, decision 0120 ruling 3), and why.
   reviewer TEXT,
   note TEXT,
   created_at INTEGER NOT NULL,
@@ -110,4 +110,4 @@ CREATE TABLE registry_label_states (
 -- Generated labels (source generated:<layer version>:<batch>) and corrected labels
 -- (source correction:<change id>) are alternative labels in registry_labels, with the
 -- region whose words they are: never preferred, never deciding without a model (decision
--- 0119, ruling 5). registry_labels_source (migration 0003) finds a batch to withdraw.
+-- 0120, ruling 5). registry_labels_source (migration 0003) finds a batch to withdraw.

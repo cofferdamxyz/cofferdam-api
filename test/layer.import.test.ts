@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * A generated layer's load (workspace decision 0119), run from the Mac
+ * A generated layer's load (workspace decision 0120), run from the Mac
  * (opt-in: LAYER_IMPORT=1). Reads `cofferdam-training`'s `layer.jsonl` (the
  * generator's entries after the checks, the founder's keep rule and the
  * per-batch eval gate) and the registry's tokens, plans the kept entries as

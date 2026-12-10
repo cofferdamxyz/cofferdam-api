@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The Cofferdam layer (workspace decisions 0075 and 0119): generated and
+ * The Cofferdam layer (workspace decisions 0075 and 0120): generated and
  * corrected labels never decide without a model, a label's state, the
  * corrections and their marks, Clef's choice of change, the review queue, and
  * a generated batch's load and withdrawal, on node:sqlite with the real
@@ -215,7 +215,7 @@ describe('corrections (decision 0075)', () => {
   });
 });
 
-describe('corrections to proposals (decision 0119 rule 6)', () => {
+describe('corrections to proposals (decision 0120 rule 6)', () => {
   const ctx = (over: Partial<ProposalContext> = {}): ProposalContext => ({
     label: 'Encanador',
     lang: 'pt',
@@ -350,7 +350,7 @@ describe('corrections to proposals (decision 0119 rule 6)', () => {
   });
 });
 
-describe('generated labels (decision 0119 rule 2)', () => {
+describe('generated labels (decision 0120 rule 2)', () => {
   const tokens = new Map([
     ['esco:plumber', token('pos:plumber', 'pos', 'plumber', 'esco:plumber')],
     ['esco:welding', token('skill:welding', 'skill', 'welding', 'esco:welding')],

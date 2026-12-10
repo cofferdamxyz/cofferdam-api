@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The Cofferdam layer over ESCO (workspace decisions 0075 and 0119,
+ * The Cofferdam layer over ESCO (workspace decisions 0075 and 0120,
  * `docs/product/engine.md`, Token registry). ESCO stays the spine: the layer
  * adds labels to ESCO's tokens and a state over any label, and never edits
  * ESCO's rows. Its tables are migration `0004_layer.sql`.
@@ -23,7 +23,7 @@
  *   passport-bound worker counts; an account with no passport is kept apart
  *   (`unbound`). `POST /v1/work/corrections` (`routes/workCorrections.ts`)
  *   captures them (decision 0075 rule 5); the app does not send them yet.
- * - **Corrections to proposals** (decision 0119 rule 6, rulings 2 and 3).
+ * - **Corrections to proposals** (decision 0120 rule 6, rulings 2 and 3).
  *   When `LAYER_MIN_WORKERS` distinct passport-bound workers in one language
  *   and country chose one token for a string, with at least `LAYER_MIN_SHARE`
  *   of that string's counts, Clef chooses one change from a closed set (add the
@@ -61,7 +61,7 @@ import {
   type TokenKind,
 } from './registry.js';
 
-// ── Rules (decision 0119, ruling 2) ─────────────────────────────────────────
+// ── Rules (decision 0120, ruling 2) ─────────────────────────────────────────
 
 /** Distinct passport-bound workers in one language and country before a string's corrections become a layer proposal. */
 export const LAYER_MIN_WORKERS = 5;
@@ -70,7 +70,7 @@ export const LAYER_MIN_SHARE = 0.8;
 /** Clef's probability for its own choice of change, below which the proposal is closed as undecided. */
 export const LAYER_CHOICE_FLOOR = 0.5;
 
-/** The four change types a correction may become (decision 0119 rule 6), the keys Clef answers. */
+/** The four change types a correction may become (decision 0120 rule 6), the keys Clef answers. */
 export const CORRECTION_CHANGES = ['add_label', 'mark_ambiguous', 'propose_emergent', 'no_change'] as const;
 export type CorrectionChange = (typeof CORRECTION_CHANGES)[number];
 export type LayerChangeType = CorrectionChange | 'load_batch' | 'withdraw_batch';
@@ -560,7 +560,7 @@ export class D1LayerStore {
   }
 
   /**
-   * Withdraw a generated batch whole (decision 0119 rule 3): every label of the
+   * Withdraw a generated batch whole (decision 0120 rule 3): every label of the
    * source is marked withdrawn under one logged change. Answers the label ids,
    * whose vectors the caller deletes from the index.
    */
@@ -1011,7 +1011,7 @@ export async function setVectorState(index: RegistryDeps['index'], ids: readonly
 
 // ── Generated labels ────────────────────────────────────────────────────────
 
-/** One entry of `cofferdam-training`'s `layer.jsonl` (decision 0119, phase 1), as far as the plane reads it. */
+/** One entry of `cofferdam-training`'s `layer.jsonl` (decision 0120, phase 1), as far as the plane reads it. */
 export interface GeneratedEntry {
   /** The ESCO concept, by URI: the generator never writes a code or a token. */
   concept: string;

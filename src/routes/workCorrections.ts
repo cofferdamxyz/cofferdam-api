@@ -3,7 +3,7 @@
 
 /**
  * POST /v1/work/corrections: a worker's corrections at the end of the CV
- * review (workspace decision 0075 rule 5; decision 0119 rule 6).
+ * review (workspace decision 0075 rule 5; decision 0120 rule 6).
  *
  *   POST /v1/work/corrections
  *     { account, region, lang, source, corrections: [{ kind, text, token, proposed }] }

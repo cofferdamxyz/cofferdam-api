@@ -83,7 +83,7 @@
  * certificate stays unmatched. A certificate claim reads no market
  * (`listings.ts` `claimSnapInput`).
  *
- * The Cofferdam layer (workspace decision 0119, `layer.ts`) adds generated
+ * The Cofferdam layer (workspace decision 0120, `layer.ts`) adds generated
  * and corrected labels, and a state over any label. Such a label, or one
  * marked ambiguous, brings its token in as a candidate and never decides
  * without a model: the exact-label shortcut and the pivot's English lists
@@ -174,7 +174,7 @@ export function labelLangs(lang: string): string[] {
 
 /**
  * A label's id, which is its vector's id: stable for (token, language, label), 44 characters. The Cofferdam layer's
- * labels (decision 0119) pass their `space`, `generated` or `correction:<change id>`, so one never takes the id of
+ * labels (decision 0120) pass their `space`, `generated` or `correction:<change id>`, so one never takes the id of
  * ESCO's, a national layer's or an observed label of the same words, and a withdrawal or a revert never reaches those.
  */
 export async function labelIdOf(token: string, lang: string, norm: string, space?: 'generated' | `correction:${string}`): Promise<string> {
@@ -185,7 +185,7 @@ export async function labelIdOf(token: string, lang: string, norm: string, space
   return `l${btoa(b64).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
 }
 
-// ── Labels that may decide (workspace decision 0119) ───────────────────────
+// ── Labels that may decide (workspace decision 0120) ───────────────────────
 
 /**
  * A label's state (`registry_label_states`, migration 0004, an overlay over any
@@ -197,7 +197,7 @@ export const LABEL_STATES = ['active', 'ambiguous', 'withdrawn'] as const;
 export type LabelState = (typeof LABEL_STATES)[number];
 
 /**
- * The Cofferdam layer's own labels (decision 0119, ruling 5): a generated
+ * The Cofferdam layer's own labels (decision 0120, ruling 5): a generated
  * label (source `generated:<layer version>:<batch>`, vector metadata `layer:
  * 'generated'`) and a corrected one (`correction:<change id>`, `layer:
  * 'correction'`). Never preferred and never deciding without a model: they
@@ -357,7 +357,7 @@ export class D1RegistryStore implements RegistryStore {
   }
 
   /**
-   * Only labels that may decide (decision 0119: not the layer's own, not ambiguous or withdrawn); with `held`, every
+   * Only labels that may decide (decision 0120: not the layer's own, not ambiguous or withdrawn); with `held`, every
    * label but a withdrawn one, for a mint's check that no label holds the words already.
    */
   async tokensByLabel(norm: string, kind: TokenKind, langs?: readonly string[], labelKinds?: readonly LabelKind[], opts: { held?: boolean } = {}): Promise<RegistryToken[]> {
@@ -880,7 +880,7 @@ export interface Candidate {
    * The matched label's id when it is the Cofferdam layer's own (generated or
    * corrected) or marked ambiguous: recorded with the decision, so a decision
    * that label routed can be found and snapped again after a withdrawal
-   * (decision 0119, ruling 5).
+   * (decision 0120, ruling 5).
    */
   via?: string;
 }
@@ -1491,7 +1491,7 @@ async function snapSteps(deps: RegistryDeps, input: SnapInput, calls: WorkCall[]
   // A worker's string becomes an alias of the token it snapped to. A hirer's words never do: a phrase that leaves a
   // licence's state open ("licensed electrician") would otherwise decide a state-bound licence for every worker's claim.
   // A token only a layer label or an ambiguous one brought in (`Candidate.via`) is not observed: the alias would
-  // decide by label from then on, and outlive the label's withdrawal (decision 0119, ruling 5).
+  // decide by label from then on, and outlive the label's withdrawal (decision 0120, ruling 5).
   let shown: Candidate[] = [];
   const observe = async (token: string, throughDecidingLabel = false) => {
     if (input.mint === false) return;
