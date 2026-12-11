@@ -270,8 +270,11 @@ export interface Env {
   /**
    * The arbiter every job escrow names (workspace decision 0027: Cofferdam Inc.
    * during the bootstrap phase; a Safe or a contract), per chain as JSON,
-   * `{"84532":"0x…"}`. Not set for the session's chain, the route answers `503
-   * escrow_arbiter_unset`: the escrow requires one, and it is never the hirer.
+   * `{"84532":"0x…"}`. Optional until arbitration plugs in (the founder,
+   * 2026-12-11): not set for the session's chain, the escrow names
+   * `NO_ARBITER`, the dead address, so a dispute is never ruled and the worker
+   * claims in full after the dispute window. Never the hirer (`503
+   * escrow_arbiter_invalid`).
    */
   ESCROW_ARBITERS?: string;
   /** `/v1/jobs/escrow`: the global brake, the per-IP ceiling, then per account after the gate. */

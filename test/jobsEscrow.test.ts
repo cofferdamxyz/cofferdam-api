@@ -30,6 +30,7 @@ import {
   createEscrow,
   ESCROW_FACTORY_ABI,
   escrowPolicy,
+  NO_ARBITER,
   escrowSalt,
   readEscrowRequest,
   type EscrowChain,
@@ -254,6 +255,10 @@ describe('the request and the policy', () => {
     });
   });
 
+  it("pins the salt's derivation, which cofferdam-app's escrow.test.ts pins to the same value", () => {
+    expect(escrowSalt(`0x${'ab'.repeat(32)}`)).toBe('0x1d51a682fff87018fd2c318bd0589a3c8017428555faa613f89506c191b4921c');
+  });
+
   it('gives one job one salt, whatever the hash case', () => {
     expect(escrowSalt(TERMS)).toBe(escrowSalt(TERMS.toUpperCase().replace('0X', '0x') as Hex));
     expect(escrowSalt(TERMS)).not.toBe(escrowSalt(`0x${'ac'.repeat(32)}`));
@@ -318,10 +323,19 @@ describe('POST /v1/jobs/escrow', () => {
     expect(await harness({ kyc: { allowed: false, reason: 'unavailable' } }).send()).toEqual({ status: 503, body: { ok: false, error: 'kyc_unavailable' } });
   });
 
-  it('answers 503 without a creator, a chain or an arbiter, and never names the hirer as arbiter', async () => {
+  it('answers 503 without a creator, and never names the hirer as arbiter', async () => {
     expect(await harness({ chain: { ok: false, error: 'escrow_creator_unconfigured' } }).send()).toEqual({ status: 503, body: { ok: false, error: 'escrow_creator_unconfigured' } });
-    expect(await harness({ env: { ESCROW_ARBITERS: undefined } }).send()).toEqual({ status: 503, body: { ok: false, error: 'escrow_arbiter_unset' } });
-    expect(await harness({ env: { ESCROW_ARBITERS: JSON.stringify({ 84532: ACCOUNT }) } }).send()).toEqual({ status: 503, body: { ok: false, error: 'escrow_arbiter_unset' } });
+    expect(await harness({ env: { ESCROW_ARBITERS: JSON.stringify({ 84532: ACCOUNT }) } }).send()).toEqual({ status: 503, body: { ok: false, error: 'escrow_arbiter_invalid' } });
+  });
+
+  it('names no arbiter while none is configured: the dead address, with a dispute window that pays the worker', async () => {
+    for (const ESCROW_ARBITERS of [undefined, JSON.stringify({ 8453: ARBITER })]) {
+      const h = harness({ env: { ESCROW_ARBITERS } });
+      const r = await h.send();
+      expect(r.status).toBe(201);
+      expect(r.body.policy).toMatchObject({ arbiter: NO_ARBITER, disputeWindow: 604_800 });
+      expect(h.fake.sent[0]!.policy.arbiter).toBe(NO_ARBITER);
+    }
   });
 
   it("caps one account's creates in a day, counting only escrows it made, and gives back what was never sent", async () => {

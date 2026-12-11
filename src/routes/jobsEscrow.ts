@@ -32,7 +32,7 @@ import { rootRefusal } from '../services/accountSuccession.js';
 import { checkOnChainAuthority } from '../services/authorityCheck.js';
 import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
 import { EscrowBudgetStop, EscrowCreateRefused, EscrowSendUncertain, escrowTokenAddress, rpcEscrowChain, type EscrowChainResult } from '../services/escrows/chain.js';
-import { arbiterFor, createEscrow, ESCROW_BODY_KEYS, escrowPolicy, escrowSalt, findEscrow, readEscrowRequest, startPassed, type SpotPolicy } from '../services/escrows/create.js';
+import { arbiterFor, createEscrow, NO_ARBITER, ESCROW_BODY_KEYS, escrowPolicy, escrowSalt, findEscrow, readEscrowRequest, startPassed, type SpotPolicy } from '../services/escrows/create.js';
 import { takeCreate } from '../services/escrows/quota.js';
 import { durablePepperCounter, type PepperCounter } from '../services/pepper/quota.js';
 import { enforceKyc, type KycGate } from '../services/kyc/checkpoints.js';
@@ -113,9 +113,10 @@ export function createEscrowRoutes(deps: EscrowRouteDeps = defaultEscrowRouteDep
     if (!chain.ok) return refuse(c, 503, chain.error);
     const token = escrowTokenAddress(chainId, req.token);
     if (!token) return refuse(c, 400, 'bad_request', { field: 'token' });
-    const arbiter = arbiterFor(c.env.ESCROW_ARBITERS, chainId);
+    // No arbiter configured for the chain: the escrow names none (`NO_ARBITER`), until arbitration plugs in.
+    const arbiter = arbiterFor(c.env.ESCROW_ARBITERS, chainId) ?? NO_ARBITER;
     // The contract refuses an arbiter that is the funder; the plane says so first, by name.
-    if (!arbiter || arbiter.toLowerCase() === account.toLowerCase()) return refuse(c, 503, 'escrow_arbiter_unset');
+    if (arbiter.toLowerCase() === account.toLowerCase()) return refuse(c, 503, 'escrow_arbiter_invalid');
 
     const policy = escrowPolicy(req, account, arbiter);
     const salt = escrowSalt(req.termsHash);

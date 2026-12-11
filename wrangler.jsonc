@@ -93,7 +93,8 @@
     "ONRAMP_ENABLED": "false",
     // Job escrows (routes/jobsEscrow.ts; workspace decision 0087 question 23): off. On needs the
     // creator (ESCROW_CREATOR_SIGNER, with ESCROW_CREATOR_KEY, the founder's secret, or a CDP
-    // account) authorized on the chain's EscrowFactory, and ESCROW_ARBITERS naming the arbiter.
+    // account) authorized on the chain's EscrowFactory. ESCROW_ARBITERS is optional until
+    // arbitration plugs in: unset, an escrow names the dead address as arbiter (NO_ARBITER).
     "ESCROW_CREATE_ENABLED": "false",
     // Who signs the relay and the handle registrar (workspace decision 0090,
     // cdp-setup.md E4; src/services/hotSigner.ts): "key" (the raw secrets

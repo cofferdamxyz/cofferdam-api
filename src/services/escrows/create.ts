@@ -9,7 +9,7 @@
  *
  * - **The policy** is the consumer shape: the hirer's account (the session's, never one the body names) is funder,
  *   recruiter and witness, so the escrow is `selfWitnessed`; the arbiter is the chain's configured one (Cofferdam Inc.
- *   during the bootstrap phase, decision 0027); `workerNullifier` is zero (a nullifier there would publish a person's
+ *   during the bootstrap phase, decision 0027), or `NO_ARBITER` while none is configured; `workerNullifier` is zero (a nullifier there would publish a person's
  *   identifier beside the job, decision 0059); the agreed `amount` and the `termsHash` are the phone's; the timeouts
  *   and the kill fee are chosen from the contract's selectable sets (`SPOT_ESCROW_RULES.md` 7.1), with this file's
  *   defaults.
@@ -21,7 +21,11 @@
 
 import { concat, encodeFunctionData, getAddress, keccak256, parseAbi, stringToHex, type Address, type Hex } from 'viem';
 
-/** The tokens a job may be priced in, by the symbol the app shows, with their decimals. */
+/**
+ * The tokens a job may be priced in, by the symbol the app shows, with their decimals on Base Sepolia, the one chain
+ * the route serves: pBRL, Sepolia's BRS, has 18; mainnet's BRS has 6, so a chain added here takes its own table
+ * (`readEscrowRequest` is Sepolia's until then).
+ */
 export const ESCROW_TOKENS = { USDC: 6, BRS: 18 } as const;
 export type EscrowToken = keyof typeof ESCROW_TOKENS;
 
@@ -162,6 +166,14 @@ export function escrowSalt(termsHash: Hex): Hex {
 export function createCalldata(token: Address, policy: SpotPolicy, salt: Hex): Hex {
   return encodeFunctionData({ abi: ESCROW_FACTORY_ABI, functionName: 'createSpotEscrow', args: [token, policy, salt] });
 }
+
+/**
+ * The arbiter an escrow names while no arbitration is plugged in (the founder, 2026-12-11: optional until it is): the
+ * dead address, which can never call `resolveDispute`. The contract requires a non-zero arbiter, so this is how an
+ * escrow has none: a dispute raised on it is never ruled, and once its `disputeWindow` (never 0 here,
+ * `DISPUTE_CHOICES`) passes, `claimAfterDisputeTimeout` pays the worker in full.
+ */
+export const NO_ARBITER = '0x000000000000000000000000000000000000dEaD' as Address;
 
 /** The arbiter configured for `chainId` (`ESCROW_ARBITERS`, JSON by chain id), or null. */
 export function arbiterFor(raw: string | undefined, chainId: number): Address | null {
