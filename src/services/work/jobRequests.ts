@@ -1,0 +1,362 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * Job requests and offers (workspace `docs/product/work-wallet.md`, Matching and award steps 4 to 7; decision 0064,
+ * amended 2026-12-11; the founder's rulings of 2026-12-11: the worker's phone polls its offers, an accept's account
+ * and inbox are held until the award, Instant first). D1 `WORK_DB`, migration `0005_job_requests.sql`.
+ *
+ * - **One wave.** A funded Instant job offers itself to the `WAVE_SIZE` best finalists of recall (about three times its
+ *   one place, rule 2), each offer by listing and Work pseudonym, never an account. The worker sees an opaque offer id,
+ *   never the escrow, whose funder is the hirer's account.
+ * - **The window.** From the first accept, accepts are taken for `ACCEPT_WINDOW_MS`; then the best-ranked accept is
+ *   chosen and the rest are passed, their account and inbox deleted. A pass or a withdrawal inside the window is no
+ *   mark against a worker (rule 13).
+ * - **The hand-over.** The hirer, by its keyed tag, reads the chosen accept's account and inbox for the award while the
+ *   job is `chosen`, for `CHOSEN_TTL_MS` at most; the award on Base (or the escrow leaving Funded, or the deadline)
+ *   ends the job and deletes them.
+ * - **What stays.** Once a job is awarded or closed its offers are deleted, and the job row `JOB_RETENTION_MS` later
+ *   (`sweep`, from the cron), so no row ties a listing's pseudonym to an escrow past the job. D1 Time Travel keeps a
+ *   deleted value restorable for 30 days.
+ * - **Lazily.** Each read settles the job first (`settle`); the cron's `sweep` settles what nobody reads.
+ * - **Not built:** further waves, Curated's shortlist and its thread, declines' reasons, the beta's timings.
+ */
+
+/** Instant's window after the first accept (rule 2: 60 to 120 seconds; 90 to start). */
+export const ACCEPT_WINDOW_MS = 90_000;
+/** Offers per wave for Instant's one place (rule 2: about three times the open places). */
+export const WAVE_SIZE = 3;
+/** How long a wave's offers stand with no accept. */
+export const OFFER_TTL_MS = 15 * 60_000;
+/** How long the chosen worker's account and inbox wait for the hirer's award. */
+export const CHOSEN_TTL_MS = 24 * 60 * 60_000;
+/** How long an ended job's row stays (a repeated request answers it), offers gone. */
+export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;
+
+const HIRER_DOMAIN = 'cofferdam.work.hirer.v1';
+const INBOX = /^[0-9a-f]{64}$/;
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const OFFER_ID = /^O[A-Za-z0-9_-]{22}$/;
+
+export const jobIdOf = (chainId: number, escrow: string): string => `${chainId}:${escrow.toLowerCase()}`;
+
+const b64url = (bytes: Uint8Array): string => {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+/** The hirer's keyed tag: HMAC of the account root under the pseudonym key, in a domain apart from the Work pseudonym. */
+export async function hirerTag(key: string, account: string): Promise<string> {
+  const enc = new TextEncoder();
+  const hmac = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return `H${b64url(new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${HIRER_DOMAIN}\u0000${account.toLowerCase()}`))))}`;
+}
+
+/** A fresh offer id: 128 random bits. */
+export const newOfferId = (): string => `O${b64url(crypto.getRandomValues(new Uint8Array(16)))}`;
+
+/** The worker's messaging inbox id, as XMTP writes it: 64 lowercase hex digits. */
+export const isInboxId = (v: unknown): v is string => typeof v === 'string' && INBOX.test(v);
+export const isAddress = (v: unknown): v is string => typeof v === 'string' && ADDRESS.test(v);
+export const isOfferId = (v: unknown): v is string => typeof v === 'string' && OFFER_ID.test(v);
+
+export interface NewJob {
+  jobId: string;
+  chainId: number;
+  escrow: string;
+  hirerTag: string;
+  terms: string;
+  termsHash: string;
+}
+
+export interface NewOffer {
+  listingId: string;
+  pseudonym: string;
+  rank: number;
+  distance: number | null;
+}
+
+/** An offer as the worker's phone reads it: never the escrow. */
+export interface WorkerOffer {
+  offerId: string;
+  chainId: number;
+  terms: string;
+  termsHash: string;
+  /** offered: answer it; accepted: in the window, wait; chosen: this worker is the hirer's to award. */
+  state: 'offered' | 'accepted' | 'chosen';
+  distance: number | null;
+  /** By when this offer must be answered, or the window closes, or the hirer must award. */
+  expiresAt: number;
+}
+
+export type AcceptOutcome = 'accepted' | 'already' | 'closed' | 'not_offered';
+
+/** What the hirer reads of its job. */
+export type HirerStatus =
+  | { state: 'open'; offers: number; accepts: number; windowEndsAt: number | null; expiresAt: number }
+  | { state: 'chosen'; worker: string; inbox: string; awardBy: number }
+  | { state: 'awarded' | 'closed' };
+
+interface JobRow {
+  job_id: string;
+  chain_id: number;
+  escrow: string;
+  hirer_tag: string;
+  terms: string;
+  terms_hash: string;
+  state: 'open' | 'chosen' | 'awarded' | 'closed';
+  created_at: number;
+  first_accept_at: number | null;
+  expires_at: number;
+  chosen_at: number | null;
+}
+
+export class D1JobRequestStore {
+  constructor(
+    private readonly db: D1Database,
+    private readonly offerId: () => string = newOfferId,
+  ) {}
+
+  private job(jobId: string): Promise<JobRow | null> {
+    return this.db.prepare('SELECT * FROM job_requests WHERE job_id = ?').bind(jobId).first<JobRow>();
+  }
+
+  /** Ends a job: its offers go (and with them every held account and inbox), and the row waits for the sweep. */
+  private endStatements(jobId: string, state: 'awarded' | 'closed', now: number, from: readonly string[]) {
+    const states = from.map((s) => `'${s}'`).join(', ');
+    return [
+      this.db.prepare(`DELETE FROM job_offers WHERE job_id = ? AND EXISTS (SELECT 1 FROM job_requests WHERE job_id = ? AND state IN (${states}))`).bind(jobId, jobId),
+      this.db.prepare(`UPDATE job_requests SET state = ?, ended_at = ? WHERE job_id = ? AND state IN (${states})`).bind(state, now, jobId),
+    ];
+  }
+
+  /**
+   * Creates the job and its wave in one batch; nothing when the job is already there (`false`). The offers are written
+   * only by the request whose job row was written (its `created_at`), so two requests at once never add two waves.
+   */
+  async create(job: NewJob, offers: readonly NewOffer[], now: number): Promise<boolean> {
+    const results = await this.db.batch([
+      this.db
+        .prepare(
+          `INSERT INTO job_requests (job_id, chain_id, escrow, hirer_tag, terms, terms_hash, mode, state, created_at, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'instant', 'open', ?, ?) ON CONFLICT (job_id) DO NOTHING`,
+        )
+        .bind(job.jobId, job.chainId, job.escrow.toLowerCase(), job.hirerTag, job.terms, job.termsHash.toLowerCase(), now, now + OFFER_TTL_MS),
+      ...offers.map((o) =>
+        this.db
+          .prepare(
+            `INSERT INTO job_offers (job_id, listing_id, offer_id, pseudonym, rank, distance, state, offered_at)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, 'offered', ?7
+              WHERE (SELECT created_at FROM job_requests WHERE job_id = ?1) = ?7
+                AND NOT EXISTS (SELECT 1 FROM job_offers WHERE job_id = ?1 AND offered_at <> ?7)`,
+          )
+          .bind(job.jobId, o.listingId, this.offerId(), o.pseudonym, o.rank, o.distance, now),
+      ),
+    ]);
+    return (results[0]?.meta?.changes ?? 0) > 0;
+  }
+
+  /**
+   * Applies what time has decided: a window that has closed chooses its best-ranked accept and passes the rest; a wave
+   * that expired with no accept closes the job; a choice the hirer has not awarded by `CHOSEN_TTL_MS` closes it.
+   * Idempotent.
+   */
+  async settle(jobId: string, now: number): Promise<void> {
+    const job = await this.job(jobId);
+    if (!job) return;
+    if (job.state === 'chosen' && job.chosen_at !== null && now >= job.chosen_at + CHOSEN_TTL_MS) {
+      await this.db.batch(this.endStatements(jobId, 'closed', now, ['chosen']));
+      return;
+    }
+    if (job.state !== 'open') return;
+    if (job.first_accept_at !== null && now >= job.first_accept_at + ACCEPT_WINDOW_MS) {
+      const accepted = await this.db.prepare(`SELECT COUNT(*) AS n FROM job_offers WHERE job_id = ? AND state = 'accepted'`).bind(jobId).first<{ n: number }>();
+      if (!accepted?.n) {
+        // Every accept was withdrawn inside the window.
+        await this.db.batch(this.endStatements(jobId, 'closed', now, ['open']));
+        return;
+      }
+      await this.db.batch([
+        this.db
+          .prepare(
+            `UPDATE job_offers SET state = 'chosen' WHERE job_id = ?1 AND state = 'accepted' AND listing_id = (
+               SELECT listing_id FROM job_offers WHERE job_id = ?1 AND state = 'accepted' ORDER BY rank, accepted_at LIMIT 1)`,
+          )
+          .bind(jobId),
+        this.db.prepare(`UPDATE job_offers SET state = 'passed', accept_account = NULL, accept_inbox = NULL WHERE job_id = ? AND state = 'accepted'`).bind(jobId),
+        this.db.prepare(`UPDATE job_offers SET state = 'expired' WHERE job_id = ? AND state = 'offered'`).bind(jobId),
+        this.db.prepare(`UPDATE job_requests SET state = 'chosen', chosen_at = ? WHERE job_id = ? AND state = 'open'`).bind(now, jobId),
+      ]);
+      return;
+    }
+    if (job.first_accept_at === null && now >= job.expires_at) await this.db.batch(this.endStatements(jobId, 'closed', now, ['open']));
+  }
+
+  /** The cron's pass: settles live jobs, and deletes ended jobs past `JOB_RETENTION_MS`. */
+  async sweep(now: number): Promise<{ settled: number; deleted: number }> {
+    const live = await this.db.prepare(`SELECT job_id FROM job_requests WHERE state IN ('open', 'chosen') LIMIT 500`).all<{ job_id: string }>();
+    for (const { job_id } of live.results) await this.settle(job_id, now);
+    const r = await this.db.prepare(`DELETE FROM job_requests WHERE ended_at IS NOT NULL AND ended_at < ?`).bind(now - JOB_RETENTION_MS).run();
+    return { settled: live.results.length, deleted: r.meta?.changes ?? 0 };
+  }
+
+  /** The offers for a worker's pseudonyms, each job settled first. */
+  async offersFor(pseudonyms: readonly string[], now: number): Promise<WorkerOffer[]> {
+    if (pseudonyms.length === 0) return [];
+    const marks = pseudonyms.map(() => '?').join(', ');
+    const jobs = await this.db
+      .prepare(`SELECT DISTINCT job_id FROM job_offers WHERE pseudonym IN (${marks}) AND state IN ('offered', 'accepted', 'chosen')`)
+      .bind(...pseudonyms)
+      .all<{ job_id: string }>();
+    for (const { job_id } of jobs.results) await this.settle(job_id, now);
+    const rows = await this.db
+      .prepare(
+        `SELECT o.offer_id, r.chain_id, r.terms, r.terms_hash, r.expires_at, r.first_accept_at, r.chosen_at, o.state, o.distance
+           FROM job_offers o JOIN job_requests r ON r.job_id = o.job_id
+          WHERE o.pseudonym IN (${marks}) AND r.state IN ('open', 'chosen') AND o.state IN ('offered', 'accepted', 'chosen')
+          ORDER BY r.created_at DESC`,
+      )
+      .bind(...pseudonyms)
+      .all<{
+        offer_id: string;
+        chain_id: number;
+        terms: string;
+        terms_hash: string;
+        expires_at: number;
+        first_accept_at: number | null;
+        chosen_at: number | null;
+        state: WorkerOffer['state'];
+        distance: number | null;
+      }>();
+    return rows.results.map((r) => ({
+      offerId: r.offer_id,
+      chainId: r.chain_id,
+      terms: r.terms,
+      termsHash: r.terms_hash,
+      state: r.state,
+      distance: r.distance,
+      expiresAt:
+        r.state === 'chosen' && r.chosen_at !== null
+          ? r.chosen_at + CHOSEN_TTL_MS
+          : r.first_accept_at !== null
+            ? r.first_accept_at + ACCEPT_WINDOW_MS
+            : r.expires_at,
+    }));
+  }
+
+  /** The job and listing an offer id names, when one of the worker's pseudonyms holds it. */
+  private offerOf(offerId: string, pseudonyms: readonly string[]) {
+    const marks = pseudonyms.map(() => '?').join(', ');
+    return this.db
+      .prepare(`SELECT job_id, listing_id, state FROM job_offers WHERE offer_id = ? AND pseudonym IN (${marks})`)
+      .bind(offerId, ...pseudonyms)
+      .first<{ job_id: string; listing_id: string; state: string }>();
+  }
+
+  /**
+   * A worker's accept of an offer: taken while the job is open, the offer stands and the window has not closed; the
+   * account and inbox are held on the offer. The first accept opens the window.
+   */
+  async accept(offerId: string, pseudonyms: readonly string[], termsHash: string, account: string, inbox: string, now: number): Promise<AcceptOutcome> {
+    const found = await this.offerOf(offerId, pseudonyms);
+    if (!found) return 'not_offered';
+    await this.settle(found.job_id, now);
+    const job = await this.job(found.job_id);
+    const offer = await this.offerOf(offerId, pseudonyms);
+    if (!job || !offer || job.terms_hash !== termsHash.toLowerCase()) return 'not_offered';
+    if (offer.state === 'accepted' || offer.state === 'chosen') return 'already';
+    if (job.state !== 'open' || offer.state !== 'offered') return 'closed';
+    // The first accept must come before the wave expires; later ones only before the window closes, which may run past it.
+    const takes = `((first_accept_at IS NULL AND ?2 < expires_at) OR (first_accept_at IS NOT NULL AND ?2 < first_accept_at + ${ACCEPT_WINDOW_MS}))`;
+    const [, taken] = await this.db.batch([
+      this.db
+        .prepare(
+          `UPDATE job_requests SET first_accept_at = COALESCE(first_accept_at, ?2) WHERE job_id = ?1 AND state = 'open' AND ${takes}
+             AND EXISTS (SELECT 1 FROM job_offers WHERE job_id = ?1 AND listing_id = ?3 AND state = 'offered')`,
+        )
+        .bind(found.job_id, now, found.listing_id),
+      this.db
+        .prepare(
+          `UPDATE job_offers SET state = 'accepted', accepted_at = ?3, accept_account = ?4, accept_inbox = ?5
+            WHERE job_id = ?1 AND listing_id = ?2 AND state = 'offered'
+              AND EXISTS (SELECT 1 FROM job_requests WHERE job_id = ?1 AND state = 'open' AND first_accept_at IS NOT NULL AND ?3 < first_accept_at + ${ACCEPT_WINDOW_MS})`,
+        )
+        .bind(found.job_id, found.listing_id, now, account.toLowerCase(), inbox),
+    ]);
+    if ((taken?.meta?.changes ?? 0) > 0) return 'accepted';
+    // Another request of the same worker may have taken it first.
+    const again = await this.offerOf(offerId, pseudonyms);
+    return again?.state === 'accepted' || again?.state === 'chosen' ? 'already' : 'closed';
+  }
+
+  /**
+   * A worker's decline, or the withdrawal of an accept inside the window: the offer is over for them, the held account
+   * and inbox go, and nothing counts against them (rule 13). After the window an accept stands.
+   */
+  async decline(offerId: string, pseudonyms: readonly string[], now: number): Promise<boolean> {
+    const found = await this.offerOf(offerId, pseudonyms);
+    if (!found) return false;
+    await this.settle(found.job_id, now);
+    const r = await this.db
+      .prepare(
+        `UPDATE job_offers SET state = 'declined', accept_account = NULL, accept_inbox = NULL
+          WHERE offer_id = ? AND state IN ('offered', 'accepted')
+            AND EXISTS (SELECT 1 FROM job_requests WHERE job_id = job_offers.job_id AND state = 'open')`,
+      )
+      .bind(offerId)
+      .run();
+    return (r.meta?.changes ?? 0) > 0;
+  }
+
+  /** The hirer's view of its job, settled first; null when the job is not this hirer's. */
+  async status(jobId: string, tag: string, now: number): Promise<HirerStatus | null> {
+    await this.settle(jobId, now);
+    const job = await this.job(jobId);
+    if (!job || job.hirer_tag !== tag) return null;
+    if (job.state === 'chosen') {
+      const chosen = await this.db
+        .prepare(`SELECT accept_account, accept_inbox FROM job_offers WHERE job_id = ? AND state = 'chosen'`)
+        .bind(jobId)
+        .first<{ accept_account: string | null; accept_inbox: string | null }>();
+      if (chosen?.accept_account && chosen.accept_inbox) {
+        return { state: 'chosen', worker: chosen.accept_account, inbox: chosen.accept_inbox, awardBy: (job.chosen_at ?? now) + CHOSEN_TTL_MS };
+      }
+      return { state: 'closed' };
+    }
+    if (job.state === 'awarded' || job.state === 'closed') return { state: job.state };
+    const counts = await this.db
+      .prepare(`SELECT COUNT(*) AS offers, SUM(CASE WHEN state = 'accepted' THEN 1 ELSE 0 END) AS accepts FROM job_offers WHERE job_id = ?`)
+      .bind(jobId)
+      .first<{ offers: number; accepts: number | null }>();
+    return {
+      state: 'open',
+      offers: counts?.offers ?? 0,
+      accepts: counts?.accepts ?? 0,
+      windowEndsAt: job.first_accept_at !== null ? job.first_accept_at + ACCEPT_WINDOW_MS : null,
+      expiresAt: job.expires_at,
+    };
+  }
+
+  /** The job's terms' hash, for a read of its escrow; null for a job that is not there. */
+  async terms(jobId: string): Promise<{ termsHash: string } | null> {
+    const job = await this.job(jobId);
+    return job ? { termsHash: job.terms_hash } : null;
+  }
+
+  /** The award is on Base for the chosen account: the job is awarded, its offers and what they held deleted. */
+  async awarded(jobId: string, worker: string, now: number): Promise<boolean> {
+    const chosen = await this.db
+      .prepare(`SELECT 1 AS hit FROM job_offers WHERE job_id = ? AND state = 'chosen' AND accept_account = ?`)
+      .bind(jobId, worker.toLowerCase())
+      .first<{ hit: number }>();
+    if (!chosen) return false;
+    const [, ended] = await this.db.batch(this.endStatements(jobId, 'awarded', now, ['chosen']));
+    return (ended?.meta?.changes ?? 0) > 0;
+  }
+
+  /** The escrow left Funded, or was awarded to someone else: the job closes and what it held goes. */
+  async close(jobId: string, now: number): Promise<void> {
+    await this.db.batch(this.endStatements(jobId, 'closed', now, ['open', 'chosen']));
+  }
+}

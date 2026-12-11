@@ -49,6 +49,8 @@ import { sepoliaRoutes } from './routes/sepolia.js';
 import { sessionRoutes } from './routes/session.js';
 import { jobsRoutes } from './routes/jobs.js';
 import { escrowRoutes } from './routes/jobsEscrow.js';
+import { runJobsSweep } from './services/work/jobsSweep.js';
+import { jobRequestRoutes, offerRoutes } from './routes/jobRequests.js';
 import { integrityRoutes } from './routes/integrity.js';
 import { kycRoutes } from './routes/kyc.js';
 import { onrampRoutes } from './routes/onramp.js';
@@ -182,8 +184,10 @@ app.route('/v1/locale', localeRoutes);
 app.route('/v1/work', workRoutes);
 app.route('/v1/work', workListingRoutes);
 app.route('/v1/work', workCorrectionRoutes);
+app.route('/v1/work', offerRoutes);
 app.route('/v1/jobs', jobsRoutes);
 app.route('/v1/jobs', escrowRoutes);
+app.route('/v1/jobs', jobRequestRoutes);
 app.route('/v1/vault', vaultRoutes);
 app.route('/v1/messages/attachments', attachmentRoutes);
 app.route('/v1/testnet', testnetRoutes);
@@ -236,12 +240,15 @@ app.onError((err, c) => {
 
 /**
  * The scheduled run (`wrangler.jsonc` `triggers.crons`): the handle
- * registry's sweep and the announcement indexer (`services/handles/cron.ts`).
+ * registry's sweep and the announcement indexer (`services/handles/cron.ts`),
+ * and the job requests' sweep (`services/work/jobRequests.ts`): what nobody
+ * reads is settled, and ended jobs go after their retention.
  * The default export stays the Hono app, which the tests call, with the
  * `scheduled` handler the Workers runtime looks for beside its `fetch`.
  */
 export default Object.assign(app, {
   scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(runHandlesCron(env, { now: () => Date.now() }));
+    ctx.waitUntil(runJobsSweep(env, Date.now()));
   },
 });
