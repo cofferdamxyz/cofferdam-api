@@ -435,6 +435,13 @@ export interface Env {
   /** Countries whose remote namespaces a remote intent queries, comma-separated ISO codes; unset, `us,br,mx`. */
   WORK_REMOTE_COUNTRIES?: string;
   /**
+   * `"true"` lets an Instant job's wave reach unbound workers (personhood tier 0), for testing hiring on phones that
+   * hold no bound passport (the founder, 2026-12-11). Honoured only under `ENVIRONMENT` `development` or `staging`
+   * and on Base Sepolia (`unboundOffersAllowed` in `routes/jobRequests.ts`); anywhere else a wave takes bound workers
+   * only. Delete it once the test phones bind again.
+   */
+  JOBS_TEST_UNBOUND_OFFERS?: string;
+  /**
    * The key of the account's Work pseudonym (`services/work/pseudonym.ts`):
    * HMAC-SHA-256 of the account, which the listing records are keyed by, so
    * none names the account. A secret, at least 32 characters (`openssl rand

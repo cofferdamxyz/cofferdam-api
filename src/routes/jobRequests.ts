@@ -51,6 +51,16 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 
 const envJobs = (env: Env) => (env.WORK_DB ? new D1JobRequestStore(env.WORK_DB) : null);
 
+/**
+ * Whether an Instant wave may reach unbound workers: only with `JOBS_TEST_UNBOUND_OFFERS` exactly `"true"`, under
+ * `ENVIRONMENT` `development` or `staging` (an unset or mistyped one counts as production), and on Base Sepolia.
+ */
+export function unboundOffersAllowed(env: Env, chainId: number): boolean {
+  if (chainId !== BASE_SEPOLIA_CHAIN_ID) return false;
+  if (env.ENVIRONMENT !== 'development' && env.ENVIRONMENT !== 'staging') return false;
+  return env.JOBS_TEST_UNBOUND_OFFERS === 'true';
+}
+
 function envEscrow(env: Env, chainId: number, escrow: Address, termsHash: Hex) {
   const factory = escrowFactoryAddress(chainId);
   const rpcUrl = chainRpcUrl(env, chainId);
@@ -167,8 +177,10 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     if (outcome.plan.intent.mode !== 'instant') return c.json({ ok: false, error: 'not_instant' }, 422);
 
     // The wave: the best qualified finalists, in recall's order. Instant takes no tier 2 (rule 2) and, as work-wallet.md's
-    // table says of a qualified worker, only a bound one (personhood tier 1 or more).
-    const picked = outcome.recall.finalists.filter((f) => f.gateTier === 1 && f.personhood >= 1).slice(0, WAVE_SIZE);
+    // table says of a qualified worker, only a bound one (personhood tier 1 or more), unless a Sepolia test deployment
+    // lets unbound ones in (`JOBS_TEST_UNBOUND_OFFERS`).
+    const minPersonhood = unboundOffersAllowed(c.env, chainId) ? 0 : 1;
+    const picked = outcome.recall.finalists.filter((f) => f.gateTier === 1 && f.personhood >= minPersonhood).slice(0, WAVE_SIZE);
     const rows = await stores.listings.get(picked.map((f) => f.listingId));
     const offers: NewOffer[] = [];
     picked.forEach((f, rank) => {

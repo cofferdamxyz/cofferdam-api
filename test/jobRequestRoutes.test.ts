@@ -12,7 +12,8 @@ import { Hono } from 'hono';
 import { keccak256, stringToHex, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createJobRequestRoutes, type JobRequestRouteDeps } from '../src/routes/jobRequests.js';
+import { BASE_SEPOLIA_CHAIN_ID } from '../src/chain/deployments.js';
+import { createJobRequestRoutes, unboundOffersAllowed, type JobRequestRouteDeps } from '../src/routes/jobRequests.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import type { JobEscrow } from '../src/services/escrows/read.js';
@@ -59,7 +60,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: () => number; intent?: Record<string, unknown> } = {}) {
+async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: () => number; intent?: Record<string, unknown>; env?: Record<string, string> } = {}) {
   const w = await workWorld({ 'work-intent': intentAnswer(o.intent ?? {}), 'work-classify': clefSays(/plumber|leak/) });
   const jobs = new D1JobRequestStore(w.db.d1);
   const clock = { now: issuedAt + 5_000 };
@@ -85,7 +86,7 @@ async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: ()
   h.route('/v1/jobs', hirer);
   h.route('/v1/work', worker);
   const post = async (path: string, body: unknown) => {
-    const res = await h.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...bearer }, body: JSON.stringify(body) }, ENV as never);
+    const res = await h.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...bearer }, body: JSON.stringify(body) }, { ...ENV, ...o.env } as never);
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const publish = async (d: ListingDraft) => {
@@ -123,6 +124,10 @@ describe('POST /v1/jobs/request', () => {
     await unbound.publish(draft({ pseudonym: 'p-unbound', tier: 0 }));
     expect(await unbound.post('/v1/jobs/request', request)).toEqual({ status: 200, body: { ok: true, state: 'no_finalists' } });
     expect(await unbound.jobs.terms(jobIdOf(CHAIN, ESCROW))).toBeNull();
+    // JOBS_TEST_UNBOUND_OFFERS counts on Base Sepolia only: the fixture's session names another chain, so still nobody.
+    const elsewhere = await app({ env: { JOBS_TEST_UNBOUND_OFFERS: 'true' } });
+    await elsewhere.publish(draft({ pseudonym: 'p-unbound', tier: 0 }));
+    expect(await elsewhere.post('/v1/jobs/request', request)).toEqual({ status: 200, body: { ok: true, state: 'no_finalists' } });
     // A plan the plane makes Curated (a licence a person must confirm) is never run as Instant, whatever the terms say.
     const licensed = await app({ intent: { credential: 'licensed plumber' } });
     await licensed.publish(draft({ pseudonym: 'p-plumber', certificates: ['Texas Journeyman Plumber License'] }));
@@ -195,5 +200,18 @@ describe('POST /v1/jobs/request/status', () => {
     const a = await app();
     await a.jobs.create({ jobId: jobIdOf(CHAIN, ESCROW), chainId: CHAIN, escrow: ESCROW, hirerTag: 'H-someone', terms: TERMS, termsHash: HASH }, [], a.clock.now);
     expect((await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).status).toBe(404);
+  });
+});
+
+describe('unboundOffersAllowed', () => {
+  it('lets unbound workers into a wave only on a Sepolia test deployment with the switch exactly "true"', () => {
+    const on = { JOBS_TEST_UNBOUND_OFFERS: 'true' };
+    expect(unboundOffersAllowed({ ...on, ENVIRONMENT: 'staging' } as never, BASE_SEPOLIA_CHAIN_ID)).toBe(true);
+    expect(unboundOffersAllowed({ ...on, ENVIRONMENT: 'development' } as never, BASE_SEPOLIA_CHAIN_ID)).toBe(true);
+    expect(unboundOffersAllowed({ ...on, ENVIRONMENT: 'production' } as never, BASE_SEPOLIA_CHAIN_ID)).toBe(false);
+    expect(unboundOffersAllowed({ ...on } as never, BASE_SEPOLIA_CHAIN_ID)).toBe(false);
+    expect(unboundOffersAllowed({ ...on, ENVIRONMENT: 'staging' } as never, 8453)).toBe(false);
+    expect(unboundOffersAllowed({ JOBS_TEST_UNBOUND_OFFERS: 'yes', ENVIRONMENT: 'staging' } as never, BASE_SEPOLIA_CHAIN_ID)).toBe(false);
+    expect(unboundOffersAllowed({ ENVIRONMENT: 'staging' } as never, BASE_SEPOLIA_CHAIN_ID)).toBe(false);
   });
 });

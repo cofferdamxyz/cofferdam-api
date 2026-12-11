@@ -99,6 +99,10 @@
     // address as arbiter (NO_ARBITER). 0110's factory drops the creator for the hirer's own
     // sponsored createAndFund with a plane-signed quote.
     "ESCROW_CREATE_ENABLED": "true",
+    // Instant waves reach unbound workers too, while the test phones hold no bound passport (the
+    // founder, 2026-12-11; routes/jobRequests.ts unboundOffersAllowed: development or staging on
+    // Base Sepolia only). Delete once the phones bind again.
+    "JOBS_TEST_UNBOUND_OFFERS": "true",
     // Who signs the relay and the handle registrar (workspace decision 0090,
     // cdp-setup.md E4; src/services/hotSigner.ts): "key" (the raw secrets
     // RELAYER_PRIVATE_KEY and HANDLE_REGISTRAR_KEY) or "cdp" (the CDP accounts
