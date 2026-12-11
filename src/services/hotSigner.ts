@@ -12,6 +12,9 @@
  *                             `cdp`: `RELAYER_CDP_ADDRESS` + the CDP secrets
  *   HANDLE_REGISTRAR_SIGNER   `key` (default): `HANDLE_REGISTRAR_KEY`
  *                             `cdp`: `HANDLE_REGISTRAR_CDP_ADDRESS` + the CDP secrets
+ *   ESCROW_CREATOR_SIGNER     `key` (default): `ESCROW_CREATOR_KEY`
+ *                             `cdp`: `ESCROW_CREATOR_CDP_ADDRESS` + the CDP secrets
+ *                             (the factory's authorized caller, workspace decision 0103 question 3)
  *
  * Any other value, or a `cdp` switch without its address or the CDP secrets,
  * is "not configured": the caller answers 503 and nothing falls back to a raw
@@ -79,16 +82,20 @@ export interface SignerEnv {
   HANDLE_REGISTRAR_SIGNER?: string;
   HANDLE_REGISTRAR_KEY?: string;
   HANDLE_REGISTRAR_CDP_ADDRESS?: string;
+  ESCROW_CREATOR_SIGNER?: string;
+  ESCROW_CREATOR_KEY?: string;
+  ESCROW_CREATOR_CDP_ADDRESS?: string;
   CDP_API_KEY_ID?: string;
   CDP_API_KEY_SECRET?: string;
   CDP_WALLET_SECRET?: string;
 }
 
-export type SignerRole = 'relayer' | 'registrar';
+export type SignerRole = 'relayer' | 'registrar' | 'escrowCreator';
 
 const ROLE_VARS = {
   relayer: { kind: 'RELAYER_SIGNER', key: 'RELAYER_PRIVATE_KEY', address: 'RELAYER_CDP_ADDRESS' },
   registrar: { kind: 'HANDLE_REGISTRAR_SIGNER', key: 'HANDLE_REGISTRAR_KEY', address: 'HANDLE_REGISTRAR_CDP_ADDRESS' },
+  escrowCreator: { kind: 'ESCROW_CREATOR_SIGNER', key: 'ESCROW_CREATOR_KEY', address: 'ESCROW_CREATOR_CDP_ADDRESS' },
 } as const satisfies Record<SignerRole, { kind: keyof SignerEnv; key: keyof SignerEnv; address: keyof SignerEnv }>;
 
 const PRIVATE_KEY = /^0x[0-9a-fA-F]{64}$/;

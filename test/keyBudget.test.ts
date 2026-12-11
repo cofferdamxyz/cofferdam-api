@@ -116,8 +116,8 @@ describe('the limits from KEY_BUDGETS', () => {
     const values = [...config.matchAll(/"KEY_BUDGETS":\s*("(?:[^"\\]|\\.)*")/g)].map((m) => JSON.parse(m[1]!) as string);
     expect(values).toHaveLength(1);
     const set = JSON.parse(values[0]!) as Record<string, BudgetLimitsWire>;
-    expect(Object.keys(set).sort()).toEqual(['registrar', 'relayer']);
-    for (const role of ['relayer', 'registrar'] as const) {
+    expect(Object.keys(set).sort()).toEqual(['escrowCreator', 'registrar', 'relayer']);
+    for (const role of ['relayer', 'registrar', 'escrowCreator'] as const) {
       const limits = budgetLimitsOf({ KEY_BUDGETS: values[0]! }, role);
       expect(limits).toEqual(set[role]);
       const { calls, gasWei, hardCalls, hardGasWei } = limits!;

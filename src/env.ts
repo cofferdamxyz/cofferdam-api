@@ -251,6 +251,33 @@ export interface Env {
   HANDLE_REGISTRAR_SIGNER?: string;
   /** The registrar's CDP account address (not a secret), read only under `HANDLE_REGISTRAR_SIGNER=cdp`. */
   HANDLE_REGISTRAR_CDP_ADDRESS?: string;
+  /**
+   * Who creates job escrows through `EscrowFactory.createSpotEscrow` and pays
+   * their gas (`routes/jobsEscrow.ts`; workspace decision 0103 question 3: the
+   * plane is the factory's only authorized caller): `key` (default,
+   * `ESCROW_CREATOR_KEY`) or `cdp` (`ESCROW_CREATOR_CDP_ADDRESS` with the CDP
+   * secrets). Its address must be authorized on the chain's factory by the
+   * factory's owner. Not configured, the route answers `503
+   * escrow_creator_unconfigured`.
+   */
+  ESCROW_CREATOR_SIGNER?: string;
+  /** The creator's CDP account address (not a secret), read only under `ESCROW_CREATOR_SIGNER=cdp`. */
+  ESCROW_CREATOR_CDP_ADDRESS?: string;
+  /** The creator's raw key (the founder's `wrangler secret put`), read only under `ESCROW_CREATOR_SIGNER=key`. */
+  ESCROW_CREATOR_KEY?: string;
+  /** `POST /v1/jobs/escrow` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
+  ESCROW_CREATE_ENABLED?: string;
+  /**
+   * The arbiter every job escrow names (workspace decision 0027: Cofferdam Inc.
+   * during the bootstrap phase; a Safe or a contract), per chain as JSON,
+   * `{"84532":"0x…"}`. Not set for the session's chain, the route answers `503
+   * escrow_arbiter_unset`: the escrow requires one, and it is never the hirer.
+   */
+  ESCROW_ARBITERS?: string;
+  /** `/v1/jobs/escrow`: the global brake, the per-IP ceiling, then per account after the gate. */
+  ESCROW_GLOBAL_RL?: RateLimit;
+  ESCROW_IP_RL?: RateLimit;
+  ESCROW_RL?: RateLimit;
 
   /**
    * Pods Finance's staging sandbox key (workspace decision 0100), for
@@ -531,7 +558,7 @@ export interface Env {
    */
   KEY_BUDGET_DO?: DurableObjectNamespace<KeyBudgetDO>;
   /**
-   * JSON by role (`relayer`, `registrar`): `calls` and `gasWei` (a decimal
+   * JSON by role (`relayer`, `registrar`, `escrowCreator`): `calls` and `gasWei` (a decimal
    * string) are the daily budget that alerts once crossed, `hardCalls` and
    * `hardGasWei` the hard stop that refuses, set well above normal use. A role
    * absent or malformed is counted with no alert and no stop.

@@ -91,6 +91,10 @@
     // CDP Headless Onramp (workspace decision 0103 rule 9; src/routes/onramp.ts):
     // off. CDP_ONRAMP_LIVE stays unset: it lets a production plane charge a card.
     "ONRAMP_ENABLED": "false",
+    // Job escrows (routes/jobsEscrow.ts; workspace decision 0087 question 23): off. On needs the
+    // creator (ESCROW_CREATOR_SIGNER, with ESCROW_CREATOR_KEY, the founder's secret, or a CDP
+    // account) authorized on the chain's EscrowFactory, and ESCROW_ARBITERS naming the arbiter.
+    "ESCROW_CREATE_ENABLED": "false",
     // Who signs the relay and the handle registrar (workspace decision 0090,
     // cdp-setup.md E4; src/services/hotSigner.ts): "key" (the raw secrets
     // RELAYER_PRIVATE_KEY and HANDLE_REGISTRAR_KEY) or "cdp" (the CDP accounts
@@ -107,8 +111,9 @@
     // The hot keys' daily budgets (decision 0090 item 11; src/services/keyBudgetStore.ts),
     // JSON by role: calls and gasWei alert, hardCalls and hardGasWei refuse, the
     // hard stop well above normal use. Base Sepolia's figures (the founder, 2026-12-01);
-    // mainnet's are 0080 C2's, so the production cut replaces this value:
-    "KEY_BUDGETS": "{\"relayer\":{\"calls\":100,\"gasWei\":\"300000000000000\",\"hardCalls\":5000,\"hardGasWei\":\"5000000000000000\"},\"registrar\":{\"calls\":50,\"gasWei\":\"100000000000000\",\"hardCalls\":2000,\"hardGasWei\":\"4000000000000000\"}}",
+    // mainnet's are 0080 C2's, so the production cut replaces this value. escrowCreator's are the
+    // session's of 2026-12-11 (a create deploys a whole escrow), for the founder to confirm:
+    "KEY_BUDGETS": "{\"relayer\":{\"calls\":100,\"gasWei\":\"300000000000000\",\"hardCalls\":5000,\"hardGasWei\":\"5000000000000000\"},\"registrar\":{\"calls\":50,\"gasWei\":\"100000000000000\",\"hardCalls\":2000,\"hardGasWei\":\"4000000000000000\"},\"escrowCreator\":{\"calls\":20,\"gasWei\":\"500000000000000\",\"hardCalls\":200,\"hardGasWei\":\"5000000000000000\"}}",
     // Celo mainnet, read-only: Self.xyz's identity registry lives there and
     // the attester's bind gate checks every proof against it. Must agree with
     // cofferdam-attester's CELO_RPC_URL chain (42220).
@@ -378,7 +383,12 @@
     // /v1/pepper: all callers, then per IP, then per account after the gate.
     { "name": "PEPPER_GLOBAL_RL", "namespace_id": "1143", "simple": { "limit": 120, "period": 60 } },
     { "name": "PEPPER_IP_RL", "namespace_id": "1144", "simple": { "limit": 10, "period": 60 } },
-    { "name": "PEPPER_RL", "namespace_id": "1145", "simple": { "limit": 4, "period": 60 } }
+    { "name": "PEPPER_RL", "namespace_id": "1145", "simple": { "limit": 4, "period": 60 } },
+    // /v1/jobs/escrow (routes/jobsEscrow.ts; off unless ESCROW_CREATE_ENABLED): the brake, the
+    // per-IP ceiling, and two creates a minute per account; the creator's daily budget is the stop.
+    { "name": "ESCROW_GLOBAL_RL", "namespace_id": "1146", "simple": { "limit": 60, "period": 60 } },
+    { "name": "ESCROW_IP_RL", "namespace_id": "1147", "simple": { "limit": 10, "period": 60 } },
+    { "name": "ESCROW_RL", "namespace_id": "1148", "simple": { "limit": 2, "period": 60 } }
   ],
 
   // ─────────────────────────────────────────────────────────────────

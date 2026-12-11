@@ -5,14 +5,14 @@
  * KYC at the plane's two checkpoints (workspace decision 0103 rule 2), behind
  * `KYC_ENFORCEMENT`, off by default.
  *
- * **Nothing calls this yet, because neither path exists in the plane**
- * (2026-11-30). When they are built:
- * - `enforceKyc(env, 'funding', hirer)` goes in the route that creates an
- *   escrow for a hirer, before the plane's `EscrowFactory.createSpotEscrow`
- *   (0103 question 3: the plane is the factory's only authorized caller). Its
- *   `taxIdCountry` then decides the escrow's token (rule 4).
- * - `enforceKyc(env, 'award', worker)` goes in the clearance signer, before
- *   it signs the award's EIP-712 clearance (rule 3;
+ * Where each call goes:
+ * - `enforceKyc(env, 'funding', hirer)` is in `POST /v1/jobs/escrow`
+ *   (`routes/jobsEscrow.ts`, 2026-12-11), before the plane's
+ *   `EscrowFactory.createSpotEscrow` (0103 question 3: the plane is the
+ *   factory's only authorized caller). Its `taxIdCountry` is to decide the
+ *   escrow's token (rule 4); not yet: the phone names the token.
+ * - `enforceKyc(env, 'award', worker)` goes in the clearance signer (not
+ *   built), before it signs the award's EIP-712 clearance (rule 3;
  *   `docs/runbooks/escrow-clearance-build.md`, step 4), for a worker cleared
  *   by KYC. A bound passport is the signer's other ground and not this one.
  *

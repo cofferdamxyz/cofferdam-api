@@ -47,7 +47,7 @@ import type { Address, Hex } from 'viem';
 
 import type { Env } from '../env.js';
 
-export type BudgetRole = 'relayer' | 'registrar';
+export type BudgetRole = 'relayer' | 'registrar' | 'escrowCreator';
 
 /** One role's limits; a missing one is no limit. */
 export interface BudgetLimits {
