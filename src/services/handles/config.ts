@@ -94,8 +94,8 @@ export const HOLD_MS = 14 * 24 * 60 * 60 * 1000;
 export const LIMIT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 /** A registry request's expiry may sit at most this far ahead. */
 export const REQUEST_MAX_AHEAD_S = 10 * 60;
-/** The Verified statement's life (rule 9): 30 days. */
-export const VERIFIED_TTL_S = 30 * 24 * 60 * 60;
+/** The Verified statement's life (rule 9): 14 days since workspace decision 0087 question 20 (2026-12-10; 30 before). */
+export const VERIFIED_TTL_S = 14 * 24 * 60 * 60;
 
 /**
  * The limits, each over 30 days. 0086 q20 (ruled 2026-11-19 as recommended) and rule 4: 0086 asks for

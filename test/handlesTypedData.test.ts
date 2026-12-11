@@ -45,7 +45,7 @@ describe('the EIP-712 types match the shared fixture', () => {
   });
 
   it('recovers every signed vector to its signer', async () => {
-    expect(fixture.signed.length).toBe(23);
+    expect(fixture.signed.length).toBe(24);
     for (const s of fixture.signed) {
       const message = messageOf(s.primaryType, s.message as Record<string, unknown>);
       const got =

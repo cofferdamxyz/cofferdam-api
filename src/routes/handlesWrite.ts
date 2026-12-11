@@ -18,7 +18,7 @@
  *   POST /v1/handles/:label/hold-record        (slow) the registrar's hold, renewal or veto (rule 3)
  *   POST /v1/handles/:label/advance            (slow) the registrar's signature on the immediate advance (rule 3)
  *   POST /v1/handles/:label/unfreeze           (slow) the registrar's signature on `unfreeze` (q15)
- *   POST /v1/handles/:label/verified           (slow) the Verified statement (rule 9)
+ *   POST /v1/handles/:label/verified           (slow) the Verified statement (rule 9; 0087 q20)
  *
  * Every route takes `{ account, … }` and passes one gate, in order: the
  * family's global brake and per-IP ceiling, the `csa1:` session pinned to the
@@ -28,6 +28,23 @@
  * handle-scoped request is then signed by the record's pinned handle key, in
  * the registry's EIP-712 domain, with a nonce taken once and an expiry at most
  * ten minutes ahead.
+ *
+ * The Verified statement (workspace decision 0087 question 20, ruled
+ * 2026-12-10 and 2026-12-11; 0086 rule 9 and its note in Status):
+ * `{ account, nonce, expiresAt, signature }`, the signature the handle key's
+ * over the SDK's `RequestVerified(handleId, serial, nonce, expiresAt)` in the
+ * registry domain, recovered against the anchor's current `owner` and
+ * `serial`, read at signing (never the D1 row's), so a rotated key and a
+ * released and re-claimed handle get nothing.
+ * Then the binding on the session's chain, refused rather than signed
+ * `bound: false`: `403 not_bound`, `409 rebind_pending` (the account's
+ * identifier has a re-bind waiting), `403 report_banned` (0087 rule 4's ban,
+ * a seam that answers false until the ban is built), `503
+ * binding_check_unavailable` when any of them cannot be read. The answer is
+ * `{ ok, statement: { handleId, serial, owner, bound: true, expiresAt },
+ * signature }`, `VerifiedStatement` signed by `HANDLE_STATEMENT_KEY` for
+ * `VERIFIED_TTL_S` (14 days). A peer takes it only while `serial` and `owner`
+ * still match the anchor.
  *
  * The photo takes no handle-key signature, on or off (discovery takes one to
  * turn on, since it publishes the inbox): it publishes no key and no inbox,
@@ -57,6 +74,7 @@ import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorit
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
 import { AnchorRevert, RegistrarBudgetStop, CHANGE_KIND, rpcAnchorChain, statementSignerOf, ZERO_ADDRESS, type AnchorChain, type AnchorRecord } from '../services/handles/anchor.js';
+import { readRebindPending, readReportBanned } from '../services/handles/binding.js';
 import {
   anchorAddressOf,
   claimDelayRange,
@@ -97,6 +115,10 @@ export interface HandlesWriteDeps {
   chain?(env: Env): AnchorChain | null;
   /** Whether the account is bound to a passport on `chainId` (default: the identity registry). */
   bound?(env: Env, account: Address, chainId: number): Promise<boolean>;
+  /** Whether the account's identifier has a re-bind pending on `chainId` (default: the same registry, `services/handles/binding.ts`). */
+  rebindPending?(env: Env, account: Address, chainId: number): Promise<boolean>;
+  /** Whether 0087 rule 4's Report ban covers the account's identifier (default: the seam, false until the ban is built). */
+  reportBanned?(env: Env, account: Address, chainId: number): Promise<boolean>;
 }
 
 export const defaultHandlesWriteDeps: HandlesWriteDeps = {
@@ -211,6 +233,10 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
   const registryOf = (env: Env) => (deps.registry ? deps.registry(env) : env.HANDLES_DB ? new D1HandleRegistry(env.HANDLES_DB) : null);
   const chainOf = (env: Env) => (deps.chain ? deps.chain(env) : rpcAnchorChain(env, anchorAddressOf(env)));
   const boundOf = (env: Env, account: Address, chainId: number) => (deps.bound ? deps.bound(env, account, chainId) : readAccountBound(env, account, chainId));
+  const rebindPendingOf = (env: Env, account: Address, chainId: number) =>
+    deps.rebindPending ? deps.rebindPending(env, account, chainId) : readRebindPending(env, account, chainId);
+  const reportBannedOf = (env: Env, account: Address, chainId: number) =>
+    deps.reportBanned ? deps.reportBanned(env, account, chainId) : readReportBanned(env, account, chainId);
 
   routes.use('*', async (c, next) => {
     await next();
@@ -931,21 +957,40 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
     '/:label/verified',
     handle('verified', async (c) => {
       // Slow: it signs a statement about the account's passport binding, which rules/cofferdam-identity.md
-      // keeps off a fast token (the review round of 2026-11-19, as /claim).
+      // keeps off a fast token (the review round of 2026-11-19, as /claim). High only (0086 q19).
       const a = await admit(c, 'slow', []);
       const chain = chainOrRefuse(c);
       const statementKey = statementKeyOrRefuse(c);
-      const { row } = await ownOnChain(c, a, chain);
-      let bound: boolean;
+      const { row, rec } = await ownOnChain(c, a, chain);
+      const b = a.body;
+      const now = deps.now();
+      // 0087 q20 (ruled 2026-12-11), the kill switch: the handle key's signature, over the anchor's serial,
+      // recovered against the anchor's owner as read now. A rotated key (a new owner) and a release and
+      // fresh claim (a new serial) get no statement.
+      const { nonce, expiresAt: requestExpiresAt } = requestWindow(b, now);
+      const request = { handleId: row.handleId, serial: BigInt(rec.serial), nonce, expiresAt: BigInt(requestExpiresAt) };
+      await signedBy('RequestVerified', request, signature(b, 'signature'), rec.owner, a, requestExpiresAt);
+      // Refused, never signed `bound: false` (0087 q20): not bound, a re-bind pending, or the Report ban.
+      const chainId = a.session.chainId;
+      let state: { bound: boolean; rebindPending: boolean; banned: boolean };
       try {
-        bound = await boundOf(c.env, a.account, a.session.chainId);
+        const [bound, rebindPending, banned] = await Promise.all([
+          boundOf(c.env, a.account, chainId),
+          rebindPendingOf(c.env, a.account, chainId),
+          reportBannedOf(c.env, a.account, chainId),
+        ]);
+        state = { bound, rebindPending, banned };
       } catch {
         return refuse(503, 'binding_check_unavailable');
       }
-      const expiresAt = Math.floor(deps.now() / 1000) + VERIFIED_TTL_S;
-      const message = { handleId: row.handleId, serial: BigInt(row.serial!), owner: getAddress(row.owner!), bound, expiresAt: BigInt(expiresAt) };
+      if (!state.bound) refuse(403, 'not_bound');
+      if (state.rebindPending) refuse(409, 'rebind_pending');
+      if (state.banned) refuse(403, 'report_banned');
+      const expiresAt = Math.floor(now / 1000) + VERIFIED_TTL_S;
+      const owner = getAddress(rec.owner);
+      const message = { handleId: row.handleId, serial: BigInt(rec.serial), owner, bound: true, expiresAt: BigInt(expiresAt) };
       const sig = await signRegistry(statementKey, HANDLES_CHAIN_ID, 'VerifiedStatement', message);
-      return c.json({ ok: true, statement: { ...message, serial: row.serial, expiresAt }, signature: sig });
+      return c.json({ ok: true, statement: { handleId: row.handleId, serial: rec.serial, owner, bound: true, expiresAt }, signature: sig });
     }),
   );
 

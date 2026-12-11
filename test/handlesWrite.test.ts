@@ -22,11 +22,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHandlesRoutes } from '../src/routes/handles.js';
 import { createHandlesWriteRoutes, REGISTRAR_SENDS_PER_DAY } from '../src/routes/handlesWrite.js';
 import { forgetRoots, sqlSuccessionStore, type AccountSuccessionPort, type SuccessionSql } from '../src/services/accountSuccession.js';
-import { skipsGate } from '../src/services/handles/config.js';
+import { skipsGate, VERIFIED_TTL_S } from '../src/services/handles/config.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { TIER } from '../src/services/ceremony.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import { AnchorRevert, CHANGE_KIND, codeBefore, contractRevert, RegistrarSendUncertain, type CodeReader } from '../src/services/handles/anchor.js';
+import { readRebindPending, readReportBanned, rebindPendingOn } from '../src/services/handles/binding.js';
+import { DEPLOYMENTS_BY_CHAIN } from '../src/chain/deployments.js';
 import { mapKeysOf } from '../src/services/handles/mapKey.js';
 import { handleIdOf } from '../src/services/handles/grammar.js';
 import { D1HandleRegistry, RegistryConflict } from '../src/services/handles/registry.js';
@@ -102,7 +104,16 @@ interface World {
   advance(ms: number): void;
 }
 
-function world(o: { authority?: AuthorityCheck; env?: Record<string, unknown>; anchor?: boolean; bound?: boolean } = {}): World {
+/** A binding read's answer in the world: a value, or an error for a node that cannot answer. */
+type Read = boolean | Error;
+const answer = async (r: Read | undefined, fallback: boolean) => {
+  if (r instanceof Error) throw r;
+  return r ?? fallback;
+};
+
+function world(
+  o: { authority?: AuthorityCheck; env?: Record<string, unknown>; anchor?: boolean; bound?: Read; rebindPending?: Read; reportBanned?: Read } = {},
+): World {
   const db = handlesD1();
   const clock = { ms: v2.issuedAt + 1_000 };
   const chainClock = { now: Math.floor(clock.ms / 1000) };
@@ -121,7 +132,9 @@ function world(o: { authority?: AuthorityCheck; env?: Record<string, unknown>; a
       replayStore: () => replay,
       registry: () => registry,
       chain: () => (o.anchor === false ? null : anchor),
-      bound: async () => o.bound ?? true,
+      bound: () => answer(o.bound, true),
+      rebindPending: () => answer(o.rebindPending, false),
+      reportBanned: () => answer(o.reportBanned, false),
     }),
   );
   const env = (extra: Record<string, unknown> = {}) => ({
@@ -878,27 +891,176 @@ describe('hold, veto, advance and unfreeze', () => {
 
 // ── the Verified statement (rule 9) ─────────────────────────────────────────
 
+/** The phone's `RequestVerified`, signed by `key` over `serial` (the anchor's, as the phone reads it). */
+async function verifiedBody(w: World, o: { key?: typeof owner0; serial?: number; label?: string } = {}) {
+  const n = nonce();
+  const expiresAt = exp(w);
+  const message = { handleId: handleIdOf(o.label ?? 'ana'), serial: BigInt(o.serial ?? 1), nonce: n, expiresAt: BigInt(expiresAt) };
+  return { nonce: n, expiresAt, signature: await signRegistry(o.key ?? owner0, 84532, 'RequestVerified', message) };
+}
+
+/** The statement's signer, recovered as a peer would. */
+async function statementSigner(out: Record<string, unknown>) {
+  const st = out.statement as Record<string, unknown>;
+  return registrySigner(84532, 'VerifiedStatement', { ...st, serial: BigInt(st.serial as number), expiresAt: BigInt(st.expiresAt as number) }, out.signature as Hex);
+}
+
 describe('POST /v1/handles/:label/verified', () => {
-  it('signs (handleId, serial, owner, bound, expiry) for 30 days', async () => {
-    const w = world({ bound: true });
+  it('signs (handleId, serial, owner, bound, expiry) for 14 days (0087 q20), on a slow session only', async () => {
+    expect(VERIFIED_TTL_S).toBe(14 * 86_400);
+    const w = world();
     await claimed(w);
-    const out = await json(await w.post('/ana/verified', {}, { slow: true }));
-    expect((await w.post('/ana/verified', {})).status).toBe(401);
-    const st = out.statement as Record<string, unknown>;
-    expect(st).toMatchObject({ handleId: handleIdOf('ana'), serial: 1, owner: owner0.address, bound: true, expiresAt: Math.floor(w.clock.ms / 1000) + 30 * 86_400 });
-    const signer = await registrySigner(84532, 'VerifiedStatement', { ...st, serial: 1n, expiresAt: BigInt(st.expiresAt as number) }, out.signature as Hex);
-    expect(signer).toBe(statementKey.address);
+    expect((await w.post('/ana/verified', await verifiedBody(w))).status).toBe(401); // fast: step_up_required
+    const res = await w.post('/ana/verified', await verifiedBody(w), { slow: true });
+    expect(res.status).toBe(200);
+    const out = await json(res);
+    expect(out.statement).toEqual({ handleId: handleIdOf('ana'), serial: 1, owner: owner0.address, bound: true, expiresAt: Math.floor(w.clock.ms / 1000) + 14 * 86_400 });
+    expect(await statementSigner(out)).toBe(statementKey.address);
+    expect(logged()).not.toContain('"ana"');
+    expect(logged()).not.toContain(ACCOUNT.toLowerCase());
+  });
+
+  it("needs the handle key's signature: missing, malformed, by another key, for another handle, or replayed, it is refused", async () => {
+    const w = world();
+    await claimed(w);
+    const good = await verifiedBody(w);
+    expect(await json(await w.post('/ana/verified', { nonce: good.nonce, expiresAt: good.expiresAt }, { slow: true }))).toMatchObject({ error: 'bad_request', field: 'signature' });
+    expect(await json(await w.post('/ana/verified', {}, { slow: true }))).toMatchObject({ error: 'bad_request', field: 'nonce' });
+    expect(await json(await w.post('/ana/verified', { ...good, signature: '0x1234' }, { slow: true }))).toMatchObject({ error: 'bad_request', field: 'signature' });
+    // Another key (a linked phone has no handle key of this epoch; here the next epoch's, not on the anchor).
+    const other = await w.post('/ana/verified', await verifiedBody(w, { key: owner1 }), { slow: true });
+    expect(other.status).toBe(401);
+    expect(await json(other)).toMatchObject({ error: 'bad_signature', field: 'RequestVerified' });
+    // The owner's request for another handle, and the owner's `ReleaseHandle` with the same fields, never pass.
+    expect(await json(await w.post('/ana/verified', await verifiedBody(w, { label: 'bob' }), { slow: true }))).toMatchObject({ error: 'bad_signature' });
+    const n = nonce();
+    const release = await signRegistry(owner0, 84532, 'ReleaseHandle', { handleId: handleIdOf('ana'), serial: 1n, nonce: n, expiresAt: BigInt(exp(w)) });
+    expect(await json(await w.post('/ana/verified', { nonce: n, expiresAt: exp(w), signature: release }, { slow: true }))).toMatchObject({ error: 'bad_signature' });
+    // An expired request, and a replay of a good one.
+    expect(await json(await w.post('/ana/verified', { ...good, expiresAt: Math.floor(w.clock.ms / 1000) - 1 }, { slow: true }))).toMatchObject({ error: 'expired' });
+    expect((await w.post('/ana/verified', good, { slow: true })).status).toBe(200);
+    expect(await json(await w.post('/ana/verified', good, { slow: true }))).toMatchObject({ error: 'replayed' });
+  });
+
+  it('gives a rotated key none: once the anchor names a new owner, the old key is refused and the statement names the new one (the kill switch)', async () => {
+    const w = world();
+    await claimed(w);
+    const id = handleIdOf('ana');
+    const before = await json(await w.post('/ana/verified', await verifiedBody(w), { slow: true }));
+    expect((before.statement as Record<string, unknown>).owner).toBe(owner0.address);
+    // The handle key rotates on the anchor (an advance or the Safe's rekey): same serial, new owner.
+    w.anchor.records.set(id, { ...(await w.anchor.record(id)), owner: owner1.address, metaAddress: META1 });
+    const stale = await w.post('/ana/verified', await verifiedBody(w), { slow: true });
+    expect(stale.status).toBe(401);
+    expect(await json(stale)).toMatchObject({ error: 'bad_signature', field: 'RequestVerified' });
+    const out = await json(await w.post('/ana/verified', await verifiedBody(w, { key: owner1 }), { slow: true }));
+    expect(out.statement).toMatchObject({ serial: 1, owner: owner1.address, bound: true });
+    expect(await statementSigner(out)).toBe(statementKey.address);
+  });
+
+  it("reads serial and owner from the anchor at signing, never from the registry's row", async () => {
+    const w = world();
+    await claimed(w);
+    const id = handleIdOf('ana');
+    // The anchor's record has moved on to serial 3 (a release and a fresh claim by the same key) while the row still says 1.
+    w.anchor.records.set(id, { ...(await w.anchor.record(id)), serial: 3 });
+    expect((await w.registry.row('ana'))?.serial).toBe(1);
+    expect(await json(await w.post('/ana/verified', await verifiedBody(w, { serial: 1 }), { slow: true }))).toMatchObject({ error: 'bad_signature' });
+    const out = await json(await w.post('/ana/verified', await verifiedBody(w, { serial: 3 }), { slow: true }));
+    expect(out.statement).toMatchObject({ handleId: id, serial: 3, owner: owner0.address, bound: true });
+    expect(await statementSigner(out)).toBe(statementKey.address);
+    expect((await w.registry.row('ana'))?.serial).toBe(1);
+    // Unowned on the anchor (released, or the Safe's forceRelease): nothing to sign about.
+    w.anchor.records.set(id, { ...(await w.anchor.record(id)), owner: '0x0000000000000000000000000000000000000000' });
+    expect(await json(await w.post('/ana/verified', await verifiedBody(w, { serial: 3 }), { slow: true }))).toMatchObject({ error: 'not_on_chain' });
+  });
+
+  it('refuses an unbound account (not_bound), a pending re-bind (rebind_pending) and a Report ban (report_banned), never signing bound: false', async () => {
+    for (const [o, status, error] of [
+      [{ bound: false }, 403, 'not_bound'],
+      [{ rebindPending: true }, 409, 'rebind_pending'],
+      [{ reportBanned: true }, 403, 'report_banned'],
+      [{ bound: new Error('node down') }, 503, 'binding_check_unavailable'],
+      [{ rebindPending: new Error('node down') }, 503, 'binding_check_unavailable'],
+      [{ reportBanned: new Error('ban store down') }, 503, 'binding_check_unavailable'],
+    ] as const) {
+      const w = world(o);
+      await claimed(w);
+      const res = await w.post('/ana/verified', await verifiedBody(w), { slow: true });
+      expect(res.status, error).toBe(status);
+      const out = await json(res);
+      expect(out, error).toEqual({ ok: false, error });
+      expect(out.statement).toBeUndefined();
+    }
+  });
+
+  it('checks the signature before reading the binding, so a request without the handle key learns nothing of it', async () => {
+    const w = world({ bound: false });
+    await claimed(w);
+    expect(await json(await w.post('/ana/verified', await verifiedBody(w, { key: owner1 }), { slow: true }))).toMatchObject({ error: 'bad_signature' });
   });
 
   it('refuses without a statement key of its own: unset, or the registrar key itself (review 2026-11-19, M5)', async () => {
-    const w = world({ bound: true });
+    const w = world();
     await claimed(w);
-    expect(await json(await w.post('/ana/verified', {}, { slow: true, env: { HANDLE_STATEMENT_KEY: undefined } }))).toMatchObject({ error: 'statement_key_unprovisioned' });
+    expect(await json(await w.post('/ana/verified', await verifiedBody(w), { slow: true, env: { HANDLE_STATEMENT_KEY: undefined } }))).toMatchObject({ error: 'statement_key_unprovisioned' });
     const env = { HANDLE_STATEMENT_KEY: fixture.keys.registrar.privateKey, HANDLE_REGISTRAR_KEY: fixture.keys.registrar.privateKey };
-    expect(await json(await w.post('/ana/verified', {}, { slow: true, env }))).toMatchObject({ error: 'statement_key_unprovisioned' });
+    expect(await json(await w.post('/ana/verified', await verifiedBody(w), { slow: true, env }))).toMatchObject({ error: 'statement_key_unprovisioned' });
     // A rename without it is refused before anything is written.
     expect(await json(await w.post('/ana/rename', {}, { slow: true, env: { HANDLE_STATEMENT_KEY: undefined } }))).toMatchObject({ error: 'statement_key_unprovisioned' });
     expect((await w.registry.row('ana'))?.state).toBe('active');
+  });
+});
+
+describe("the Verified statement's binding reads (services/handles/binding.ts)", () => {
+  const REGISTRY = getAddress('0x' + '42'.repeat(20));
+  const NEW = getAddress('0x' + '43'.repeat(20));
+  const ZERO = '0x0000000000000000000000000000000000000000';
+  function reader(answers: Record<string, unknown>) {
+    const calls: string[] = [];
+    return {
+      calls,
+      readContract: (args: { functionName: string; address: Address; args: readonly unknown[] }) => {
+        calls.push(args.functionName);
+        expect(args.address).toBe(REGISTRY);
+        // The identifier (or nullifier) goes to pendingRebind, never the account.
+        expect(args.args).toEqual(args.functionName === 'pendingRebind' ? [answers.accountToIdentifier ?? answers.accountToNullifier] : [ACCOUNT]);
+        return Promise.resolve(answers[args.functionName]);
+      },
+    };
+  }
+
+  it("reads CofferdamIdentityRegistry's account to identifier to pendingRebind", async () => {
+    const none = reader({ accountToIdentifier: '0x' + '00'.repeat(32) });
+    expect(await rebindPendingOn(none, 'identity', REGISTRY, ACCOUNT)).toBe(false);
+    expect(none.calls).toEqual(['accountToIdentifier']);
+    const idle = reader({ accountToIdentifier: '0x' + '11'.repeat(32), pendingRebind: [ZERO, ZERO, 0, ZERO] });
+    expect(await rebindPendingOn(idle, 'identity', REGISTRY, ACCOUNT)).toBe(false);
+    const pending = reader({ accountToIdentifier: '0x' + '11'.repeat(32), pendingRebind: [ACCOUNT, NEW, 1_900_000_000, REGISTRY] });
+    expect(await rebindPendingOn(pending, 'identity', REGISTRY, ACCOUNT)).toBe(true);
+    expect(pending.calls).toEqual(['accountToIdentifier', 'pendingRebind']);
+  });
+
+  it("reads Base Sepolia's NullifierRegistry the same way until the cut-over", async () => {
+    expect(await rebindPendingOn(reader({ accountToNullifier: 0n }), 'nullifier', REGISTRY, ACCOUNT)).toBe(false);
+    expect(await rebindPendingOn(reader({ accountToNullifier: 7n, pendingRebind: [ZERO, 0] }), 'nullifier', REGISTRY, ACCOUNT)).toBe(false);
+    expect(await rebindPendingOn(reader({ accountToNullifier: 7n, pendingRebind: [NEW, 1_900_000_000] }), 'nullifier', REGISTRY, ACCOUNT)).toBe(true);
+  });
+
+  it('throws when the node fails, and the Report ban is a seam that answers false until it is built', async () => {
+    const down = { readContract: () => Promise.reject(new Error('node down')) };
+    await expect(rebindPendingOn(down, 'identity', REGISTRY, ACCOUNT)).rejects.toThrow('node down');
+    expect(await readReportBanned({} as never, ACCOUNT, 84532)).toBe(false);
+  });
+
+  it('reads the registry readAccountBound reads, and throws on a chain with neither (binding_check_unavailable, never a guess)', async () => {
+    const empty = { 84532: {}, 8453: {} } as const;
+    await expect(readRebindPending({} as never, ACCOUNT, 84532, empty)).rejects.toThrow('no identity registry on chain 84532');
+    // Mainnet is off without BASE_MAINNET_ENABLED: no chain at all.
+    await expect(readRebindPending({} as never, ACCOUNT, 8453)).rejects.toThrow('no identity registry on chain 8453');
+    // Base Sepolia's table has Self's NullifierRegistry and no CofferdamIdentityRegistry until the cut-over (decision 0080).
+    expect(DEPLOYMENTS_BY_CHAIN[84532].NullifierRegistry).toBeDefined();
+    expect(DEPLOYMENTS_BY_CHAIN[84532].CofferdamIdentityRegistry).toBeUndefined();
   });
 });
 

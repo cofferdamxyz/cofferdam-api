@@ -71,7 +71,7 @@ export const ANCHOR_TYPES = {
   RegistrarUnfreeze: [f('handleId', 'bytes32'), f('frozenUntil', 'uint64'), f('nonce', 'uint256'), f('deadline', 'uint64')],
 } as const;
 
-/** The registry's 5 handle-scoped request types (SDK `HANDLE_REGISTRY_TYPES`), plus the plane's two statements. */
+/** The registry's 6 handle-scoped request types (SDK `HANDLE_REGISTRY_TYPES`), plus the plane's two statements. */
 export const REGISTRY_TYPES = {
   RegistryClaim: [f('label', 'string'), f('handleId', 'bytes32'), f('owner', 'address'), f('metaAddress', 'bytes'), f('nonce', 'bytes32'), f('expiresAt', 'uint64')],
   SetDiscoverable: [
@@ -103,9 +103,11 @@ export const REGISTRY_TYPES = {
     f('nonce', 'bytes32'),
     f('expiresAt', 'uint64'),
   ],
+  // The owner's request for the Verified statement (0087 question 20, ruled 2026-12-11), SDK `RequestVerified`.
+  RequestVerified: [f('handleId', 'bytes32'), f('serial', 'uint64'), f('nonce', 'bytes32'), f('expiresAt', 'uint64')],
   // ASSUMPTION(0086 rule 7): the same-identity statement a rename notice carries; fields this build's.
   SameIdentity: [f('oldHandleId', 'bytes32'), f('newHandleId', 'bytes32'), f('newSerial', 'uint64'), f('newOwner', 'address'), f('issuedAt', 'uint64')],
-  // ASSUMPTION(0086 rule 9): the Verified statement, valid 30 days; fields this build's.
+  // ASSUMPTION(0086 rule 9): the Verified statement, valid 14 days (0087 question 20); fields this build's.
   VerifiedStatement: [f('handleId', 'bytes32'), f('serial', 'uint64'), f('owner', 'address'), f('bound', 'bool'), f('expiresAt', 'uint64')],
 } as const;
 
