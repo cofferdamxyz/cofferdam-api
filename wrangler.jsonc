@@ -91,11 +91,14 @@
     // CDP Headless Onramp (workspace decision 0103 rule 9; src/routes/onramp.ts):
     // off. CDP_ONRAMP_LIVE stays unset: it lets a production plane charge a card.
     "ONRAMP_ENABLED": "false",
-    // Job escrows (routes/jobsEscrow.ts; workspace decision 0087 question 23): off. On needs the
-    // creator (ESCROW_CREATOR_SIGNER, with ESCROW_CREATOR_KEY, the founder's secret, or a CDP
-    // account) authorized on the chain's EscrowFactory. ESCROW_ARBITERS is optional until
-    // arbitration plugs in: unset, an escrow names the dead address as arbiter (NO_ARBITER).
-    "ESCROW_CREATE_ENABLED": "false",
+    // Job escrows (routes/jobsEscrow.ts; workspace decision 0087 question 23): on since
+    // 2026-12-11 for Base Sepolia (the founder). It needs the creator (ESCROW_CREATOR_SIGNER, with
+    // ESCROW_CREATOR_KEY, the founder's secret, or a CDP account) authorized on the chain's
+    // EscrowFactory (base-contracts `yarn escrow:authorize-creator:sepolia`) and holding ETH for
+    // gas. ESCROW_ARBITERS is optional until arbitration plugs in: unset, an escrow names the dead
+    // address as arbiter (NO_ARBITER). 0110's factory drops the creator for the hirer's own
+    // sponsored createAndFund with a plane-signed quote.
+    "ESCROW_CREATE_ENABLED": "true",
     // Who signs the relay and the handle registrar (workspace decision 0090,
     // cdp-setup.md E4; src/services/hotSigner.ts): "key" (the raw secrets
     // RELAYER_PRIVATE_KEY and HANDLE_REGISTRAR_KEY) or "cdp" (the CDP accounts
