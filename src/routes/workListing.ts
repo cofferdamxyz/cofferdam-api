@@ -84,6 +84,7 @@ import {
   type ListingDraft,
   type PublishOutcome,
 } from '../services/work/listings.js';
+import { isSealedAddress } from '../services/notify.js';
 import { pseudonymKey, workPseudonym } from '../services/work/pseudonym.js';
 import { parseTau } from '../services/work/registry.js';
 import { allStores, envWorkStores, listingStores, UNPROVISIONED, type WorkStores } from '../services/work/stores.js';
@@ -295,6 +296,29 @@ export function createWorkListingRoutes(deps: ListingRouteDeps = defaultWorkRout
       return c.json({ ok: true, personhood, ...done });
     } catch (err) {
       workLog({ event: 'work_listing_personhood_failed', reason: failureOf(err) });
+      return c.json({ ok: false, error: 'work_store_unavailable' }, 503);
+    }
+  });
+
+  // The worker's sealed push address for job offers (workspace decision 0131): set on every listing of the account's
+  // pseudonym, or cleared with null. It goes with each listing (Looking for work off); a listing published after this
+  // has none until the phone sends it again. No model, on the off keys: clearing it is never starved by other traffic.
+  routes.post('/listing/push', async (c) => {
+    const admitted = await offGate.admitWithoutModels<{ push: string | null }>(c, (b) => {
+      if (b.push === null || isSealedAddress(b.push)) return { push: b.push as string | null };
+      return c.json({ ok: false, error: 'bad_request', field: 'push' }, 400);
+    });
+    if (admitted instanceof Response) return admitted;
+    const stores = listingStores(storesOf(c.env));
+    if (typeof stores === 'string') return c.json({ ok: false, error: UNPROVISIONED[stores] }, 503);
+    const key = pseudonymKey(c.env.WORK_PSEUDONYM_KEY);
+    if (!key) return c.json({ ok: false, error: 'pseudonym_key_unprovisioned' }, 503);
+    try {
+      const listings = await stores.listings.setPush(await workPseudonym(key, await accountRootOf(c.env, admitted.account)), admitted.input.push);
+      workLog({ event: 'work_listing_push', on: admitted.input.push !== null, listings });
+      return c.json({ ok: true, listings });
+    } catch (err) {
+      workLog({ event: 'work_listing_push_failed', reason: failureOf(err) });
       return c.json({ ok: false, error: 'work_store_unavailable' }, 503);
     }
   });

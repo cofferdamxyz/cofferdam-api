@@ -15,6 +15,7 @@ import type { ActivityDO } from './services/activityDO.js';
 import type { AttachmentIssuerDO } from './services/attachmentIssuerDO.js';
 import type { AttachmentQuotaDO } from './services/attachmentQuotaDO.js';
 import type { BindBundleDO } from './services/bindBundleDO.js';
+import type { PushEventsBinding } from './services/notify.js';
 import type { ChatUsageDO } from './services/chatUsageDO.js';
 import type { KeyBudgetDO } from './services/keyBudgetDO.js';
 import type { KycDO } from './services/kycDO.js';
@@ -786,6 +787,11 @@ export interface Env {
    * `env.ATTESTER.signBind(...)` call is fully typed.
    */
   ATTESTER: Service<AttesterRpc>;
+  /**
+   * The push relay's named entrypoint `Events` (workspace decision 0131): the plane's job events go to a phone's sealed
+   * address through it. Unbound, nothing is sent (`services/notify.ts`).
+   */
+  PUSH_EVENTS?: PushEventsBinding;
   // PROVER: Service<ProverRpc>;  // Sessions 4-5
 
   // ── Durable Object namespaces (provisioned in later sessions) ───

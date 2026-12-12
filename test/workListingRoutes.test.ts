@@ -68,7 +68,9 @@ async function app(env: Record<string, unknown> = STAGING, deps: Partial<Listing
       h.request('/v1/work/listing', { method, headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, env as never);
   const personhood = (body: unknown, headers: Record<string, string> = bearer) =>
     h.request('/v1/work/listing/personhood', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, env as never);
-  return { ...w, calls, checks, put: send('PUT'), del: send('DELETE'), personhood };
+  const push = (body: unknown, headers: Record<string, string> = bearer) =>
+    h.request('/v1/work/listing/push', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, env as never);
+  return { ...w, calls, checks, put: send('PUT'), del: send('DELETE'), personhood, push };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -351,6 +353,20 @@ describe('PUT /v1/work/listing', () => {
     const all = lines.join('\n');
     expect(all).toContain('work_listing');
     for (const secret of [fxAccount.slice(2).toLowerCase(), pseudonym.toLowerCase(), 'plumber', '555']) expect(all.toLowerCase()).not.toContain(secret);
+  });
+});
+
+describe('POST /v1/work/listing/push (decision 0131)', () => {
+  const SEALED = `AQ${'s'.repeat(60)}`;
+  it('sets the sealed address on the account’s listings, clears it with null, and takes nothing else', async () => {
+    const a = await app();
+    await a.put({ account: fxAccount, ...DRAFT });
+    const on = await a.push({ account: fxAccount, push: SEALED });
+    expect(await on.json()).toEqual({ ok: true, listings: 1 });
+    expect((a.db.sqlite.prepare('SELECT push FROM listings').get() as { push: string }).push).toBe(SEALED);
+    expect(await (await a.push({ account: fxAccount, push: null })).json()).toEqual({ ok: true, listings: 1 });
+    expect((a.db.sqlite.prepare('SELECT push FROM listings').get() as { push: string | null }).push).toBeNull();
+    expect((await a.push({ account: fxAccount, push: 'https://push.cofferdam.xyz/v1/d/x' })).status).toBe(400);
   });
 });
 

@@ -219,7 +219,10 @@
   //   account and the binding resolves at request time.
   // ─────────────────────────────────────────────────────────────────
   "services": [
-    { "binding": "ATTESTER", "service": "cofferdam-attester" }
+    { "binding": "ATTESTER", "service": "cofferdam-attester" },
+    // The push relay's job events (workspace decision 0131): its named entrypoint `Events`, reachable only over this
+    // binding. Deploy the relay first (`xmtp/push-relay`), then the plane.
+    { "binding": "PUSH_EVENTS", "service": "cofferdam-push-relay", "entrypoint": "Events" }
   ],
 
   // ─────────────────────────────────────────────────────────────────

@@ -167,6 +167,8 @@ export interface ListingStore {
   /** The profile ids the pseudonym holds a listing for. */
   profilesOf(pseudonym: string): Promise<string[]>;
   delete(listingId: string): Promise<void>;
+  /** Sets or clears the pseudonym's sealed push address on all its listings (decision 0131); how many it is on. */
+  setPush(pseudonym: string, push: string | null): Promise<number>;
   /** Set the personhood of every listing the pseudonym holds, leaving `updatedAt` (the last publish) as it is; the ids of all of them. */
   setPersonhood(pseudonym: string, tier: 0 | 1 | 2): Promise<string[]>;
 }
@@ -187,6 +189,10 @@ interface ListingRow {
 
 export class D1ListingStore implements ListingStore {
   constructor(private readonly db: D1Database) {}
+
+  setPush(pseudonym: string, push: string | null): Promise<number> {
+    return setListingPush(this.db, pseudonym, push);
+  }
 
   async put(r: ListingRecord, limit?: number): Promise<boolean> {
     // A negative ?12 is no limit. The SELECT's WHERE also keeps SQLite from
@@ -714,4 +720,13 @@ export async function unpublishListing(deps: Pick<PublishDeps, 'index' | 'listin
   await deps.index.deleteByIds([listingId]);
   await deps.listings.delete(listingId);
   return listingId;
+}
+
+/**
+ * Sets (or clears, with null) the worker's sealed push address on every listing of a pseudonym (workspace decision
+ * 0131). Answers how many listings it is on now.
+ */
+export async function setListingPush(db: D1Database, pseudonym: string, push: string | null): Promise<number> {
+  const { meta } = await db.prepare('UPDATE listings SET push = ? WHERE pseudonym = ?').bind(push, pseudonym).run();
+  return meta.changes ?? 0;
 }

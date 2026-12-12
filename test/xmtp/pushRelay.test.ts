@@ -4,10 +4,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fromB64, fromB64Url, toB64, utf8 } from '../../xmtp/push-relay/src/b64.js';
 import { encryptHint, hintKeys } from '../../xmtp/push-relay/src/hint.js';
+vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }));
+
+import { EVENT_ALERTS, readEvent, sendEvent } from '../../xmtp/push-relay/src/events.js';
 import relay, { handleDelivery, handleSeal, type Env } from '../../xmtp/push-relay/src/index.js';
 import { classifyApns, classifyFcm, resetProviderCaches } from '../../xmtp/push-relay/src/providers.js';
 import { loadKeyRing, seal, unseal, type DeliveryRecord } from '../../xmtp/push-relay/src/seal.js';
@@ -431,5 +434,56 @@ describe('the hint vector shared with the app', () => {
     expect(JSON.parse(new TextDecoder().decode(plain))).toEqual({ t: VECTOR.topic, s: VECTOR.seq });
     const sealed = await encryptHint(key, { topic: fromB64(VECTOR.topic)!, sequenceId: VECTOR.seq });
     expect(sealed.collapseId).toBe(VECTOR.collapseId);
+  });
+});
+
+describe('events from the plane (decision 0131)', () => {
+  const OFFER = 'OAbCdEfGhIjKlMnOpQrStUv';
+
+  async function send(rec: DeliveryRecord, kind: unknown, ref: unknown, answers: Record<string, () => Response>) {
+    const e = await env();
+    const sealed = await seal(rec, await loadKeyRing(SEAL_KEYS), 1);
+    const ff = fakeFetch(answers);
+    const outcome = await sendEvent(e, sealed, kind, ref, ff.fetcher, NOW);
+    return { outcome, calls: ff.calls };
+  }
+
+  it('wakes an iPhone with the kind’s fixed line in its sealed language, and nothing of the job', async () => {
+    const { outcome, calls } = await send(record({ lang: 'pt' }), 'job_offer', OFFER, { 'api.push.apple.com': () => new Response(null, { status: 200 }) });
+    expect(outcome).toBe('delivered');
+    const payload = JSON.parse(calls[0]!.init.body as string);
+    expect(payload).toEqual({ aps: { alert: EVENT_ALERTS.job_offer.pt, sound: 'default' }, k: 'job_offer', r: OFFER });
+    expect((calls[0]!.init.headers as Record<string, string>)['apns-collapse-id']).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('shows Android a system notification with the kind as data, and reads a seal from before the language as English', async () => {
+    const answers = {
+      'oauth2.googleapis.com': () => Response.json({ access_token: 'ya29.test', expires_in: 3600 }),
+      'fcm.googleapis.com': () => new Response('{}', { status: 200 }),
+    };
+    const { outcome, calls } = await send(record({ platform: 'android', token: 'fcm-token-123456' }), 'job_unfilled', null, answers);
+    expect(outcome).toBe('delivered');
+    const message = JSON.parse(calls.find((c) => c.url.includes('fcm.googleapis.com'))!.init.body as string).message;
+    expect(message.notification).toEqual(EVENT_ALERTS.job_unfilled.en);
+    expect(message.data).toEqual({ k: 'job_unfilled' });
+  });
+
+  it('refuses an unknown kind or an id that is not the plane’s, and answers gone for an address no key opens', async () => {
+    expect(readEvent('job_secret', null)).toBeNull();
+    expect(readEvent('job_offer', 'a task: fix the sink')).toBeNull();
+    expect((await send(record(), 'job_paid', null, {})).outcome).toBe('rejected');
+    const e = await env();
+    const other = await seal(record(), await loadKeyRing(JSON.stringify({ '1': toB64(new Uint8Array(32).fill(9)) })), 1);
+    expect(await sendEvent(e, other, 'job_offer', OFFER, fakeFetch({}).fetcher, NOW)).toBe('gone');
+  });
+
+  it('seals the language and refuses one the app does not speak', async () => {
+    const e = await env();
+    const ok = await handleSeal(sealCall({ v: 1, platform: 'ios', token: APNS_TOKEN, signingKey: toB64(new Uint8Array(32).fill(7)), lang: 'es' }), e);
+    expect(ok.status).toBe(200);
+    const sealed = ((await ok.json()) as { url: string }).url.split('/v1/d/')[1]!;
+    expect((await unseal(sealed, await loadKeyRing(SEAL_KEYS)))?.lang).toBe('es');
+    const bad = await handleSeal(sealCall({ v: 1, platform: 'ios', token: APNS_TOKEN, signingKey: toB64(new Uint8Array(32).fill(7)), lang: 'fr' }), e);
+    expect(bad.status).toBe(400);
   });
 });

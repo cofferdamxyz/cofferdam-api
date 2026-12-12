@@ -135,6 +135,7 @@ export async function handleSeal(request: Request, env: Env): Promise<Response> 
     token: input.platform === 'ios' && typeof input.token === 'string' ? input.token.toLowerCase() : input.token,
     signingKey,
     apnsEnv: input.apnsEnv ?? 'production',
+    ...(input.lang !== undefined ? { lang: input.lang } : {}),
   } as DeliveryRecord;
   const bad = checkRecord(record);
   if (bad) return json(400, { error: bad });
@@ -176,6 +177,9 @@ export async function handleDelivery(
       : await sendFcm(record, hint, env, fetcher, nowS);
   return empty(STATUS[outcome]);
 }
+
+/** The plane's events (decision 0131): a named entrypoint, reachable only over a service binding. */
+export { Events } from './events.js';
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {

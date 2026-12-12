@@ -91,6 +91,34 @@ export async function sendApns(
   fetcher: FetchLike,
   nowS: number,
 ): Promise<Outcome> {
+  return postApns(record, apnsPayload(hint), hint.collapseId, cfg, fetcher, nowS);
+}
+
+/** An event from the plane (decision 0131): its fixed alert and kind, no extension needed. */
+export function apnsEventPayload(event: { kind: string; ref: string | null }, alert: { title: string; body: string }): string {
+  return JSON.stringify({ aps: { alert, sound: 'default' }, k: event.kind, ...(event.ref ? { r: event.ref } : {}) });
+}
+
+export async function sendApnsEvent(
+  record: DeliveryRecord,
+  event: { kind: string; ref: string | null },
+  alert: { title: string; body: string },
+  collapseId: string,
+  cfg: ProviderConfig,
+  fetcher: FetchLike,
+  nowS: number,
+): Promise<Outcome> {
+  return postApns(record, apnsEventPayload(event, alert), collapseId, cfg, fetcher, nowS);
+}
+
+async function postApns(
+  record: DeliveryRecord,
+  payload: string,
+  collapseId: string,
+  cfg: ProviderConfig,
+  fetcher: FetchLike,
+  nowS: number,
+): Promise<Outcome> {
   if (!cfg.APNS_BUNDLE_ID) return 'retry';
   let auth: string;
   try {
@@ -107,10 +135,10 @@ export async function sendApns(
       'apns-push-type': 'alert',
       'apns-priority': '10',
       'apns-expiration': String(nowS + PUSH_TTL_S),
-      'apns-collapse-id': hint.collapseId,
+      'apns-collapse-id': collapseId,
       'content-type': 'application/json',
     },
-    body: apnsPayload(hint),
+    body: payload,
   });
   if (res.ok) return 'delivered';
   let reason = '';
@@ -209,6 +237,50 @@ export async function sendFcm(
   fetcher: FetchLike,
   nowS: number,
 ): Promise<Outcome> {
+  return postFcm(fcmMessage(record, hint), cfg, fetcher, nowS);
+}
+
+/**
+ * An event from the plane (decision 0131): a notification the system shows by itself on Android, and an APNs alert for
+ * `ios-fcm`, with the kind and the opaque id as data for the tap.
+ */
+export function fcmEventMessage(
+  record: DeliveryRecord,
+  event: { kind: string; ref: string | null },
+  alert: { title: string; body: string },
+  collapseId: string,
+): Record<string, unknown> {
+  const data: Record<string, string> = { k: event.kind, ...(event.ref ? { r: event.ref } : {}) };
+  if (record.platform === 'ios-fcm') {
+    return {
+      token: record.token,
+      apns: {
+        headers: { 'apns-push-type': 'alert', 'apns-priority': '10', 'apns-collapse-id': collapseId },
+        payload: { aps: { alert, sound: 'default' }, ...data },
+      },
+    };
+  }
+  return {
+    token: record.token,
+    notification: alert,
+    data,
+    android: { priority: 'HIGH', collapse_key: collapseId, ttl: `${PUSH_TTL_S}s` },
+  };
+}
+
+export async function sendFcmEvent(
+  record: DeliveryRecord,
+  event: { kind: string; ref: string | null },
+  alert: { title: string; body: string },
+  collapseId: string,
+  cfg: ProviderConfig,
+  fetcher: FetchLike,
+  nowS: number,
+): Promise<Outcome> {
+  return postFcm(fcmEventMessage(record, event, alert, collapseId), cfg, fetcher, nowS);
+}
+
+async function postFcm(message: Record<string, unknown>, cfg: ProviderConfig, fetcher: FetchLike, nowS: number): Promise<Outcome> {
   if (!cfg.FCM_SERVICE_ACCOUNT) return 'retry';
   let sa: ServiceAccount;
   try {
@@ -221,7 +293,7 @@ export async function sendFcm(
   const res = await fetcher(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
     method: 'POST',
     headers: { authorization: `Bearer ${access}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ message: fcmMessage(record, hint) }),
+    body: JSON.stringify({ message }),
   });
   if (res.ok) return 'delivered';
   let code = '';

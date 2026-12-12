@@ -27,10 +27,11 @@ import { chainRpcUrl } from '../chain/chains.js';
 import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import type { Env } from '../env.js';
 import { accountRootOf } from '../services/accountSuccession.js';
+import { envNotifier, isSealedAddress } from '../services/notify.js';
 import { escrowFactoryAddress } from '../services/escrows/chain.js';
 import { readJobEscrow, type JobEscrow } from '../services/escrows/read.js';
 import { checkHirerRequest, hirerQuery, type HireOutcome, type HirerRequest } from '../services/work/hire.js';
-import { D1JobRequestStore, hirerTag, isAddress, isInboxId, isOfferId, jobIdOf, WAVE_SIZE, type NewOffer } from '../services/work/jobRequests.js';
+import { D1JobRequestStore, hirerTag, isAddress, isInboxId, isOfferId, jobIdOf, newOfferId, WAVE_SIZE, type NewOffer } from '../services/work/jobRequests.js';
 import { parseRemoteCountries } from '../services/work/recall.js';
 import { pseudonymKey, workPseudonym } from '../services/work/pseudonym.js';
 import { parseTau } from '../services/work/registry.js';
@@ -49,7 +50,7 @@ export interface JobRequestRouteDeps extends WorkRouteDeps {
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
-const envJobs = (env: Env) => (env.WORK_DB ? new D1JobRequestStore(env.WORK_DB) : null);
+const envJobs = (env: Env) => (env.WORK_DB ? new D1JobRequestStore(env.WORK_DB, newOfferId, envNotifier(env)) : null);
 
 /**
  * Whether an Instant wave may reach unbound workers: only with `JOBS_TEST_UNBOUND_OFFERS` exactly `"true"`, under
@@ -102,8 +103,10 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
   const escrowOf = (env: Env, chainId: number, escrow: Address, termsHash: Hex) => (deps.escrow ?? envEscrow)(env, chainId, escrow, termsHash);
 
   hirer.post('/request', async (c) => {
-    const admitted = await jobsGate.admit<{ req: HirerRequest; vector: unknown; escrow: Address; terms: string }>(c, (b) => {
+    const admitted = await jobsGate.admit<{ req: HirerRequest; vector: unknown; escrow: Address; terms: string; push: string | null }>(c, (b) => {
       if (!isAddress(b.escrow) || !instantTerms(b.terms)) return c.json({ ok: false, error: 'bad_request' }, 400);
+      // The hirer's sealed push address for the job's events (decision 0131): optional, never anything else.
+      if (b.push != null && !isSealedAddress(b.push)) return c.json({ ok: false, error: 'bad_request', field: 'push' }, 400);
       const req = {
         sentence: b.sentence,
         lang: b.lang,
@@ -113,7 +116,7 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
       } as HirerRequest;
       const checked = checkHirerRequest(req);
       if (!checked.ok) return c.json({ ok: false, error: checked.error, reason: checked.reason }, checked.error === 'text_refused' ? 422 : 400);
-      return { req, vector: b.vector, escrow: getAddress(b.escrow), terms: b.terms };
+      return { req, vector: b.vector, escrow: getAddress(b.escrow), terms: b.terms, push: (b.push as string | null | undefined) ?? null };
     });
     if (admitted instanceof Response) return admitted;
     const { account, inference, store, chainId, input } = admitted;
@@ -192,8 +195,10 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
       workLog({ event: 'jobs_request', offers: 0, finalists: outcome.recall.finalists.length });
       return c.json({ ok: true, state: 'no_finalists' }, 200);
     }
-    await jobs.create({ jobId, chainId, escrow: input.escrow, hirerTag: tag, terms: input.terms, termsHash }, offers, deps.now());
-    workLog({ event: 'jobs_request', offers: offers.length, finalists: outcome.recall.finalists.length });
+    const created = await jobs.create({ jobId, chainId, escrow: input.escrow, hirerTag: tag, terms: input.terms, termsHash, push: input.push }, offers, deps.now());
+    // The offered workers' phones wake (decision 0131), only from the request that made the wave.
+    const woken = created ? await jobs.notifyOffers(jobId).catch(() => 0) : 0;
+    workLog({ event: 'jobs_request', offers: offers.length, finalists: outcome.recall.finalists.length, woken });
     const status = await jobs.status(jobId, tag, deps.now());
     return c.json({ ok: true, ...status }, 201);
   });

@@ -22,6 +22,8 @@
  * - **Not built:** further waves, Curated's shortlist and its thread, declines' reasons, the beta's timings.
  */
 
+import type { Notifier, PushKind } from '../notify.js';
+
 /** Instant's window after the first accept (rule 2: 60 to 120 seconds; 90 to start). */
 export const ACCEPT_WINDOW_MS = 90_000;
 /** Offers per wave for Instant's one place (rule 2: about three times the open places). */
@@ -68,7 +70,12 @@ export interface NewJob {
   hirerTag: string;
   terms: string;
   termsHash: string;
+  /** The hirer's sealed push address (decision 0131), for the job's events; null when the phone gave none. */
+  push?: string | null;
 }
+
+/** Two hours before the choice ends, the hirer is reminded once to award (decision 0131 rule 5). */
+export const AWARD_REMINDER_MS = 2 * 60 * 60_000;
 
 export interface NewOffer {
   listingId: string;
@@ -110,13 +117,42 @@ interface JobRow {
   first_accept_at: number | null;
   expires_at: number;
   chosen_at: number | null;
+  push: string | null;
 }
 
 export class D1JobRequestStore {
   constructor(
     private readonly db: D1Database,
     private readonly offerId: () => string = newOfferId,
+    /** Sends the job's events (decision 0131); none in tests and without the relay's binding. */
+    private readonly notify: Notifier | null = null,
   ) {}
+
+  /** Sends one event to the job's hirer; an address the relay calls gone is deleted. Never throws. */
+  private async tellHirer(jobId: string, push: string | null, kind: PushKind): Promise<void> {
+    if (!push || !this.notify) return;
+    const outcome = await this.notify(push, kind).catch(() => 'retry' as const);
+    if (outcome === 'gone') await this.db.prepare('UPDATE job_requests SET push = NULL WHERE job_id = ?').bind(jobId).run().catch(() => undefined);
+  }
+
+  /** Wakes each worker the job was just offered to whose listing has an address, naming the offer's opaque id. */
+  async notifyOffers(jobId: string): Promise<number> {
+    if (!this.notify) return 0;
+    const { results } = await this.db
+      .prepare(
+        `SELECT o.offer_id, o.listing_id, l.push FROM job_offers o JOIN listings l ON l.listing_id = o.listing_id
+          WHERE o.job_id = ? AND o.state = 'offered' AND l.push IS NOT NULL`,
+      )
+      .bind(jobId)
+      .all<{ offer_id: string; listing_id: string; push: string }>();
+    let sent = 0;
+    for (const r of results) {
+      const outcome = await this.notify(r.push, 'job_offer', r.offer_id).catch(() => 'retry' as const);
+      if (outcome === 'delivered') sent++;
+      if (outcome === 'gone') await this.db.prepare('UPDATE listings SET push = NULL WHERE listing_id = ?').bind(r.listing_id).run().catch(() => undefined);
+    }
+    return sent;
+  }
 
   private job(jobId: string): Promise<JobRow | null> {
     return this.db.prepare('SELECT * FROM job_requests WHERE job_id = ?').bind(jobId).first<JobRow>();
@@ -127,7 +163,8 @@ export class D1JobRequestStore {
     const states = from.map((s) => `'${s}'`).join(', ');
     return [
       this.db.prepare(`DELETE FROM job_offers WHERE job_id = ? AND EXISTS (SELECT 1 FROM job_requests WHERE job_id = ? AND state IN (${states}))`).bind(jobId, jobId),
-      this.db.prepare(`UPDATE job_requests SET state = ?, ended_at = ? WHERE job_id = ? AND state IN (${states})`).bind(state, now, jobId),
+      // An ended job's push address goes with its offers (decision 0131): nothing more is sent about it.
+      this.db.prepare(`UPDATE job_requests SET state = ?, ended_at = ?, push = NULL WHERE job_id = ? AND state IN (${states})`).bind(state, now, jobId),
     ];
   }
 
@@ -139,10 +176,10 @@ export class D1JobRequestStore {
     const results = await this.db.batch([
       this.db
         .prepare(
-          `INSERT INTO job_requests (job_id, chain_id, escrow, hirer_tag, terms, terms_hash, mode, state, created_at, expires_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'instant', 'open', ?, ?) ON CONFLICT (job_id) DO NOTHING`,
+          `INSERT INTO job_requests (job_id, chain_id, escrow, hirer_tag, terms, terms_hash, mode, state, created_at, expires_at, push)
+           VALUES (?, ?, ?, ?, ?, ?, 'instant', 'open', ?, ?, ?) ON CONFLICT (job_id) DO NOTHING`,
         )
-        .bind(job.jobId, job.chainId, job.escrow.toLowerCase(), job.hirerTag, job.terms, job.termsHash.toLowerCase(), now, now + OFFER_TTL_MS),
+        .bind(job.jobId, job.chainId, job.escrow.toLowerCase(), job.hirerTag, job.terms, job.termsHash.toLowerCase(), now, now + OFFER_TTL_MS, job.push ?? null),
       ...offers.map((o) =>
         this.db
           .prepare(
@@ -174,10 +211,10 @@ export class D1JobRequestStore {
       const accepted = await this.db.prepare(`SELECT COUNT(*) AS n FROM job_offers WHERE job_id = ? AND state = 'accepted'`).bind(jobId).first<{ n: number }>();
       if (!accepted?.n) {
         // Every accept was withdrawn inside the window.
-        await this.db.batch(this.endStatements(jobId, 'closed', now, ['open']));
+        await this.closeUnfilled(job, now);
         return;
       }
-      await this.db.batch([
+      const chose = await this.db.batch([
         this.db
           .prepare(
             `UPDATE job_offers SET state = 'chosen' WHERE job_id = ?1 AND state = 'accepted' AND listing_id = (
@@ -188,17 +225,41 @@ export class D1JobRequestStore {
         this.db.prepare(`UPDATE job_offers SET state = 'expired' WHERE job_id = ? AND state = 'offered'`).bind(jobId),
         this.db.prepare(`UPDATE job_requests SET state = 'chosen', chosen_at = ? WHERE job_id = ? AND state = 'open'`).bind(now, jobId),
       ]);
+      // Only the settle that made the choice tells the hirer.
+      if ((chose[3]?.meta?.changes ?? 0) > 0) await this.tellHirer(jobId, job.push, 'job_chosen');
       return;
     }
-    if (job.first_accept_at === null && now >= job.expires_at) await this.db.batch(this.endStatements(jobId, 'closed', now, ['open']));
+    if (job.first_accept_at === null && now >= job.expires_at) await this.closeUnfilled(job, now);
+  }
+
+  /** Closes an open job nobody took, and tells the hirer once (the settle whose update closed it). */
+  private async closeUnfilled(job: JobRow, now: number): Promise<void> {
+    const ended = await this.db.batch(this.endStatements(job.job_id, 'closed', now, ['open']));
+    if ((ended[1]?.meta?.changes ?? 0) > 0) await this.tellHirer(job.job_id, job.push, 'job_unfilled');
+  }
+
+  /** The award reminders due: each chosen job two hours before its choice ends, claimed once, then sent. */
+  async remindAwards(now: number): Promise<number> {
+    if (!this.notify) return 0;
+    const { results } = await this.db
+      .prepare(
+        `UPDATE job_requests SET reminded_at = ?1
+          WHERE state = 'chosen' AND reminded_at IS NULL AND push IS NOT NULL AND chosen_at <= ?2
+          RETURNING job_id, push`,
+      )
+      .bind(now, now - (CHOSEN_TTL_MS - AWARD_REMINDER_MS))
+      .all<{ job_id: string; push: string }>();
+    for (const r of results) await this.tellHirer(r.job_id, r.push, 'job_award_ending');
+    return results.length;
   }
 
   /** The cron's pass: settles live jobs, and deletes ended jobs past `JOB_RETENTION_MS`. */
-  async sweep(now: number): Promise<{ settled: number; deleted: number }> {
+  async sweep(now: number): Promise<{ settled: number; deleted: number; reminded: number }> {
     const live = await this.db.prepare(`SELECT job_id FROM job_requests WHERE state IN ('open', 'chosen') LIMIT 500`).all<{ job_id: string }>();
     for (const { job_id } of live.results) await this.settle(job_id, now);
+    const reminded = await this.remindAwards(now);
     const r = await this.db.prepare(`DELETE FROM job_requests WHERE ended_at IS NOT NULL AND ended_at < ?`).bind(now - JOB_RETENTION_MS).run();
-    return { settled: live.results.length, deleted: r.meta?.changes ?? 0 };
+    return { settled: live.results.length, deleted: r.meta?.changes ?? 0, reminded };
   }
 
   /** The offers for a worker's pseudonyms, each job settled first. */

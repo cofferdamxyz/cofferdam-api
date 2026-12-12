@@ -268,6 +268,7 @@ describe("recall within the workers' own circles", () => {
       profilesOf: async () => [],
       delete: async () => undefined,
       setPersonhood: async () => [],
+      setPush: async () => 0,
     };
     return { index, deps: { inference: fakeInference({}), index, listings } };
   };
@@ -317,6 +318,7 @@ describe("recall within the workers' own circles", () => {
       profilesOf: async () => [],
       delete: async () => undefined,
       setPersonhood: async () => [],
+      setPush: async () => 0,
     };
     const out = await recall({ inference: fakeInference({}), index, listings, remoteCountries: ['br'] }, intent({ at: MACAE.r6 }));
     expect(out.ok && out.finalists.map((f) => f.listingId)).toEqual(['far']);

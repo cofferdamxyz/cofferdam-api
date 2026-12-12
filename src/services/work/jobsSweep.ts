@@ -8,12 +8,13 @@
  */
 
 import type { Env } from '../../env.js';
-import { D1JobRequestStore } from './jobRequests.js';
+import { envNotifier } from '../notify.js';
+import { D1JobRequestStore, newOfferId } from './jobRequests.js';
 
-export async function runJobsSweep(env: Pick<Env, 'WORK_DB'>, now: number): Promise<void> {
+export async function runJobsSweep(env: Pick<Env, 'WORK_DB' | 'PUSH_EVENTS'>, now: number): Promise<void> {
   if (!env.WORK_DB) return;
   try {
-    const swept = await new D1JobRequestStore(env.WORK_DB).sweep(now);
+    const swept = await new D1JobRequestStore(env.WORK_DB, newOfferId, envNotifier(env)).sweep(now);
     console.log(JSON.stringify({ event: 'jobs_sweep', ...swept }));
   } catch (err) {
     console.log(JSON.stringify({ event: 'jobs_sweep', error: err instanceof Error ? err.name : 'error' }));

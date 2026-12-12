@@ -26,6 +26,9 @@ import { fromB64, fromB64Url, fromUtf8, toB64, toB64Url, utf8 } from './b64.js';
 export const SEAL_VERSION = 1;
 export type Platform = 'ios' | 'android' | 'ios-fcm';
 export type ApnsEnvironment = 'production' | 'sandbox';
+/** The app's language for an event's fixed alert (workspace decision 0131); a seal from before it reads as English. */
+export type AlertLang = 'en' | 'pt' | 'es';
+export const ALERT_LANGS: readonly AlertLang[] = ['en', 'pt', 'es'];
 
 export interface DeliveryRecord {
   /** ios: APNs token; android: FCM token; ios-fcm: an FCM token on iOS (fallback). */
@@ -35,6 +38,8 @@ export interface DeliveryRecord {
   signingKey: Uint8Array;
   /** APNs host for `ios` (development builds use the sandbox). */
   apnsEnv: ApnsEnvironment;
+  /** The language of an event's alert (decision 0131); absent from a seal made before it. */
+  lang?: AlertLang;
 }
 
 /** Keep the whole URL under the backend's 2,048-character `delivery` limit. */
@@ -69,6 +74,7 @@ export function checkRecord(r: DeliveryRecord): string | null {
   if (r.platform === 'ios' && !/^[0-9a-fA-F]{64,200}$/.test(r.token)) return 'token';
   if (!(r.signingKey instanceof Uint8Array) || r.signingKey.length !== SIGNING_KEY_BYTES) return 'signingKey';
   if (r.apnsEnv !== 'production' && r.apnsEnv !== 'sandbox') return 'apnsEnv';
+  if (r.lang !== undefined && !ALERT_LANGS.includes(r.lang)) return 'lang';
   return null;
 }
 
@@ -77,7 +83,7 @@ export async function seal(record: DeliveryRecord, ring: KeyRing, kid: number): 
   if (!key) throw new Error(`no seal key ${kid}`);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const body = utf8.encode(
-    JSON.stringify({ p: record.platform, t: record.token, k: toB64(record.signingKey), e: record.apnsEnv }),
+    JSON.stringify({ p: record.platform, t: record.token, k: toB64(record.signingKey), e: record.apnsEnv, ...(record.lang ? { l: record.lang } : {}) }),
   );
   const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(kid) }, key, body));
   const out = new Uint8Array(2 + iv.length + ct.length);
@@ -101,10 +107,10 @@ export async function unseal(sealed: string, ring: KeyRing): Promise<DeliveryRec
       key,
       raw.subarray(14),
     );
-    const j = JSON.parse(fromUtf8.decode(pt)) as { p: Platform; t: string; k: string; e: ApnsEnvironment };
+    const j = JSON.parse(fromUtf8.decode(pt)) as { p: Platform; t: string; k: string; e: ApnsEnvironment; l?: AlertLang };
     const signingKey = fromB64(j.k);
     if (!signingKey) return null;
-    const record: DeliveryRecord = { platform: j.p, token: j.t, signingKey, apnsEnv: j.e };
+    const record: DeliveryRecord = { platform: j.p, token: j.t, signingKey, apnsEnv: j.e, ...(j.l !== undefined ? { lang: j.l } : {}) };
     return checkRecord(record) === null ? record : null;
   } catch {
     return null;
