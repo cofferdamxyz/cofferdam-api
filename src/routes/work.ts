@@ -7,8 +7,6 @@
  *
  *   POST /v1/work/parse     { account, text }                               → the identity and `claimed` of a cofferdam.cv.v1
  *   POST /v1/work/document  { account, text }                               → a Vault document's fields, a cofferdam.document.v1
- *   POST /v1/work/classify  { account, blocks: [{ kind, lang, text }, …] }  → the document type
- *   POST /v1/work/extract   { account, block: { kind, lang, text } }        → one cofferdam.cv.v1 fragment
  *
  *   Authorization: DPoP csa1:… + DPoP: <proof>   (a fast or slow session, decision 0055)
  *   (or Authorization: Bearer csa1:…, a v1 token, while CSA1_V1_ACCEPTED allows it)
@@ -34,10 +32,9 @@
  * zero retention holds (`test/workDocumentRoute.test.ts` fails on any write or
  * log line that carries the text or the answer).
  *
- * Classify and extract are the block protocol, which CVs no longer take; they
- * stay until the founder retires them. The phone sends de-identified blocks,
- * one block per extraction, never the header, contact, references or personal
- * blocks, never an image, a PDF or raw OCR text.
+ * The block protocol's classify and extract routes, which CVs no longer took
+ * and nothing called, were retired on 2026-12-11 (the founder). Their
+ * extractor (`services/work/executor.ts`) stays for the opt-in benchmarks.
  *
  * Outside development every route answers `503 strict_gateway_required` until
  * `AI_GATEWAY_ID` names the strict AI Gateway (no cache, DLP in Block mode, no
@@ -56,34 +53,23 @@
  * account and to `plane:global` through `waitUntil`, with no turn counted
  * (decision 0047 (3), `services/work/meter.ts`).
  *
- * The plane re-checks every block (`services/work/blocks.ts`) and answers a
- * refusal with its reason, never the text. Nothing is stored, and nothing
- * ties two blocks of one document together: the account is read for the gate
- * and the meter only and never reaches a model or a log line with a block or
- * a CV.
+ * The account is read for the gate and the meter only and never reaches a
+ * model or a log line with a CV or a document.
  */
 
 import { Hono } from 'hono';
 
 import type { Env } from '../env.js';
-import { checkBlock, type DeidentifiedBlock } from '../services/work/blocks.js';
 import { CV_SCHEMA } from '../services/work/cv.js';
 import { DOCUMENT_SCHEMA, parseDocument, readDocumentBody } from '../services/work/document.js';
-import { classifyDocument, extractBlock } from '../services/work/executor.js';
 import { parseCv, readParseBody, withoutPlaceholders } from '../services/work/parse.js';
-import { createWorkGate, defaultWorkRouteDeps, WORK_KEYS, workLog as log, type WorkContext, type WorkRouteDeps } from './workGate.js';
+import { createWorkGate, defaultWorkRouteDeps, WORK_KEYS, workLog as log, type WorkRouteDeps } from './workGate.js';
 
 export { defaultWorkRouteDeps, type WorkRouteDeps } from './workGate.js';
-
-/** Blocks a classification reads at most: the first few are enough to name a document. */
-export const CLASSIFY_MAX_BLOCKS = 4;
 
 export function createWorkRoutes(deps: WorkRouteDeps = defaultWorkRouteDeps) {
   const routes = new Hono<{ Bindings: Env }>();
   const gate = createWorkGate(deps, WORK_KEYS);
-
-  const refusal = (c: WorkContext, reason: string, index?: number) =>
-    c.json({ ok: false, error: 'block_refused', reason, ...(index != null ? { index } : {}) }, 422);
 
   routes.post('/parse', async (c) => {
     // The answer is the worker's CV: nothing between the plane and the phone may keep it.
@@ -160,70 +146,6 @@ export function createWorkRoutes(deps: WorkRouteDeps = defaultWorkRouteDeps) {
       document: outcome.document,
       dropped,
       provenance: { executor: 'cloud', models: [outcome.model], parsedAt: new Date(deps.now()).toISOString() },
-    });
-  });
-
-  routes.post('/extract', async (c) => {
-    const admitted = await gate.admit<DeidentifiedBlock[]>(c, (b) => {
-      const r = checkBlock(b.block);
-      if (!r.ok) {
-        log({ event: 'work_block_refused', reason: r.reason });
-        return refusal(c, r.reason);
-      }
-      if (r.block.kind === 'body') return c.json({ ok: false, error: 'kind_not_extractable', message: 'no extraction schema takes a body block' }, 422);
-      return [r.block];
-    });
-    if (admitted instanceof Response) return admitted;
-    const { account, input: blocks, inference, store } = admitted;
-    const block = blocks[0]!;
-    const outcome = await extractBlock(inference, block, { now: () => deps.now(), log });
-    gate.meter(c, store, account, outcome.calls);
-    for (const call of outcome.calls) {
-      log({ event: 'work_extract', kind: block.kind, lang: block.lang, op: call.op, model: call.model, ok: call.ok, ms: call.ms, tokens_in: call.usage.tokensIn, tokens_out: call.usage.tokensOut });
-    }
-    if (!outcome.ok) return c.json({ ok: false, error: outcome.error }, outcome.error === 'kind_not_extractable' ? 422 : 502);
-    const e = outcome.extraction;
-    return c.json({
-      ok: true,
-      schema: e.schema,
-      kind: e.kind,
-      fragment: e.fragment,
-      fields: e.fields,
-      violations: e.violations,
-      model: e.model,
-      executor: 'cloud',
-    });
-  });
-
-  routes.post('/classify', async (c) => {
-    const admitted = await gate.admit<DeidentifiedBlock[]>(c, (b) => {
-      if (!Array.isArray(b.blocks) || b.blocks.length === 0 || b.blocks.length > CLASSIFY_MAX_BLOCKS) {
-        return c.json({ ok: false, error: 'bad_request', message: `blocks must hold 1 to ${CLASSIFY_MAX_BLOCKS} blocks` }, 400);
-      }
-      const blocks: DeidentifiedBlock[] = [];
-      for (const [i, raw] of (b.blocks as unknown[]).entries()) {
-        const r = checkBlock(raw);
-        if (!r.ok) {
-          log({ event: 'work_block_refused', reason: r.reason });
-          return refusal(c, r.reason, i);
-        }
-        blocks.push(r.block);
-      }
-      return blocks;
-    });
-    if (admitted instanceof Response) return admitted;
-    const { account, input: blocks, inference, store } = admitted;
-    const outcome = await classifyDocument(inference, blocks, { now: () => deps.now(), log });
-    gate.meter(c, store, account, outcome.calls);
-    if (!outcome.ok) return c.json({ ok: false, error: outcome.error }, 502);
-    log({ event: 'work_classify', type: outcome.type, confidence: outcome.confidence, blocks: blocks.length, model: outcome.model });
-    return c.json({
-      ok: true,
-      type: outcome.type,
-      confidence: outcome.confidence,
-      probabilities: outcome.probabilities,
-      schema: outcome.schema,
-      model: outcome.model,
     });
   });
 

@@ -23,6 +23,8 @@ import { fixtureBlocks } from './fixtures/work/index.js';
 
 const NOW = Date.parse('2026-10-24T12:00:00Z');
 const LLAMA = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+/** The block extractor's pin since 2026-12-11. */
+const GEMMA = '@cf/google/gemma-4-26b-a4b-it';
 const CLAIRIC = '@cf/cloudflare/clairic';
 const GPT_OSS = '@cf/openai/gpt-oss-120b';
 
@@ -251,8 +253,8 @@ describe('extractBlock', () => {
     const out = await extractBlock(fakeInference({ 'work-extract': jsonModeResult(answer) }, calls), ENGINEER, { now: () => NOW });
     expect(out.ok).toBe(true);
     if (!out.ok) return;
-    expect(out.extraction).toMatchObject({ kind: 'experience', schema: CV_SCHEMA, model: LLAMA, op: 'work-extract', violations: [] });
-    expect(out.calls).toEqual([{ op: 'work-extract', model: LLAMA, ok: true, ms: 0, usage: { tokensIn: 360, tokensOut: 80, neurons: 26.7 } }]);
+    expect(out.extraction).toMatchObject({ kind: 'experience', schema: CV_SCHEMA, model: GEMMA, op: 'work-extract', violations: [] });
+    expect(out.calls).toEqual([{ op: 'work-extract', model: GEMMA, ok: true, ms: 0, usage: { tokensIn: 360, tokensOut: 80, neurons: 26.7 } }]);
     expect(calls.map((c) => c.op)).toEqual(['work-extract']);
   });
 
@@ -265,7 +267,7 @@ describe('extractBlock', () => {
       { now: () => NOW, log: (l) => log.push(l) },
     );
     expect(timedOut).toMatchObject({ ok: true, extraction: { op: 'work-extract-fallback', model: GPT_OSS } });
-    expect(log).toEqual([{ event: 'work_extract_failed', op: 'work-extract', model: LLAMA, kind: 'experience', reason: 'timeout' }]);
+    expect(log).toEqual([{ event: 'work_extract_failed', op: 'work-extract', model: GEMMA, kind: 'experience', reason: 'timeout' }]);
 
     const misshapen = await extractBlock(fakeInference({ 'work-extract': { response: 'nope' }, 'work-extract-fallback': ossAnswer }), ENGINEER, { now: () => NOW });
     expect(misshapen.ok && misshapen.extraction.op).toBe('work-extract-fallback');
@@ -276,7 +278,7 @@ describe('extractBlock', () => {
     expect(both.calls).toHaveLength(2);
     // A call that threw is metered at its estimated input, never at nothing.
     expect(both.calls.map((c) => c.usage)).toEqual([
-      estimatedUsage(extractionRequest(LLAMA, 'experience', ENGINEER)),
+      estimatedUsage(extractionRequest(GEMMA, 'experience', ENGINEER)),
       estimatedUsage(extractionRequest(GPT_OSS, 'experience', ENGINEER)),
     ]);
     expect(both.calls[0]!.usage.tokensIn).toBeGreaterThan(100);

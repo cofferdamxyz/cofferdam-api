@@ -1,0 +1,5776 @@
+{
+  "meta": {
+    "date": "2026-12-12",
+    "models": [
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/google/gemma-4-26b-a4b-it"
+    ],
+    "classifyModel": "@cf/cloudflare/clef-flash",
+    "cvs": 9,
+    "blocks": 54,
+    "intents": 0,
+    "durationMs": 192573
+  },
+  "blockRuns": [
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/summary",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1364,
+      "usage": {
+        "tokensIn": 232,
+        "tokensOut": 28,
+        "neurons": 11.92144775390625
+      },
+      "costMicroUsd": 131,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Marine engineer",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 9,
+          "pred": 9,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "main engine overhauls",
+            "power management systems",
+            "engine room watchkeeping"
+          ],
+          "gold": [
+            "main engine overhauls",
+            "power management systems",
+            "engine room watchkeeping"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/experience-1",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1533,
+      "usage": {
+        "tokensIn": 338,
+        "tokensOut": 48,
+        "neurons": 18.844327926635742
+      },
+      "costMicroUsd": 207,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Third Assistant Engineer",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": 3,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2019-06",
+          "pred": "2019-06",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 5,
+          "goldCount": 5,
+          "pred": [
+            "DP2 platform supply vessels",
+            "main engines",
+            "ship service generators",
+            "purifiers",
+            "planned maintenance records"
+          ],
+          "gold": [
+            "engine room watches",
+            "main engines",
+            "ship service generators",
+            "purifiers",
+            "planned maintenance records"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/experience-2",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2730,
+      "usage": {
+        "tokensIn": 337,
+        "tokensOut": 52,
+        "neurons": 19.636882781982422
+      },
+      "costMicroUsd": 216,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Engine Cadet",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2016-08",
+          "pred": "2016-08",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2019-05",
+          "pred": "2019-05",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 5,
+          "goldCount": 3,
+          "pred": [
+            "fuel",
+            "lube oil purifier",
+            "bunkering operations",
+            "bilge water management",
+            "anchor handling tugs"
+          ],
+          "gold": [
+            "fuel and lube oil purifier maintenance",
+            "bunkering operations",
+            "bilge water management"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/skills",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1178,
+      "usage": {
+        "tokensIn": 169,
+        "tokensOut": 25,
+        "neurons": 9.626969337463379
+      },
+      "costMicroUsd": 106,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 5,
+          "pred": [
+            "Diesel engine maintenance",
+            "Purifiers and separators",
+            "Hydraulic systems"
+          ],
+          "gold": [
+            "Diesel engine maintenance",
+            "Power management systems",
+            "Purifiers and separators",
+            "Hydraulic systems",
+            "Planned maintenance software"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/certificates",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1230,
+      "usage": {
+        "tokensIn": 186,
+        "tokensOut": 37,
+        "neurons": 12.537983894348145
+      },
+      "costMicroUsd": 138,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "USCG Merchant Mariner Credential (Third Assistant Engineer Unlimited)",
+            "STCW Basic Safety Training",
+            "BOSIET with CA-EBS",
+            "TWIC card"
+          ],
+          "gold": [
+            "USCG Merchant Mariner Credential (Third Assistant Engineer Unlimited)",
+            "STCW Basic Safety Training",
+            "BOSIET with CA-EBS",
+            "TWIC card"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/languages",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 686,
+      "usage": {
+        "tokensIn": 192,
+        "tokensOut": 13,
+        "neurons": 7.7826619148254395
+      },
+      "costMicroUsd": 86,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "English"
+          ],
+          "gold": [
+            "English"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Spanish"
+          ],
+          "gold": [
+            "Spanish"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-marine-engineer/education",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 747,
+      "usage": {
+        "tokensIn": 183,
+        "tokensOut": 17,
+        "neurons": 8.3618745803833
+      },
+      "costMicroUsd": 92,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "B.S. Marine Engineering Technology",
+          "pred": "B.S. Marine Engineering Technology",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2016",
+          "pred": "2016",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-electrician/summary",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 936,
+      "usage": {
+        "tokensIn": 224,
+        "tokensOut": 24,
+        "neurons": 10.888885498046875
+      },
+      "costMicroUsd": 120,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "journeyman electrician",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 7,
+          "pred": 7,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "EV chargers",
+            "panel upgrades",
+            "generator transfer switches"
+          ],
+          "gold": [
+            "EV chargers",
+            "panel upgrades",
+            "generator transfer switches"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-electrician/experience-1",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1599,
+      "usage": {
+        "tokensIn": 335,
+        "tokensOut": 50,
+        "neurons": 19.173934936523438
+      },
+      "costMicroUsd": 211,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        },
+        {
+          "field": "skills",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Journeyman Electrician",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2020-03",
+          "pred": "2020-03",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Level 2 EV chargers",
+            "200 A service upgrades",
+            "AFCI circuits",
+            "city inspections"
+          ],
+          "gold": [
+            "Level 2 EV chargers",
+            "200 A service upgrades",
+            "GFCI and AFCI circuits",
+            "permits for city inspections"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-electrician/experience-2",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1478,
+      "usage": {
+        "tokensIn": 323,
+        "tokensOut": 35,
+        "neurons": 15.781843185424805
+      },
+      "costMicroUsd": 174,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Electrician Apprentice",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2016",
+          "pred": "2016",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2020",
+          "pred": "2020",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "conduit",
+            "wired new homes",
+            "lighting"
+          ],
+          "gold": [
+            "Ran conduit",
+            "wired new homes",
+            "installed lighting"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-electrician/certificates",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1107,
+      "usage": {
+        "tokensIn": 179,
+        "tokensOut": 32,
+        "neurons": 11.32728385925293
+      },
+      "costMicroUsd": 125,
+      "violations": [
+        {
+          "field": "certificates",
+          "reason": "not_a_span"
+        },
+        {
+          "field": "certificates",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 3,
+          "pred": [
+            "Texas Journeyman Electrician License"
+          ],
+          "gold": [
+            "Texas Journeyman Electrician License",
+            "OSHA 10-Hour Construction",
+            "NFPA 70E Arc Flash Training"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-electrician/languages",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 710,
+      "usage": {
+        "tokensIn": 194,
+        "tokensOut": 14,
+        "neurons": 8.040802001953125
+      },
+      "costMicroUsd": 88,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "English",
+            "Spanish"
+          ],
+          "gold": [
+            "English",
+            "Spanish"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-electrician/education",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 713,
+      "usage": {
+        "tokensIn": 181,
+        "tokensOut": 10,
+        "neurons": 6.874901294708252
+      },
+      "costMicroUsd": 76,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Certificate in Electrical Technology",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2017",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-plumber/summary",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 914,
+      "usage": {
+        "tokensIn": 214,
+        "tokensOut": 26,
+        "neurons": 11.031820297241211
+      },
+      "costMicroUsd": 121,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Residential plumber",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 12,
+          "pred": 12,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "fixing leaks",
+            "replacing water heaters",
+            "clearing drains"
+          ],
+          "gold": [
+            "fixing leaks",
+            "replacing water heaters",
+            "clearing drains"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-plumber/experience-1",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1855,
+      "usage": {
+        "tokensIn": 339,
+        "tokensOut": 50,
+        "neurons": 19.28060531616211
+      },
+      "costMicroUsd": 212,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Service Plumber",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2018-01",
+          "pred": "2018-01",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 5,
+          "goldCount": 3,
+          "pred": [
+            "leaks under sinks and slabs",
+            "tank and tankless water heaters",
+            "camera",
+            "jetter",
+            "main line clogs"
+          ],
+          "gold": [
+            "repaired leaks under sinks and slabs",
+            "replaced tank and tankless water heaters",
+            "cleared main line clogs"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-plumber/experience-2",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1259,
+      "usage": {
+        "tokensIn": 317,
+        "tokensOut": 36,
+        "neurons": 15.826642990112305
+      },
+      "costMicroUsd": 174,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Plumber's Helper",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2013",
+          "pred": "2013",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2017",
+          "pred": "2017",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "copper pipe",
+            "PEX lines",
+            "fixtures"
+          ],
+          "gold": [
+            "soldered copper pipe",
+            "installed PEX lines",
+            "fixtures"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-plumber/skills",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1158,
+      "usage": {
+        "tokensIn": 171,
+        "tokensOut": 31,
+        "neurons": 10.909136772155762
+      },
+      "costMicroUsd": 120,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 6,
+          "predCount": 6,
+          "goldCount": 6,
+          "pred": [
+            "Leak detection",
+            "Water heater installation",
+            "Drain cleaning",
+            "Copper soldering",
+            "PEX repiping",
+            "Fixture installation"
+          ],
+          "gold": [
+            "Leak detection",
+            "Water heater installation",
+            "Drain cleaning",
+            "Copper soldering",
+            "PEX repiping",
+            "Fixture installation"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-plumber/certificates",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 776,
+      "usage": {
+        "tokensIn": 168,
+        "tokensOut": 19,
+        "neurons": 8.371469497680664
+      },
+      "costMicroUsd": 92,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Texas Journeyman Plumber License",
+            "Backflow Prevention Assembly Tester"
+          ],
+          "gold": [
+            "Texas Journeyman Plumber License",
+            "Backflow Prevention Assembly Tester"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "en-plumber/languages",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 597,
+      "usage": {
+        "tokensIn": 189,
+        "tokensOut": 12,
+        "neurons": 7.497853755950928
+      },
+      "costMicroUsd": 82,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "English"
+          ],
+          "gold": [
+            "English"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/summary",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 887,
+      "usage": {
+        "tokensIn": 240,
+        "tokensOut": 24,
+        "neurons": 11.315568923950195
+      },
+      "costMicroUsd": 124,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Soldador",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 11,
+          "pred": 11,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 4,
+          "pred": [
+            "TIG",
+            "eletrodo revestido"
+          ],
+          "gold": [
+            "manutenção offshore",
+            "TIG",
+            "eletrodo revestido",
+            "tubulação de aço carbono e inox"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/experience-1",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1861,
+      "usage": {
+        "tokensIn": 349,
+        "tokensOut": 56,
+        "neurons": 20.77611541748047
+      },
+      "costMicroUsd": 229,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Soldador de Tubulação",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2018-03",
+          "pred": "2018-03",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 4,
+          "goldCount": 3,
+          "pred": [
+            "Soldagem TIG",
+            "eletrodo revestido",
+            "leitura de isométricos",
+            "inspeção visual de soldas"
+          ],
+          "gold": [
+            "Soldagem TIG e eletrodo revestido",
+            "leitura de isométricos",
+            "inspeção visual de soldas"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/experience-2",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1772,
+      "usage": {
+        "tokensIn": 338,
+        "tokensOut": 55,
+        "neurons": 20.277965545654297
+      },
+      "costMicroUsd": 223,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Caldeireiro",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2014-02",
+          "pred": "2014-02",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2018-01",
+          "pred": "2018-01",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Montagem de estruturas metálicas",
+            "traçagem",
+            "corte com maçarico"
+          ],
+          "gold": [
+            "Montagem de estruturas metálicas",
+            "traçagem",
+            "corte com maçarico"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/skills",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1443,
+      "usage": {
+        "tokensIn": 190,
+        "tokensOut": 46,
+        "neurons": 14.487902641296387
+      },
+      "costMicroUsd": 159,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Soldagem TIG, MIG e eletrodo revestido",
+            "Leitura de desenho isométrico",
+            "Corte com maçarico",
+            "Esmerilhamento"
+          ],
+          "gold": [
+            "Soldagem TIG, MIG e eletrodo revestido",
+            "Leitura de desenho isométrico",
+            "Corte com maçarico",
+            "Esmerilhamento"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/certificates",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1390,
+      "usage": {
+        "tokensIn": 192,
+        "tokensOut": 41,
+        "neurons": 13.517210960388184
+      },
+      "costMicroUsd": 149,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 5,
+          "predCount": 5,
+          "goldCount": 5,
+          "pred": [
+            "Qualificação de soldador ASME IX",
+            "NR-34 Trabalho a Quente",
+            "NR-35 Trabalho em Altura",
+            "CBSP",
+            "HUET"
+          ],
+          "gold": [
+            "Qualificação de soldador ASME IX",
+            "NR-34 Trabalho a Quente",
+            "NR-35 Trabalho em Altura",
+            "CBSP",
+            "HUET"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/languages",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1133,
+      "usage": {
+        "tokensIn": 200,
+        "tokensOut": 17,
+        "neurons": 8.815224647521973
+      },
+      "costMicroUsd": 97,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Português"
+          ],
+          "gold": [
+            "Português"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Inglês"
+          ],
+          "gold": [
+            "Inglês"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-welder/education",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 2151,
+      "usage": {
+        "tokensIn": 185,
+        "tokensOut": 18,
+        "neurons": 8.620015144348145
+      },
+      "costMicroUsd": 95,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Técnico em Soldagem",
+          "pred": "Técnico em Soldagem",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2013",
+          "pred": "2013",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-electrician/summary",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1196,
+      "usage": {
+        "tokensIn": 230,
+        "tokensOut": 31,
+        "neurons": 12.482528686523438
+      },
+      "costMicroUsd": 137,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Eletricista industrial",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 8,
+          "pred": 8,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "manutenção de painéis elétricos",
+            "motores",
+            "comandos"
+          ],
+          "gold": [
+            "manutenção de painéis elétricos",
+            "motores",
+            "comandos"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-electrician/experience-1",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1781,
+      "usage": {
+        "tokensIn": 348,
+        "tokensOut": 56,
+        "neurons": 20.749446868896484
+      },
+      "costMicroUsd": 228,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Eletricista de Manutenção Industrial",
+          "pred": "Eletricista de Manutenção Industrial",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2019-08",
+          "pred": "2019-08",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "painéis de comando",
+            "inversores de frequência",
+            "CLPs",
+            "quadros de distribuição"
+          ],
+          "gold": [
+            "Manutenção preventiva e corretiva em painéis de comando",
+            "inversores de frequência",
+            "CLPs",
+            "montagem de quadros de distribuição"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-electrician/experience-2",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1664,
+      "usage": {
+        "tokensIn": 330,
+        "tokensOut": 52,
+        "neurons": 19.45020866394043
+      },
+      "costMicroUsd": 214,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Ajudante de Eletricista",
+          "pred": "Ajudante de Eletricista",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2015",
+          "pred": "2015",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2019",
+          "pred": "2019",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Passagem de cabos",
+            "instalação de eletrodutos",
+            "iluminação predial"
+          ],
+          "gold": [
+            "Passagem de cabos",
+            "instalação de eletrodutos",
+            "iluminação predial"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-electrician/certificates",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1088,
+      "usage": {
+        "tokensIn": 180,
+        "tokensOut": 30,
+        "neurons": 10.944339752197266
+      },
+      "costMicroUsd": 120,
+      "violations": [
+        {
+          "field": "certificates",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 4,
+          "pred": [
+            "NR-10 Básico",
+            "NR-35",
+            "Curso de CLP Siemens S7"
+          ],
+          "gold": [
+            "NR-10 Básico",
+            "NR-10 SEP",
+            "NR-35",
+            "Curso de CLP Siemens S7"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-electrician/languages",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 715,
+      "usage": {
+        "tokensIn": 200,
+        "tokensOut": 17,
+        "neurons": 8.815224647521973
+      },
+      "costMicroUsd": 97,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Português"
+          ],
+          "gold": [
+            "Português"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Espanhol"
+          ],
+          "gold": [
+            "Espanhol"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-electrician/education",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 901,
+      "usage": {
+        "tokensIn": 189,
+        "tokensOut": 22,
+        "neurons": 9.545907020568848
+      },
+      "costMicroUsd": 105,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Técnico em Eletrotécnica",
+          "pred": "Técnico em Eletrotécnica",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2014",
+          "pred": "2014",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-gardener/summary",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1267,
+      "usage": {
+        "tokensIn": 223,
+        "tokensOut": 37,
+        "neurons": 13.524687767028809
+      },
+      "costMicroUsd": 149,
+      "violations": [
+        {
+          "field": "skills",
+          "reason": "not_a_span"
+        },
+        {
+          "field": "skills",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Jardineiro e paisagista",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 6,
+          "pred": 6,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "manutenção de jardins residenciais"
+          ],
+          "gold": [
+            "manutenção de jardins residenciais"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-gardener/experience-1",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1843,
+      "usage": {
+        "tokensIn": 336,
+        "tokensOut": 59,
+        "neurons": 21.04384994506836
+      },
+      "costMicroUsd": 231,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Jardineiro",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2021-04",
+          "pred": "2021-04",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Corte de grama",
+            "poda de cercas vivas",
+            "plantio de flores",
+            "manutenção de sistemas de irrigação"
+          ],
+          "gold": [
+            "Corte de grama",
+            "poda de cercas vivas",
+            "plantio de flores",
+            "manutenção de sistemas de irrigação"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-gardener/experience-2",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1785,
+      "usage": {
+        "tokensIn": 337,
+        "tokensOut": 55,
+        "neurons": 20.251296997070312
+      },
+      "costMicroUsd": 223,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Auxiliar de Paisagismo",
+          "pred": "Auxiliar de Paisagismo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2018",
+          "pred": "2018",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2021",
+          "pred": "2021",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Preparo de canteiros",
+            "instalação de grama em placas",
+            "limpeza de áreas verdes"
+          ],
+          "gold": [
+            "Preparo de canteiros",
+            "instalação de grama em placas",
+            "limpeza de áreas verdes"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-gardener/skills",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1118,
+      "usage": {
+        "tokensIn": 177,
+        "tokensOut": 34,
+        "neurons": 11.68355941772461
+      },
+      "costMicroUsd": 129,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Poda",
+            "Irrigação por gotejamento",
+            "Corte de grama",
+            "Controle de pragas em jardins"
+          ],
+          "gold": [
+            "Poda",
+            "Irrigação por gotejamento",
+            "Corte de grama",
+            "Controle de pragas em jardins"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pt-gardener/languages",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 987,
+      "usage": {
+        "tokensIn": 208,
+        "tokensOut": 21,
+        "neurons": 9.847786903381348
+      },
+      "costMicroUsd": 108,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Português"
+          ],
+          "gold": [
+            "Português"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Inglês",
+            "Espanhol"
+          ],
+          "gold": [
+            "Inglês",
+            "Espanhol"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-rigger/summary",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 913,
+      "usage": {
+        "tokensIn": 227,
+        "tokensOut": 26,
+        "neurons": 11.378499984741211
+      },
+      "costMicroUsd": 125,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Aparejador",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 10,
+          "pred": 10,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "maniobras de carga",
+            "operación de grúas"
+          ],
+          "gold": [
+            "maniobras de carga",
+            "operación de grúas"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-rigger/experience-1",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1935,
+      "usage": {
+        "tokensIn": 348,
+        "tokensOut": 67,
+        "neurons": 23.00230598449707
+      },
+      "costMicroUsd": 253,
+      "violations": [
+        {
+          "field": "skills",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Aparejador (Rigger)",
+          "pred": "Aparejador (Rigger)",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2020-01",
+          "pred": "2020-01",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Planeación de maniobras",
+            "selección de eslingas",
+            "señalización a operadores de grúa"
+          ],
+          "gold": [
+            "Planeación de maniobras",
+            "selección de eslingas y grilletes",
+            "señalización a operadores de grúa"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-rigger/experience-2",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 3661,
+      "usage": {
+        "tokensIn": 343,
+        "tokensOut": 56,
+        "neurons": 20.616107940673828
+      },
+      "costMicroUsd": 227,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Operador de Grúa Móvil",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2015-03",
+          "pred": "2015-03",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2019-12",
+          "pred": "2019-12",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "grúas telescópicas",
+            "inspección diaria del equipo"
+          ],
+          "gold": [
+            "Operación de grúas telescópicas",
+            "inspección diaria del equipo"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-rigger/certificates",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1277,
+      "usage": {
+        "tokensIn": 187,
+        "tokensOut": 37,
+        "neurons": 12.564651489257812
+      },
+      "costMicroUsd": 138,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "NCCCO Aparejador Nivel II",
+            "NCCCO Operador de Grúa Telescópica",
+            "OSHA 30 horas"
+          ],
+          "gold": [
+            "NCCCO Aparejador Nivel II",
+            "NCCCO Operador de Grúa Telescópica",
+            "OSHA 30 horas"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-rigger/languages",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 769,
+      "usage": {
+        "tokensIn": 199,
+        "tokensOut": 18,
+        "neurons": 8.993362426757812
+      },
+      "costMicroUsd": 99,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Español",
+            "Inglés"
+          ],
+          "gold": [
+            "Español",
+            "Inglés"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-rigger/education",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 882,
+      "usage": {
+        "tokensIn": 191,
+        "tokensOut": 24,
+        "neurons": 10.0088529586792
+      },
+      "costMicroUsd": 110,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Bachillerato Técnico en Mecánica Industrial",
+          "pred": "Bachillerato Técnico en Mecánica Industrial",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2014",
+          "pred": "2014",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-translator/summary",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 845,
+      "usage": {
+        "tokensIn": 231,
+        "tokensOut": 26,
+        "neurons": 11.485170364379883
+      },
+      "costMicroUsd": 126,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Traductora inglés-español",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 5,
+          "pred": 5,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "contratos",
+            "manuales técnicos",
+            "documentos legales"
+          ],
+          "gold": [
+            "contratos",
+            "manuales técnicos",
+            "documentos legales"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-translator/experience-1",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1099,
+      "usage": {
+        "tokensIn": 336,
+        "tokensOut": 27,
+        "neurons": 14.490079879760742
+      },
+      "costMicroUsd": 159,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Traductora Independiente",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2021-05",
+          "pred": "2021-05",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 3,
+          "pred": [],
+          "gold": [
+            "Traducción de contratos comerciales",
+            "manuales técnicos",
+            "revisión y corrección de estilo"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-translator/experience-2",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2392,
+      "usage": {
+        "tokensIn": 324,
+        "tokensOut": 84,
+        "neurons": 25.843971252441406
+      },
+      "costMicroUsd": 284,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Traductora Jr.",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2019",
+          "pred": "2019",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2021",
+          "pred": "2021",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Traducción de manuales de usuario",
+            "localización de sitios web"
+          ],
+          "gold": [
+            "Traducción de manuales de usuario",
+            "localización de sitios web"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-translator/certificates",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 888,
+      "usage": {
+        "tokensIn": 173,
+        "tokensOut": 24,
+        "neurons": 9.52883529663086
+      },
+      "costMicroUsd": 105,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Perito Traductor certificado",
+            "Diplomado en Traducción Jurídica"
+          ],
+          "gold": [
+            "Perito Traductor certificado",
+            "Diplomado en Traducción Jurídica"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-translator/languages",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 822,
+      "usage": {
+        "tokensIn": 210,
+        "tokensOut": 21,
+        "neurons": 9.901123046875
+      },
+      "costMicroUsd": 109,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Español",
+            "Inglés"
+          ],
+          "gold": [
+            "Español",
+            "Inglés"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Portugués"
+          ],
+          "gold": [
+            "Portugués"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-translator/education",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 768,
+      "usage": {
+        "tokensIn": 187,
+        "tokensOut": 20,
+        "neurons": 9.08296012878418
+      },
+      "costMicroUsd": 100,
+      "violations": [
+        {
+          "field": "qualification",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Licenciatura en Lenguas Modernas",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2018",
+          "pred": "2018",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-plumber/summary",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 891,
+      "usage": {
+        "tokensIn": 222,
+        "tokensOut": 27,
+        "neurons": 11.449966430664062
+      },
+      "costMicroUsd": 126,
+      "violations": [
+        {
+          "field": "skills",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Plomero",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 15,
+          "pred": 15,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "instalaciones hidráulicas"
+          ],
+          "gold": [
+            "instalaciones hidráulicas y sanitarias"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-plumber/experience-1",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1640,
+      "usage": {
+        "tokensIn": 333,
+        "tokensOut": 51,
+        "neurons": 19.32540512084961
+      },
+      "costMicroUsd": 213,
+      "violations": [
+        {
+          "field": "title",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Plomero Oficial",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2016",
+          "pred": "2016",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Reparación de fugas",
+            "instalación de calentadores de agua",
+            "destape de drenajes"
+          ],
+          "gold": [
+            "Reparación de fugas",
+            "instalación de calentadores de agua",
+            "destape de drenajes"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-plumber/experience-2",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1639,
+      "usage": {
+        "tokensIn": 329,
+        "tokensOut": 46,
+        "neurons": 18.19470977783203
+      },
+      "costMicroUsd": 200,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Ayudante de Plomería",
+          "pred": "Ayudante de Plomería",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2010",
+          "pred": "2010",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2015",
+          "pred": "2015",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 3,
+          "goldCount": 2,
+          "pred": [
+            "tubería de cobre",
+            "PVC",
+            "muebles de baño"
+          ],
+          "gold": [
+            "Instalación de tubería de cobre y PVC",
+            "colocación de muebles de baño"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-plumber/skills",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1253,
+      "usage": {
+        "tokensIn": 180,
+        "tokensOut": 36,
+        "neurons": 12.173171997070312
+      },
+      "costMicroUsd": 134,
+      "violations": [
+        {
+          "field": "skills",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 4,
+          "pred": [
+            "Detección de fugas",
+            "Soldadura de cobre",
+            "Tubería de PVC y CPVC"
+          ],
+          "gold": [
+            "Detección de fugas",
+            "Instalación de calentadores",
+            "Soldadura de cobre",
+            "Tubería de PVC y CPVC"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "es-plumber/languages",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 701,
+      "usage": {
+        "tokensIn": 192,
+        "tokensOut": 14,
+        "neurons": 7.987466812133789
+      },
+      "costMicroUsd": 88,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Español"
+          ],
+          "gold": [
+            "Español"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/summary",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1900,
+      "usage": {
+        "tokensIn": 218,
+        "tokensOut": 54,
+        "neurons": 3.454545497894287
+      },
+      "costMicroUsd": 38,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Marine engineer",
+          "pred": "Marine engineer",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 9,
+          "pred": 9,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "main engine overhauls",
+            "power management systems",
+            "engine room watchkeeping"
+          ],
+          "gold": [
+            "main engine overhauls",
+            "power management systems",
+            "engine room watchkeeping"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/experience-1",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2015,
+      "usage": {
+        "tokensIn": 337,
+        "tokensOut": 94,
+        "neurons": 5.627272605895996
+      },
+      "costMicroUsd": 62,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Third Assistant Engineer",
+          "pred": "Third Assistant Engineer",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": 3,
+          "pred": 3,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2019-06",
+          "pred": "2019-06",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 4,
+          "goldCount": 5,
+          "pred": [
+            "Stood engine room watches on DP2 platform supply vessels",
+            "Maintained main engines",
+            "ship service generators and purifiers",
+            "kept the planned maintenance records"
+          ],
+          "gold": [
+            "engine room watches",
+            "main engines",
+            "ship service generators",
+            "purifiers",
+            "planned maintenance records"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/experience-2",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2527,
+      "usage": {
+        "tokensIn": 335,
+        "tokensOut": 86,
+        "neurons": 5.390909194946289
+      },
+      "costMicroUsd": 59,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Engine Cadet",
+          "pred": "Engine Cadet",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2016-08",
+          "pred": "2016-08",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2019-05",
+          "pred": "2019-05",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Assisted with fuel and lube oil purifier maintenance",
+            "bunkering operations",
+            "bilge water management"
+          ],
+          "gold": [
+            "fuel and lube oil purifier maintenance",
+            "bunkering operations",
+            "bilge water management"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/skills",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 792,
+      "usage": {
+        "tokensIn": 154,
+        "tokensOut": 49,
+        "neurons": 2.736363649368286
+      },
+      "costMicroUsd": 30,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 5,
+          "predCount": 5,
+          "goldCount": 5,
+          "pred": [
+            "Diesel engine maintenance",
+            "Power management systems",
+            "Purifiers and separators",
+            "Hydraulic systems",
+            "Planned maintenance software"
+          ],
+          "gold": [
+            "Diesel engine maintenance",
+            "Power management systems",
+            "Purifiers and separators",
+            "Hydraulic systems",
+            "Planned maintenance software"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/certificates",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 936,
+      "usage": {
+        "tokensIn": 172,
+        "tokensOut": 40,
+        "neurons": 2.654545307159424
+      },
+      "costMicroUsd": 29,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "USCG Merchant Mariner Credential (Third Assistant Engineer Unlimited)",
+            "STCW Basic Safety Training",
+            "BOSIET with CA-EBS",
+            "TWIC card"
+          ],
+          "gold": [
+            "USCG Merchant Mariner Credential (Third Assistant Engineer Unlimited)",
+            "STCW Basic Safety Training",
+            "BOSIET with CA-EBS",
+            "TWIC card"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/languages",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1104,
+      "usage": {
+        "tokensIn": 177,
+        "tokensOut": 32,
+        "neurons": 2.481818199157715
+      },
+      "costMicroUsd": 27,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "English"
+          ],
+          "gold": [
+            "English"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Spanish"
+          ],
+          "gold": [
+            "Spanish"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-marine-engineer/education",
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 370,
+      "usage": {
+        "tokensIn": 173,
+        "tokensOut": 22,
+        "neurons": 2.172727108001709
+      },
+      "costMicroUsd": 24,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "B.S. Marine Engineering Technology",
+          "pred": "B.S. Marine Engineering Technology",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2016",
+          "pred": "2016",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-electrician/summary",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1284,
+      "usage": {
+        "tokensIn": 209,
+        "tokensOut": 40,
+        "neurons": 2.9909090995788574
+      },
+      "costMicroUsd": 33,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "journeyman electrician",
+          "pred": "Licensed journeyman electrician",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 7,
+          "pred": 7,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 4,
+          "goldCount": 3,
+          "pred": [
+            "residential and light commercial work",
+            "install EV chargers",
+            "panel upgrades",
+            "generator transfer switches"
+          ],
+          "gold": [
+            "EV chargers",
+            "panel upgrades",
+            "generator transfer switches"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-electrician/experience-1",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 982,
+      "usage": {
+        "tokensIn": 334,
+        "tokensOut": 96,
+        "neurons": 5.654545307159424
+      },
+      "costMicroUsd": 62,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Journeyman Electrician",
+          "pred": "Journeyman Electrician",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2020-03",
+          "pred": "2020-03",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Installed Level 2 EV chargers",
+            "200 A service upgrades",
+            "troubleshot GFCI and AFCI circuits",
+            "pulled permits for city inspections"
+          ],
+          "gold": [
+            "Level 2 EV chargers",
+            "200 A service upgrades",
+            "GFCI and AFCI circuits",
+            "permits for city inspections"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-electrician/experience-2",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2280,
+      "usage": {
+        "tokensIn": 321,
+        "tokensOut": 71,
+        "neurons": 4.854545593261719
+      },
+      "costMicroUsd": 53,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Electrician Apprentice",
+          "pred": "Electrician Apprentice",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2016",
+          "pred": "2016",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2020",
+          "pred": "2020",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Ran conduit",
+            "wired new homes",
+            "installed lighting"
+          ],
+          "gold": [
+            "Ran conduit",
+            "wired new homes",
+            "installed lighting"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-electrician/certificates",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 849,
+      "usage": {
+        "tokensIn": 167,
+        "tokensOut": 34,
+        "neurons": 2.4454545974731445
+      },
+      "costMicroUsd": 27,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Texas Journeyman Electrician License",
+            "OSHA 10-Hour Construction",
+            "NFPA 70E Arc Flash Training"
+          ],
+          "gold": [
+            "Texas Journeyman Electrician License",
+            "OSHA 10-Hour Construction",
+            "NFPA 70E Arc Flash Training"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-electrician/languages",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 648,
+      "usage": {
+        "tokensIn": 178,
+        "tokensOut": 29,
+        "neurons": 2.409090995788574
+      },
+      "costMicroUsd": 27,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "English",
+            "Spanish"
+          ],
+          "gold": [
+            "English",
+            "Spanish"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-electrician/education",
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 778,
+      "usage": {
+        "tokensIn": 169,
+        "tokensOut": 19,
+        "neurons": 1.7636361122131348
+      },
+      "costMicroUsd": 19,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Certificate in Electrical Technology",
+          "pred": "Certificate in Electrical Technology",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2017",
+          "pred": "2017",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-plumber/summary",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 2052,
+      "usage": {
+        "tokensIn": 201,
+        "tokensOut": 52,
+        "neurons": 3.2454543113708496
+      },
+      "costMicroUsd": 36,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Residential plumber",
+          "pred": "Residential plumber",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 12,
+          "pred": 12,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "fixing leaks",
+            "replacing water heaters",
+            "clearing drains"
+          ],
+          "gold": [
+            "fixing leaks",
+            "replacing water heaters",
+            "clearing drains"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-plumber/experience-1",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2193,
+      "usage": {
+        "tokensIn": 336,
+        "tokensOut": 90,
+        "neurons": 5.509090900421143
+      },
+      "costMicroUsd": 61,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Service Plumber",
+          "pred": "Service Plumber",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2018-01",
+          "pred": "2018-01",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Found and repaired leaks under sinks and slabs",
+            "replaced tank and tankless water heaters",
+            "cleared main line clogs with a camera and jetter"
+          ],
+          "gold": [
+            "repaired leaks under sinks and slabs",
+            "replaced tank and tankless water heaters",
+            "cleared main line clogs"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-plumber/experience-2",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2131,
+      "usage": {
+        "tokensIn": 317,
+        "tokensOut": 73,
+        "neurons": 4.872727394104004
+      },
+      "costMicroUsd": 54,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Plumber's Helper",
+          "pred": "Plumber's Helper",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2013",
+          "pred": "2013",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2017",
+          "pred": "2017",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 3,
+          "pred": [
+            "Cut and soldered copper pipe",
+            "installed PEX lines and fixtures"
+          ],
+          "gold": [
+            "soldered copper pipe",
+            "installed PEX lines",
+            "fixtures"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-plumber/skills",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1666,
+      "usage": {
+        "tokensIn": 155,
+        "tokensOut": 52,
+        "neurons": 2.827272653579712
+      },
+      "costMicroUsd": 31,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 6,
+          "predCount": 6,
+          "goldCount": 6,
+          "pred": [
+            "Leak detection",
+            "Water heater installation",
+            "Drain cleaning",
+            "Copper soldering",
+            "PEX repiping",
+            "Fixture installation"
+          ],
+          "gold": [
+            "Leak detection",
+            "Water heater installation",
+            "Drain cleaning",
+            "Copper soldering",
+            "PEX repiping",
+            "Fixture installation"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-plumber/certificates",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 699,
+      "usage": {
+        "tokensIn": 155,
+        "tokensOut": 20,
+        "neurons": 1.954545497894287
+      },
+      "costMicroUsd": 22,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Texas Journeyman Plumber License",
+            "Backflow Prevention Assembly Tester"
+          ],
+          "gold": [
+            "Texas Journeyman Plumber License",
+            "Backflow Prevention Assembly Tester"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "en-plumber/languages",
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 645,
+      "usage": {
+        "tokensIn": 173,
+        "tokensOut": 12,
+        "neurons": 1.6090905666351318
+      },
+      "costMicroUsd": 18,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "English"
+          ],
+          "gold": [
+            "English"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/summary",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 2329,
+      "usage": {
+        "tokensIn": 219,
+        "tokensOut": 77,
+        "neurons": 3.799999713897705
+      },
+      "costMicroUsd": 42,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Soldador",
+          "pred": "Soldador",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 11,
+          "pred": 11,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 6,
+          "goldCount": 4,
+          "pred": [
+            "manutenção offshore",
+            "estaleiros",
+            "processos TIG",
+            "eletrodo revestido",
+            "tubulação de aço carbono",
+            "inox"
+          ],
+          "gold": [
+            "manutenção offshore",
+            "TIG",
+            "eletrodo revestido",
+            "tubulação de aço carbono e inox"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/experience-1",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1934,
+      "usage": {
+        "tokensIn": 340,
+        "tokensOut": 102,
+        "neurons": 5.872727394104004
+      },
+      "costMicroUsd": 65,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Soldador de Tubulação",
+          "pred": "Soldador de Tubulação",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2018-03",
+          "pred": "2018-03",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 5,
+          "goldCount": 3,
+          "pred": [
+            "Soldagem TIG",
+            "eletrodo revestido",
+            "linhas de processo de plataformas",
+            "leitura de isométricos",
+            "inspeção visual de soldas"
+          ],
+          "gold": [
+            "Soldagem TIG e eletrodo revestido",
+            "leitura de isométricos",
+            "inspeção visual de soldas"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/experience-2",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2889,
+      "usage": {
+        "tokensIn": 334,
+        "tokensOut": 89,
+        "neurons": 5.172726631164551
+      },
+      "costMicroUsd": 57,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Caldeireiro",
+          "pred": "Caldeireiro",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2014-02",
+          "pred": "2014-02",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2018-01",
+          "pred": "2018-01",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Montagem de estruturas metálicas",
+            "traçagem",
+            "corte com maçarico em estaleiro"
+          ],
+          "gold": [
+            "Montagem de estruturas metálicas",
+            "traçagem",
+            "corte com maçarico"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/skills",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1251,
+      "usage": {
+        "tokensIn": 166,
+        "tokensOut": 41,
+        "neurons": 2.627272605895996
+      },
+      "costMicroUsd": 29,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Soldagem TIG, MIG e eletrodo revestido",
+            "Leitura de desenho isométrico",
+            "Corte com maçarico",
+            "Esmerilhamento"
+          ],
+          "gold": [
+            "Soldagem TIG, MIG e eletrodo revestido",
+            "Leitura de desenho isométrico",
+            "Corte com maçarico",
+            "Esmerilhamento"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/certificates",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1509,
+      "usage": {
+        "tokensIn": 173,
+        "tokensOut": 41,
+        "neurons": 2.690908908843994
+      },
+      "costMicroUsd": 30,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 5,
+          "predCount": 5,
+          "goldCount": 5,
+          "pred": [
+            "Qualificação de soldador ASME IX",
+            "NR-34 Trabalho a Quente",
+            "NR-35 Trabalho em Altura",
+            "CBSP",
+            "HUET"
+          ],
+          "gold": [
+            "Qualificação de soldador ASME IX",
+            "NR-34 Trabalho a Quente",
+            "NR-35 Trabalho em Altura",
+            "CBSP",
+            "HUET"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/languages",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1078,
+      "usage": {
+        "tokensIn": 183,
+        "tokensOut": 36,
+        "neurons": 2.6454544067382812
+      },
+      "costMicroUsd": 29,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Português"
+          ],
+          "gold": [
+            "Português"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Inglês"
+          ],
+          "gold": [
+            "Inglês"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-welder/education",
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 879,
+      "usage": {
+        "tokensIn": 172,
+        "tokensOut": 21,
+        "neurons": 2.1363635063171387
+      },
+      "costMicroUsd": 23,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Técnico em Soldagem",
+          "pred": "Técnico em Soldagem",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2013",
+          "pred": "2013",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-electrician/summary",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 2344,
+      "usage": {
+        "tokensIn": 211,
+        "tokensOut": 57,
+        "neurons": 3.4727272987365723
+      },
+      "costMicroUsd": 38,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Eletricista industrial",
+          "pred": "Eletricista industrial",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 8,
+          "pred": 8,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "manutenção de painéis elétricos",
+            "motores",
+            "comandos"
+          ],
+          "gold": [
+            "manutenção de painéis elétricos",
+            "motores",
+            "comandos"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-electrician/experience-1",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2727,
+      "usage": {
+        "tokensIn": 340,
+        "tokensOut": 99,
+        "neurons": 4.62727165222168
+      },
+      "costMicroUsd": 51,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Eletricista de Manutenção Industrial",
+          "pred": "Eletricista de Manutenção Industrial",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2019-08",
+          "pred": "2019-08",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Manutenção preventiva e corretiva em painéis de comando",
+            "inversores de frequência",
+            "CLPs",
+            "montagem de quadros de distribuição"
+          ],
+          "gold": [
+            "Manutenção preventiva e corretiva em painéis de comando",
+            "inversores de frequência",
+            "CLPs",
+            "montagem de quadros de distribuição"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-electrician/experience-2",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2321,
+      "usage": {
+        "tokensIn": 325,
+        "tokensOut": 85,
+        "neurons": 4.981817722320557
+      },
+      "costMicroUsd": 55,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Ajudante de Eletricista",
+          "pred": "Ajudante de Eletricista",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2015",
+          "pred": "2015",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2019",
+          "pred": "2019",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Passagem de cabos",
+            "instalação de eletrodutos",
+            "iluminação predial"
+          ],
+          "gold": [
+            "Passagem de cabos",
+            "instalação de eletrodutos",
+            "iluminação predial"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-electrician/certificates",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1253,
+      "usage": {
+        "tokensIn": 166,
+        "tokensOut": 33,
+        "neurons": 2.409090995788574
+      },
+      "costMicroUsd": 27,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "NR-10 Básico",
+            "NR-10 SEP",
+            "NR-35",
+            "Curso de CLP Siemens S7"
+          ],
+          "gold": [
+            "NR-10 Básico",
+            "NR-10 SEP",
+            "NR-35",
+            "Curso de CLP Siemens S7"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-electrician/languages",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1209,
+      "usage": {
+        "tokensIn": 183,
+        "tokensOut": 36,
+        "neurons": 2.3545451164245605
+      },
+      "costMicroUsd": 26,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Português"
+          ],
+          "gold": [
+            "Português"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Espanhol"
+          ],
+          "gold": [
+            "Espanhol"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-electrician/education",
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 1702,
+      "usage": {
+        "tokensIn": 175,
+        "tokensOut": 24,
+        "neurons": 1.9545451402664185
+      },
+      "costMicroUsd": 21,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Técnico em Eletrotécnica",
+          "pred": "Técnico em Eletrotécnica",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2014",
+          "pred": "2014",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-gardener/summary",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1450,
+      "usage": {
+        "tokensIn": 204,
+        "tokensOut": 46,
+        "neurons": 3.109090805053711
+      },
+      "costMicroUsd": 34,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Jardineiro e paisagista",
+          "pred": "Jardineiro e paisagista",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 6,
+          "pred": 6,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "manutenção de jardins residenciais"
+          ],
+          "gold": [
+            "manutenção de jardins residenciais"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-gardener/experience-1",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2383,
+      "usage": {
+        "tokensIn": 329,
+        "tokensOut": 94,
+        "neurons": 4.3909077644348145
+      },
+      "costMicroUsd": 48,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Jardineiro",
+          "pred": "Jardineiro",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2021-04",
+          "pred": "2021-04",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Corte de grama",
+            "poda de cercas vivas",
+            "plantio de flores",
+            "manutenção de sistemas de irrigação"
+          ],
+          "gold": [
+            "Corte de grama",
+            "poda de cercas vivas",
+            "plantio de flores",
+            "manutenção de sistemas de irrigação"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-gardener/experience-2",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2409,
+      "usage": {
+        "tokensIn": 330,
+        "tokensOut": 86,
+        "neurons": 5.345454216003418
+      },
+      "costMicroUsd": 59,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Auxiliar de Paisagismo",
+          "pred": "Auxiliar de Paisagismo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2018",
+          "pred": "2018",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2021",
+          "pred": "2021",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Preparo de canteiros",
+            "instalação de grama em placas",
+            "limpeza de áreas verdes"
+          ],
+          "gold": [
+            "Preparo de canteiros",
+            "instalação de grama em placas",
+            "limpeza de áreas verdes"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-gardener/skills",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1522,
+      "usage": {
+        "tokensIn": 158,
+        "tokensOut": 51,
+        "neurons": 2.536363363265991
+      },
+      "costMicroUsd": 28,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Poda",
+            "Irrigação por gotejamento",
+            "Corte de grama",
+            "Controle de pragas em jardins"
+          ],
+          "gold": [
+            "Poda",
+            "Irrigação por gotejamento",
+            "Corte de grama",
+            "Controle de pragas em jardins"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pt-gardener/languages",
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1034,
+      "usage": {
+        "tokensIn": 190,
+        "tokensOut": 43,
+        "neurons": 2.8999998569488525
+      },
+      "costMicroUsd": 32,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Português"
+          ],
+          "gold": [
+            "Português"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Inglês",
+            "Espanhol"
+          ],
+          "gold": [
+            "Inglês",
+            "Espanhol"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-rigger/summary",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1574,
+      "usage": {
+        "tokensIn": 210,
+        "tokensOut": 52,
+        "neurons": 3.036363124847412
+      },
+      "costMicroUsd": 33,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Aparejador",
+          "pred": "Aparejador",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 10,
+          "pred": 10,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "maniobras de carga",
+            "operación de grúas"
+          ],
+          "gold": [
+            "maniobras de carga",
+            "operación de grúas"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-rigger/experience-1",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1118,
+      "usage": {
+        "tokensIn": 341,
+        "tokensOut": 95,
+        "neurons": 5.690908908843994
+      },
+      "costMicroUsd": 63,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Aparejador (Rigger)",
+          "pred": "Aparejador (Rigger)",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2020-01",
+          "pred": "2020-01",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Planeación de maniobras",
+            "selección de eslingas y grilletes",
+            "señalización a operadores de grúa en muelle"
+          ],
+          "gold": [
+            "Planeación de maniobras",
+            "selección de eslingas y grilletes",
+            "señalización a operadores de grúa"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-rigger/experience-2",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2459,
+      "usage": {
+        "tokensIn": 340,
+        "tokensOut": 91,
+        "neurons": 5.572727203369141
+      },
+      "costMicroUsd": 61,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Operador de Grúa Móvil",
+          "pred": "Operador de Grúa Móvil",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2015-03",
+          "pred": "2015-03",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2019-12",
+          "pred": "2019-12",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Operación de grúas telescópicas de hasta 60 toneladas",
+            "inspección diaria del equipo"
+          ],
+          "gold": [
+            "Operación de grúas telescópicas",
+            "inspección diaria del equipo"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-rigger/certificates",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 2553,
+      "usage": {
+        "tokensIn": 168,
+        "tokensOut": 35,
+        "neurons": 2.190908908843994
+      },
+      "costMicroUsd": 24,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "NCCCO Aparejador Nivel II",
+            "NCCCO Operador de Grúa Telescópica",
+            "OSHA 30 horas"
+          ],
+          "gold": [
+            "NCCCO Aparejador Nivel II",
+            "NCCCO Operador de Grúa Telescópica",
+            "OSHA 30 horas"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-rigger/languages",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1183,
+      "usage": {
+        "tokensIn": 183,
+        "tokensOut": 32,
+        "neurons": 1.9545449018478394
+      },
+      "costMicroUsd": 21,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Español",
+            "Inglés"
+          ],
+          "gold": [
+            "Español",
+            "Inglés"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-rigger/education",
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 973,
+      "usage": {
+        "tokensIn": 173,
+        "tokensOut": 22,
+        "neurons": 2.172727108001709
+      },
+      "costMicroUsd": 24,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Bachillerato Técnico en Mecánica Industrial",
+          "pred": "Bachillerato Técnico en Mecánica Industrial",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2014",
+          "pred": "2014",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-translator/summary",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 2009,
+      "usage": {
+        "tokensIn": 214,
+        "tokensOut": 68,
+        "neurons": 3.5090906620025635
+      },
+      "costMicroUsd": 39,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Traductora inglés-español",
+          "pred": "Traductora inglés-español",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 5,
+          "pred": 5,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 4,
+          "goldCount": 3,
+          "pred": [
+            "contratos",
+            "manuales técnicos",
+            "documentos legales",
+            "trabajando de forma remota"
+          ],
+          "gold": [
+            "contratos",
+            "manuales técnicos",
+            "documentos legales"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-translator/experience-1",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2084,
+      "usage": {
+        "tokensIn": 328,
+        "tokensOut": 86,
+        "neurons": 5.036363124847412
+      },
+      "costMicroUsd": 55,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Traductora Independiente",
+          "pred": "Traductora Independiente",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2021-05",
+          "pred": "2021-05",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 1,
+          "predCount": 2,
+          "goldCount": 3,
+          "pred": [
+            "Traducción de contratos comerciales y manuales técnicos del inglés al español",
+            "revisión y corrección de estilo"
+          ],
+          "gold": [
+            "Traducción de contratos comerciales",
+            "manuales técnicos",
+            "revisión y corrección de estilo"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-translator/experience-2",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 1848,
+      "usage": {
+        "tokensIn": 325,
+        "tokensOut": 75,
+        "neurons": 4.709090232849121
+      },
+      "costMicroUsd": 52,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Traductora Jr.",
+          "pred": "Traductora Jr.",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2019",
+          "pred": "2019",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2021",
+          "pred": "2021",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Traducción de manuales de usuario",
+            "localización de sitios web"
+          ],
+          "gold": [
+            "Traducción de manuales de usuario",
+            "localización de sitios web"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-translator/certificates",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "certificates",
+      "ok": true,
+      "failure": null,
+      "ms": 1161,
+      "usage": {
+        "tokensIn": 156,
+        "tokensOut": 22,
+        "neurons": 2.018181800842285
+      },
+      "costMicroUsd": 22,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "certificates",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Perito Traductor certificado",
+            "Diplomado en Traducción Jurídica"
+          ],
+          "gold": [
+            "Perito Traductor certificado",
+            "Diplomado en Traducción Jurídica"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-translator/languages",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1209,
+      "usage": {
+        "tokensIn": 190,
+        "tokensOut": 36,
+        "neurons": 2.127272129058838
+      },
+      "costMicroUsd": 23,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 2,
+          "pred": [
+            "Español"
+          ],
+          "gold": [
+            "Español",
+            "Inglés"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Portugués"
+          ],
+          "gold": [
+            "Portugués"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-translator/education",
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "kind": "education",
+      "ok": true,
+      "failure": null,
+      "ms": 844,
+      "usage": {
+        "tokensIn": 174,
+        "tokensOut": 23,
+        "neurons": 1.627272129058838
+      },
+      "costMicroUsd": 18,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "qualification",
+          "gold": "Licenciatura en Lenguas Modernas",
+          "pred": "Licenciatura en Lenguas Modernas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2018",
+          "pred": "2018",
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": []
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-plumber/summary",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "summary",
+      "ok": true,
+      "failure": null,
+      "ms": 1014,
+      "usage": {
+        "tokensIn": 206,
+        "tokensOut": 30,
+        "neurons": 2.1090903282165527
+      },
+      "costMicroUsd": 23,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Plomero",
+          "pred": "Plomero",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "years",
+          "gold": 15,
+          "pred": 15,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 1,
+          "predCount": 2,
+          "goldCount": 1,
+          "pred": [
+            "instalaciones hidráulicas",
+            "sanitarias"
+          ],
+          "gold": [
+            "instalaciones hidráulicas y sanitarias"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-plumber/experience-1",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2261,
+      "usage": {
+        "tokensIn": 327,
+        "tokensOut": 82,
+        "neurons": 4.0454535484313965
+      },
+      "costMicroUsd": 44,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Plomero Oficial",
+          "pred": "Plomero Oficial",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2016",
+          "pred": "2016",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": true,
+          "pred": true,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 3,
+          "predCount": 3,
+          "goldCount": 3,
+          "pred": [
+            "Reparación de fugas",
+            "instalación de calentadores de agua",
+            "destape de drenajes"
+          ],
+          "gold": [
+            "Reparación de fugas",
+            "instalación de calentadores de agua",
+            "destape de drenajes"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-plumber/experience-2",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "experience",
+      "ok": true,
+      "failure": null,
+      "ms": 2122,
+      "usage": {
+        "tokensIn": 325,
+        "tokensOut": 81,
+        "neurons": 5.163636207580566
+      },
+      "costMicroUsd": 57,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "title",
+          "gold": "Ayudante de Plomería",
+          "pred": "Ayudante de Plomería",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "rank",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "start",
+          "gold": "2010",
+          "pred": "2010",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "end",
+          "gold": "2015",
+          "pred": "2015",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "current",
+          "gold": false,
+          "pred": false,
+          "correct": true,
+          "pNull": null
+        }
+      ],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 2,
+          "predCount": 2,
+          "goldCount": 2,
+          "pred": [
+            "Instalación de tubería de cobre y PVC",
+            "colocación de muebles de baño"
+          ],
+          "gold": [
+            "Instalación de tubería de cobre y PVC",
+            "colocación de muebles de baño"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-plumber/skills",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "skills",
+      "ok": true,
+      "failure": null,
+      "ms": 1097,
+      "usage": {
+        "tokensIn": 161,
+        "tokensOut": 36,
+        "neurons": 2.154545307159424
+      },
+      "costMicroUsd": 24,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "skills",
+          "tp": 4,
+          "predCount": 4,
+          "goldCount": 4,
+          "pred": [
+            "Detección de fugas",
+            "Instalación de calentadores",
+            "Soldadura de cobre",
+            "Tubería de PVC y CPVC"
+          ],
+          "gold": [
+            "Detección de fugas",
+            "Instalación de calentadores",
+            "Soldadura de cobre",
+            "Tubería de PVC y CPVC"
+          ]
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "es-plumber/languages",
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "kind": "languages",
+      "ok": true,
+      "failure": null,
+      "ms": 1050,
+      "usage": {
+        "tokensIn": 177,
+        "tokensOut": 26,
+        "neurons": 1.7363630533218384
+      },
+      "costMicroUsd": 19,
+      "violations": [],
+      "scalars": [],
+      "lists": [
+        {
+          "field": "fluent",
+          "tp": 1,
+          "predCount": 1,
+          "goldCount": 1,
+          "pred": [
+            "Español"
+          ],
+          "gold": [
+            "Español"
+          ]
+        },
+        {
+          "field": "basic",
+          "tp": 0,
+          "predCount": 0,
+          "goldCount": 0,
+          "pred": [],
+          "gold": []
+        }
+      ]
+    }
+  ],
+  "intentRuns": [],
+  "classifyRuns": [
+    {
+      "cv": "en-marine-engineer",
+      "locale": "en-US",
+      "type": "cv",
+      "confidence": 0.9738,
+      "ms": 237
+    },
+    {
+      "cv": "en-electrician",
+      "locale": "en-US",
+      "type": "cv",
+      "confidence": 0.9665,
+      "ms": 241
+    },
+    {
+      "cv": "en-plumber",
+      "locale": "en-US",
+      "type": "cv",
+      "confidence": 0.9607,
+      "ms": 325
+    },
+    {
+      "cv": "pt-welder",
+      "locale": "pt-BR",
+      "type": "cv",
+      "confidence": 0.9731,
+      "ms": 228
+    },
+    {
+      "cv": "pt-electrician",
+      "locale": "pt-BR",
+      "type": "cv",
+      "confidence": 0.9728,
+      "ms": 226
+    },
+    {
+      "cv": "pt-gardener",
+      "locale": "pt-BR",
+      "type": "cv",
+      "confidence": 0.9773,
+      "ms": 392
+    },
+    {
+      "cv": "es-rigger",
+      "locale": "es-MX",
+      "type": "cv",
+      "confidence": 0.9732,
+      "ms": 235
+    },
+    {
+      "cv": "es-translator",
+      "locale": "es-MX",
+      "type": "cv",
+      "confidence": 0.9733,
+      "ms": 442
+    },
+    {
+      "cv": "es-plumber",
+      "locale": "es-MX",
+      "type": "cv",
+      "confidence": 0.9626,
+      "ms": 341
+    }
+  ]
+}
