@@ -95,10 +95,16 @@
     // 2026-12-11 for Base Sepolia (the founder). It needs the creator (ESCROW_CREATOR_SIGNER, with
     // ESCROW_CREATOR_KEY, the founder's secret, or a CDP account) authorized on the chain's
     // EscrowFactory (base-contracts `yarn escrow:authorize-creator:sepolia`) and holding ETH for
-    // gas. ESCROW_ARBITERS is optional until arbitration plugs in: unset, an escrow names the dead
-    // address as arbiter (NO_ARBITER). 0110's factory drops the creator for the hirer's own
-    // sponsored createAndFund with a plane-signed quote.
+    // gas. 0110's factory drops the creator for the hirer's own sponsored createAndFund with a
+    // plane-signed quote.
     "ESCROW_CREATE_ENABLED": "true",
+    // The arbiter each new escrow names (JSON by chain id): Cofferdam settles disputes until
+    // arbitration comes, after go-to-market (the founder, 2026-12-12; decision 0027's bootstrap
+    // arbiter). Base Sepolia: the Cofferdam Safe (1-of-1 on Sepolia, owned by the deployer key).
+    // The app pins the same address (EXPO_PUBLIC_ESCROW_ARBITER) and refuses an escrow naming
+    // another. Unset for a chain, escrows name the dead address and a dispute pays the worker in
+    // full after its window, which a no-show worker could use.
+    "ESCROW_ARBITERS": "{\"84532\":\"0x48fDe2B5aF92BF4BE2Cc82DE71e7a87774CFF735\"}",
     // Instant waves reach unbound workers too, while the test phones hold no bound passport (the
     // founder, 2026-12-11; routes/jobRequests.ts unboundOffersAllowed: development or staging on
     // Base Sepolia only). Delete once the phones bind again.
