@@ -79,6 +79,17 @@ export interface FieldsPrompt {
 }
 
 /** The request body on `model`; the input is the only user content, with no id of any kind. */
+/**
+ * Extraction reads with the model's thinking off (2026-12-11, the hirer's intent): DeepSeek V4.1 Flash with it on spent
+ * the 800 tokens thinking and wrote no JSON for 3 of 23 hirer sentences, and Gemma 4 timed out on 16 of 23 at 15 s;
+ * off, both answered every sentence. As `document.ts`, the pivot and the chat's `thinkingOff` ask them.
+ */
+export function extractionThinkingOff(model: string): Record<string, unknown> {
+  if (model.startsWith('@cf/deepseek-ai/')) return { reasoning_effort: 'none' };
+  if (model.startsWith('@cf/google/gemma-')) return { chat_template_kwargs: { enable_thinking: false } };
+  return {};
+}
+
 export function fieldsRequest(model: string, fields: FieldSet, prompt: FieldsPrompt): Record<string, unknown> {
   const family = extractorFamily(model);
   if (family === 'clairic') return { model: model.split('/').pop(), state: prompt.state, fields: clairicFields(fields) };
@@ -97,15 +108,7 @@ export function fieldsRequest(model: string, fields: FieldSet, prompt: FieldsPro
       max_tokens: 1_500,
     };
   }
-  // DeepSeek reads with its reasoning off: on, it spent the 800 tokens thinking and wrote no JSON for 3 of 23 hirer
-  // sentences (2026-12-11), as `document.ts` and the pivot already ask it.
-  return {
-    messages,
-    response_format: { type: 'json_schema', json_schema: jsonSchema(fields) },
-    temperature: 0,
-    max_tokens: 800,
-    ...(model.startsWith('@cf/deepseek-ai/') ? { reasoning_effort: 'none' } : {}),
-  };
+  return { messages, response_format: { type: 'json_schema', json_schema: jsonSchema(fields) }, temperature: 0, max_tokens: 800, ...extractionThinkingOff(model) };
 }
 
 // ── Reading a response ──────────────────────────────────────────────────────

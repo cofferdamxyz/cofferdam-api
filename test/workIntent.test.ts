@@ -9,6 +9,7 @@ import { HIRER_PROMPTS } from './fixtures/work/index.js';
 
 const LLAMA = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 /** The intent's pin since 2026-12-11. */
+const GEMMA = '@cf/google/gemma-4-26b-a4b-it';
 const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 const prompt = (id: string) => HIRER_PROMPTS.find((p) => p.id === id)!.text;
 
@@ -19,7 +20,7 @@ describe('parseIntent', () => {
     const out = await parseIntent(fakeInference({ 'work-intent': jsonModeResult(answer) }, calls), prompt('sink-en'));
     expect(out).toMatchObject({
       ok: true,
-      model: DEEPSEEK,
+      model: GEMMA,
       violations: [],
       intent: { task: 'kitchen sink is leaking under the cabinet', when: 'today after 2pm', budgetUsd: 120, credential: null, languageCode: null },
     });
@@ -78,8 +79,10 @@ describe('parseIntent', () => {
     expect(req.response_format.json_schema.required).toEqual(Object.keys(INTENT_FIELDS));
   });
 
-  it('asks DeepSeek with its reasoning off, and llama as before', () => {
+  it('asks Gemma and DeepSeek with their thinking off, and llama as before', () => {
+    expect(intentRequest(GEMMA, prompt('sink-en'))).toMatchObject({ chat_template_kwargs: { enable_thinking: false }, temperature: 0, max_tokens: 800 });
     expect(intentRequest(DEEPSEEK, prompt('sink-en'))).toMatchObject({ reasoning_effort: 'none', temperature: 0, max_tokens: 800 });
     expect(intentRequest(LLAMA, prompt('sink-en'))).not.toHaveProperty('reasoning_effort');
+    expect(intentRequest(LLAMA, prompt('sink-en'))).not.toHaveProperty('chat_template_kwargs');
   });
 });

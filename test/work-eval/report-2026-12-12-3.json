@@ -1,0 +1,1374 @@
+{
+  "meta": {
+    "date": "2026-12-12",
+    "models": [
+      "@cf/google/gemma-4-26b-a4b-it"
+    ],
+    "classifyModel": "@cf/cloudflare/clef-flash",
+    "cvs": 0,
+    "blocks": 0,
+    "intents": 23,
+    "durationMs": 48575
+  },
+  "blockRuns": [],
+  "intentRuns": [
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "sink-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2144,
+      "usage": {
+        "tokensIn": 336,
+        "tokensOut": 62,
+        "neurons": 4.745454788208008
+      },
+      "costMicroUsd": 52,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "kitchen sink is leaking under the cabinet",
+          "pred": "My kitchen sink is leaking under the cabinet",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "today after 2pm",
+          "pred": "today after 2pm",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "ev-charger-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1618,
+      "usage": {
+        "tokensIn": 336,
+        "tokensOut": 65,
+        "neurons": 4.827272415161133
+      },
+      "costMicroUsd": 53,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "install a 220V EV charger in my garage",
+          "pred": "install a 220V EV charger in my garage",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "this Saturday",
+          "pred": "this Saturday",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": 400,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "licensed electrician",
+          "pred": "licensed electrician",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "rigger-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2332,
+      "usage": {
+        "tokensIn": 340,
+        "tokensOut": 66,
+        "neurons": 4.890909194946289
+      },
+      "costMicroUsd": 54,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "move a 2-ton genset onto my boat",
+          "pred": "help move a 2-ton genset onto my boat",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "Friday morning",
+          "pred": "Friday morning",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "certified rigger",
+          "pred": "certified rigger",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "translation-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1968,
+      "usage": {
+        "tokensIn": 331,
+        "tokensOut": 60,
+        "neurons": 3.4818170070648193
+      },
+      "costMicroUsd": 38,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "translate a 12-page contract",
+          "pred": "translate a 12-page contract",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "by Monday",
+          "pred": "by Monday",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "Spanish",
+          "pred": "Spanish",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "gardener-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1622,
+      "usage": {
+        "tokensIn": 319,
+        "tokensOut": 52,
+        "neurons": 3.1545443534851074
+      },
+      "costMicroUsd": 35,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "gardener",
+          "pred": "gardener",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "Weekly",
+          "pred": "Weekly",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "sink-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2506,
+      "usage": {
+        "tokensIn": 340,
+        "tokensOut": 69,
+        "neurons": 4.972727298736572
+      },
+      "costMicroUsd": 55,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "pia da minha cozinha está vazando embaixo do armário",
+          "pred": "A pia da minha cozinha está vazando embaixo do armário",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "hoje depois das 14h",
+          "pred": "hoje depois das 14h",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "ev-charger-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2154,
+      "usage": {
+        "tokensIn": 347,
+        "tokensOut": 71,
+        "neurons": 5.090909004211426
+      },
+      "costMicroUsd": 56,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "instalar um carregador de carro elétrico 220V na minha garagem",
+          "pred": "instalar um carregador de carro elétrico 220V na minha garagem",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "neste sábado",
+          "pred": "neste sábado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": 400,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "eletricista com licença",
+          "pred": "licença",
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "rigger-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2117,
+      "usage": {
+        "tokensIn": 346,
+        "tokensOut": 74,
+        "neurons": 5.163636207580566
+      },
+      "costMicroUsd": 57,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "colocar um gerador de 2 toneladas no meu barco",
+          "pred": "ajudar a colocar um gerador de 2 toneladas no meu barco na marina de Galveston",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "sexta de manhã",
+          "pred": "sexta de manhã",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "rigger certificado",
+          "pred": "rigger certificado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "translation-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 609,
+      "usage": {
+        "tokensIn": 338,
+        "tokensOut": 64,
+        "neurons": 4.818181991577148
+      },
+      "costMicroUsd": 53,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "traduzir um contrato de 12 páginas",
+          "pred": "traduzir um contrato de 12 páginas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "até segunda",
+          "pred": "até segunda",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "inglês",
+          "pred": "inglês",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "gardener-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1687,
+      "usage": {
+        "tokensIn": 322,
+        "tokensOut": 56,
+        "neurons": 4.454545021057129
+      },
+      "costMicroUsd": 49,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "Jardineiro",
+          "pred": "Jardineiro",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "semanal",
+          "pred": "semanal",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "reais-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1269,
+      "usage": {
+        "tokensIn": 336,
+        "tokensOut": 55,
+        "neurons": 4.5545454025268555
+      },
+      "costMicroUsd": 50,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "trocar uma torneira",
+          "pred": "trocar uma torneira",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "amanhã cedo",
+          "pred": "amanhã cedo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "sink-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1875,
+      "usage": {
+        "tokensIn": 343,
+        "tokensOut": 68,
+        "neurons": 3.8090896606445312
+      },
+      "costMicroUsd": 42,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "goteando el fregadero de mi cocina debajo del gabinete",
+          "pred": "goteando el fregadero de mi cocina debajo del gabinete",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "hoy después de las 2 pm",
+          "pred": "hoy después de las 2 pm",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "ev-charger-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2689,
+      "usage": {
+        "tokensIn": 346,
+        "tokensOut": 71,
+        "neurons": 5.081818103790283
+      },
+      "costMicroUsd": 56,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "instalar un cargador de auto eléctrico de 220V en mi cochera",
+          "pred": "instalar un cargador de auto eléctrico de 220V en mi cochera",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "este sábado",
+          "pred": "este sábado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": 400,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "electricista con licencia",
+          "pred": "con licencia",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "rigger-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1640,
+      "usage": {
+        "tokensIn": 350,
+        "tokensOut": 75,
+        "neurons": 5.2272725105285645
+      },
+      "costMicroUsd": 57,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "subir un generador de 2 toneladas a mi lancha",
+          "pred": "ayudar a subir un generador de 2 toneladas a mi lancha en la marina de Galveston",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "el viernes en la mañana",
+          "pred": "el viernes en la mañana",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "aparejador certificado",
+          "pred": "certificado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "translation-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1708,
+      "usage": {
+        "tokensIn": 338,
+        "tokensOut": 63,
+        "neurons": 4.7909088134765625
+      },
+      "costMicroUsd": 53,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "traducir un contrato de 12 páginas",
+          "pred": "traducir un contrato de 12 páginas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "para el lunes",
+          "pred": "el lunes",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "inglés",
+          "pred": "inglés",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "gardener-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1283,
+      "usage": {
+        "tokensIn": 324,
+        "tokensOut": 54,
+        "neurons": 4.418181419372559
+      },
+      "costMicroUsd": 49,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "Jardinero",
+          "pred": "Jardinero",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "cada semana",
+          "pred": "cada semana",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "pesos-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2065,
+      "usage": {
+        "tokensIn": 334,
+        "tokensOut": 56,
+        "neurons": 3.399998903274536
+      },
+      "costMicroUsd": 37,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "cambiar la llave del lavabo",
+          "pred": "cambiar la llave del lavabo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "mañana temprano",
+          "pred": "mañana temprano",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "trade-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1410,
+      "usage": {
+        "tokensIn": 319,
+        "tokensOut": 35,
+        "neurons": 3.8545453548431396
+      },
+      "costMicroUsd": 42,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "fix my sink",
+          "pred": "fix my sink",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "trade-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1642,
+      "usage": {
+        "tokensIn": 324,
+        "tokensOut": 38,
+        "neurons": 2.818180561065674
+      },
+      "costMicroUsd": 31,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "consertar a minha pia",
+          "pred": "consertar a minha pia",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "trade-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1350,
+      "usage": {
+        "tokensIn": 323,
+        "tokensOut": 37,
+        "neurons": 3.9454543590545654
+      },
+      "costMicroUsd": 43,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "arreglar mi lavabo",
+          "pred": "arreglar mi lavabo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "electrician-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1577,
+      "usage": {
+        "tokensIn": 325,
+        "tokensOut": 52,
+        "neurons": 4.372726917266846
+      },
+      "costMicroUsd": 48,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "replace two outlets",
+          "pred": "replace two outlets",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "tomorrow",
+          "pred": "tomorrow",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "electrician-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2205,
+      "usage": {
+        "tokensIn": 330,
+        "tokensOut": 56,
+        "neurons": 3.3636350631713867
+      },
+      "costMicroUsd": 37,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "trocar duas tomadas",
+          "pred": "trocar duas tomadas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "amanhã",
+          "pred": "amanhã",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/google/gemma-4-26b-a4b-it",
+      "id": "electrician-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2144,
+      "usage": {
+        "tokensIn": 329,
+        "tokensOut": 56,
+        "neurons": 3.354544162750244
+      },
+      "costMicroUsd": 37,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "cambiar dos enchufes",
+          "pred": "cambiar dos enchufes",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "mañana",
+          "pred": "mañana",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    }
+  ],
+  "classifyRuns": []
+}
