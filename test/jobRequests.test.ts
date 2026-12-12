@@ -147,6 +147,19 @@ describe('one Instant wave', () => {
     expect(await quiet.jobs.accept(BEST, ['P-best'], HASH, W1, IN1, T0 + OFFER_TTL_MS + 1)).toBe('not_offered');
   });
 
+  it('offers a job nobody took again as a fresh wave, and never replaces one still live or awarded', async () => {
+    const { jobs, tag } = await world();
+    const later = T0 + OFFER_TTL_MS + 60_000;
+    expect(await jobs.status(JOB, tag, T0 + OFFER_TTL_MS)).toEqual({ state: 'closed' });
+    const again: NewOffer[] = [{ listingId: 'L-again', pseudonym: 'P-again', rank: 0, distance: 0 }];
+    expect(await jobs.create({ jobId: JOB, chainId: 84532, escrow: ESCROW, hirerTag: tag, terms: TERMS, termsHash: HASH }, again, later)).toBe(true);
+    expect(await jobs.status(JOB, tag, later)).toEqual({ state: 'open', offers: 1, accepts: 0, windowEndsAt: null, expiresAt: later + OFFER_TTL_MS });
+    expect((await jobs.offersFor(['P-again'], later)).map((o) => o.state)).toEqual(['offered']);
+    // Live now: a second request changes nothing.
+    expect(await jobs.create({ jobId: JOB, chainId: 84532, escrow: ESCROW, hirerTag: tag, terms: TERMS, termsHash: HASH }, offers, later + 5)).toBe(false);
+    expect(await jobs.status(JOB, tag, later + 5)).toMatchObject({ state: 'open', offers: 1 });
+  });
+
   it('refuses other terms, a worker not offered, and an accept after a decline', async () => {
     const { jobs } = await world();
     expect(await jobs.accept(BEST, ['P-best'], `0x${'cd'.repeat(32)}`, W1, IN1, T0)).toBe('not_offered');

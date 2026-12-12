@@ -174,6 +174,10 @@ export class D1JobRequestStore {
    */
   async create(job: NewJob, offers: readonly NewOffer[], now: number): Promise<boolean> {
     const results = await this.db.batch([
+      // Offered again (the app's Offer it again): a job that closed untaken gives way to the new wave, in this batch, so
+      // two requests at once still write one wave. An awarded job, or one still open or chosen, is never replaced.
+      this.db.prepare(`DELETE FROM job_offers WHERE job_id = ?1 AND EXISTS (SELECT 1 FROM job_requests WHERE job_id = ?1 AND state = 'closed')`).bind(job.jobId),
+      this.db.prepare(`DELETE FROM job_requests WHERE job_id = ? AND state = 'closed'`).bind(job.jobId),
       this.db
         .prepare(
           `INSERT INTO job_requests (job_id, chain_id, escrow, hirer_tag, terms, terms_hash, mode, state, created_at, expires_at, push)
@@ -191,7 +195,7 @@ export class D1JobRequestStore {
           .bind(job.jobId, o.listingId, this.offerId(), o.pseudonym, o.rank, o.distance, now),
       ),
     ]);
-    return (results[0]?.meta?.changes ?? 0) > 0;
+    return (results[2]?.meta?.changes ?? 0) > 0;
   }
 
   /**

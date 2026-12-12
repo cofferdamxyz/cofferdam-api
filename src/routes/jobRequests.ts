@@ -127,9 +127,10 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     const jobId = jobIdOf(chainId, input.escrow);
     const termsHash = termsHashOf(input.terms);
 
-    // Asked again (a lost answer): the job as it stands, no model run twice.
+    // Asked again (a lost answer): the job as it stands, no model run twice. A job that closed untaken is offered again
+    // (the app's Offer it again) once Base shows the escrow still Funded and not awarded, below.
     const held = await jobs.status(jobId, tag, deps.now());
-    if (held) return c.json({ ok: true, ...held }, 200);
+    if (held && held.state !== 'closed') return c.json({ ok: true, ...held }, 200);
 
     const read = await (async () => {
       try {

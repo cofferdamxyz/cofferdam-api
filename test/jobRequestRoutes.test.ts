@@ -17,7 +17,7 @@ import { createJobRequestRoutes, unboundOffersAllowed, type JobRequestRouteDeps 
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import type { JobEscrow } from '../src/services/escrows/read.js';
-import { ACCEPT_WINDOW_MS, D1JobRequestStore, hirerTag, jobIdOf } from '../src/services/work/jobRequests.js';
+import { ACCEPT_WINDOW_MS, D1JobRequestStore, hirerTag, jobIdOf, OFFER_TTL_MS } from '../src/services/work/jobRequests.js';
 import { publishListing, type ListingDraft } from '../src/services/work/listings.js';
 import { workPseudonym } from '../src/services/work/pseudonym.js';
 import { clefSays, intentAnswer, workWorld } from './fixtures/work/world.js';
@@ -111,6 +111,18 @@ describe('POST /v1/jobs/request', () => {
     expect(again).toMatchObject({ status: 200, body: { state: 'open', offers: 2 } });
     const all = lines.join('\n').toLowerCase();
     for (const secret of [fxAccount.slice(2).toLowerCase(), ESCROW.slice(2), 'p-plumber']) expect(all).not.toContain(secret);
+  });
+
+  it('offers a job nobody took again as a fresh wave while the escrow is still Funded and not awarded', async () => {
+    const a = await app();
+    await a.publish(draft({ pseudonym: 'p-plumber' }));
+    expect((await a.post('/v1/jobs/request', request)).status).toBe(201);
+    // The wave expires untaken: the job closes and its offers go.
+    a.clock.now += OFFER_TTL_MS;
+    expect(await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).toMatchObject({ body: { state: 'closed' } });
+    const again = await a.post('/v1/jobs/request', request);
+    expect(again).toMatchObject({ status: 201, body: { ok: true, state: 'open', offers: 1 } });
+    expect((await a.jobs.offersFor(['p-plumber'], a.clock.now)).map((o) => o.state)).toEqual(['offered']);
   });
 
   it('refuses an escrow that is not this job: another factory, other terms, another funder, or not Funded', async () => {
