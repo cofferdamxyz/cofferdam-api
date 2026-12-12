@@ -34,6 +34,7 @@ import { createAuthorityMemo } from '../services/chat/authorityMemo.js';
 import { EscrowBudgetStop, EscrowCreateRefused, EscrowSendUncertain, escrowTokenAddress, rpcEscrowChain, type EscrowChainResult } from '../services/escrows/chain.js';
 import { arbiterFor, createEscrow, NO_ARBITER, ESCROW_BODY_KEYS, escrowPolicy, escrowSalt, findEscrow, readEscrowRequest, startPassed, type SpotPolicy } from '../services/escrows/create.js';
 import { takeCreate } from '../services/escrows/quota.js';
+import { recordEscrow } from '../services/escrows/watch.js';
 import { durablePepperCounter, type PepperCounter } from '../services/pepper/quota.js';
 import { enforceKyc, type KycGate } from '../services/kyc/checkpoints.js';
 
@@ -131,11 +132,23 @@ export function createEscrowRoutes(deps: EscrowRouteDeps = defaultEscrowRouteDep
       ...(txHash ? { txHash } : {}),
     });
 
+    // The dispute watch keeps every escrow the plane created or found for a job (decision 0130 rule 12); a failed write
+    // never fails the request, and asking again records it then.
+    const watch = async (escrow: Address) => {
+      if (!c.env.WORK_DB) return;
+      try {
+        await recordEscrow(c.env.WORK_DB, chainId, escrow, deps.now());
+      } catch {
+        log('escrow_watch_unrecorded', { chainId });
+      }
+    };
+
     try {
       // An earlier request's escrow is answered before anything that could refuse a new one (a start now past, KYC,
       // the day's creates): a lost answer is always safe to ask again.
       const found = await findEscrow(chain.chain, token, policy, salt);
       if (found.exists) {
+        await watch(found.escrow);
         log('exists', { chainId });
         return c.json({ ok: true, ...answer('exists', found.escrow) }, 200);
       }
@@ -151,6 +164,7 @@ export function createEscrowRoutes(deps: EscrowRouteDeps = defaultEscrowRouteDep
       if (taken && !taken.ok) return refuse(c, 429, 'escrow_daily_limit');
       try {
         const outcome = await createEscrow(chain.chain, token, policy, salt, RECEIPT_WAIT_MS, found);
+        if (outcome.state !== 'reverted') await watch(outcome.escrow);
         log(outcome.state, { chainId });
         if (outcome.state === 'reverted') return c.json({ ok: false, error: 'escrow_create_reverted', ...answer('reverted', outcome.escrow, outcome.txHash) }, 422);
         const status = outcome.state === 'created' ? 201 : outcome.state === 'pending' ? 202 : 200;

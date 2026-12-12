@@ -50,6 +50,7 @@ import { sessionRoutes } from './routes/session.js';
 import { jobsRoutes } from './routes/jobs.js';
 import { escrowRoutes } from './routes/jobsEscrow.js';
 import { runJobsSweep } from './services/work/jobsSweep.js';
+import { runEscrowWatch } from './services/escrows/watch.js';
 import { jobRequestRoutes, offerRoutes } from './routes/jobRequests.js';
 import { integrityRoutes } from './routes/integrity.js';
 import { kycRoutes } from './routes/kyc.js';
@@ -248,5 +249,6 @@ export default Object.assign(app, {
   scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): void {
     ctx.waitUntil(runHandlesCron(env, { now: () => Date.now() }));
     ctx.waitUntil(runJobsSweep(env, Date.now()));
+    ctx.waitUntil(runEscrowWatch(env, Date.now()));
   },
 });
