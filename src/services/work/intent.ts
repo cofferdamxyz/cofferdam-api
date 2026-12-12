@@ -44,7 +44,8 @@ export const INTENT_FIELDS = {
     type: 'integer',
     min: 1,
     max: 1_000_000,
-    instructions: 'What the person will pay, as a whole number, when it is in dollars or written as a bare number. Empty for any other currency, such as reais, pesos or euros.',
+    instructions:
+      'What the person will pay, as a whole number, in whatever language the sentence is written: an amount in dollars (dólares) or USDC, or a bare number with no currency, such as "orçamento de 400" or "60 por visita". Empty for any other currency, such as reais, pesos or euros.',
   },
   credential: {
     type: 'text',

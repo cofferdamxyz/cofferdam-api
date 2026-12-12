@@ -97,7 +97,15 @@ export function fieldsRequest(model: string, fields: FieldSet, prompt: FieldsPro
       max_tokens: 1_500,
     };
   }
-  return { messages, response_format: { type: 'json_schema', json_schema: jsonSchema(fields) }, temperature: 0, max_tokens: 800 };
+  // DeepSeek reads with its reasoning off: on, it spent the 800 tokens thinking and wrote no JSON for 3 of 23 hirer
+  // sentences (2026-12-11), as `document.ts` and the pivot already ask it.
+  return {
+    messages,
+    response_format: { type: 'json_schema', json_schema: jsonSchema(fields) },
+    temperature: 0,
+    max_tokens: 800,
+    ...(model.startsWith('@cf/deepseek-ai/') ? { reasoning_effort: 'none' } : {}),
+  };
 }
 
 // ── Reading a response ──────────────────────────────────────────────────────

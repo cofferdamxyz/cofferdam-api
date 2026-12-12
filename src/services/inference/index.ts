@@ -102,7 +102,10 @@ export const OPS: Record<InferenceOp, OpSpec> = {
   // When the primary fails or answers out of shape (decision 0020); it reasons before answering, so it waits longer.
   'work-extract-fallback': { model: '@cf/openai/gpt-oss-120b', envVar: 'WORK_EXTRACT_FALLBACK_MODEL', timeoutMs: 30_000 },
   // A hirer's sentence into the intent's fields (S5): once per vacancy, its own pin and meter.
-  'work-intent': { model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', envVar: 'WORK_INTENT_MODEL', timeoutMs: 15_000 },
+  // DeepSeek V4.1 Flash since 2026-12-11 (the founder): on the 23 hirer sentences it read the task right 87% of the
+  // time against llama-3.3-70b's 13% (llama wrote "Greek" or nothing for the sample sink job), 91% of all fields
+  // against 73% (test/work-eval/report-2026-12-12.md).
+  'work-intent': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', envVar: 'WORK_INTENT_MODEL', timeoutMs: 15_000 },
   // The token registry (S3, decision 0018): embeddings for retrieve-then-choose
   // (bge-m3 answered two short labels in 0.7 s from the Mac), Clef's choice
   // in the τ band, and the pivot, the fallback that reads a string Clef left

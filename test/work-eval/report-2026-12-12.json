@@ -1,0 +1,2762 @@
+{
+  "meta": {
+    "date": "2026-12-12",
+    "models": [
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
+    ],
+    "classifyModel": "@cf/cloudflare/clef-flash",
+    "cvs": 0,
+    "blocks": 0,
+    "intents": 23,
+    "durationMs": 123551
+  },
+  "blockRuns": [],
+  "intentRuns": [
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "sink-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1973,
+      "usage": {
+        "tokensIn": 315,
+        "tokensOut": 43,
+        "neurons": 17.206945419311523
+      },
+      "costMicroUsd": 189,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "kitchen sink is leaking under the cabinet",
+          "pred": "My kitchen sink is leaking under the cabinet, need someone",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "today after 2pm",
+          "pred": "today after 2pm",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "ev-charger-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1675,
+      "usage": {
+        "tokensIn": 315,
+        "tokensOut": 34,
+        "neurons": 15.363697052001953
+      },
+      "costMicroUsd": 169,
+      "violations": [
+        {
+          "field": "task",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "install a 220V EV charger in my garage",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "this Saturday",
+          "pred": "this Saturday",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": 400,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "licensed electrician",
+          "pred": "licensed electrician",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "rigger-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2245,
+      "usage": {
+        "tokensIn": 322,
+        "tokensOut": 50,
+        "neurons": 18.827255249023438
+      },
+      "costMicroUsd": 207,
+      "violations": [
+        {
+          "field": "task",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "move a 2-ton genset onto my boat",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "Friday morning",
+          "pred": "Friday morning",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "certified rigger",
+          "pred": "certified rigger",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "translation-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2690,
+      "usage": {
+        "tokensIn": 309,
+        "tokensOut": 35,
+        "neurons": 15.408496856689453
+      },
+      "costMicroUsd": 169,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "translate a 12-page contract",
+          "pred": "to translate a 12-page contract",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "by Monday",
+          "pred": "by Monday",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "Spanish",
+          "pred": "Spanish",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "gardener-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1774,
+      "usage": {
+        "tokensIn": 301,
+        "tokensOut": 30,
+        "neurons": 14.17112922668457
+      },
+      "costMicroUsd": 156,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "gardener",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "Weekly",
+          "pred": "Weekly",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "sink-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1976,
+      "usage": {
+        "tokensIn": 327,
+        "tokensOut": 56,
+        "neurons": 20.18942642211914
+      },
+      "costMicroUsd": 222,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "pia da minha cozinha está vazando embaixo do armário",
+          "pred": "A pia da minha cozinha está vazando embaixo do armário, preciso de alguém",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "hoje depois das 14h",
+          "pred": "hoje depois das 14h",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "ev-charger-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1185,
+      "usage": {
+        "tokensIn": 332,
+        "tokensOut": 29,
+        "neurons": 14.793020248413086
+      },
+      "costMicroUsd": 163,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "instalar um carregador de carro elétrico 220V na minha garagem",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "neste sábado",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "eletricista com licença",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "rigger-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2601,
+      "usage": {
+        "tokensIn": 340,
+        "tokensOut": 62,
+        "neurons": 21.764938354492188
+      },
+      "costMicroUsd": 239,
+      "violations": [
+        {
+          "field": "task",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "colocar um gerador de 2 toneladas no meu barco",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "sexta de manhã",
+          "pred": "na sexta de manhã",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "rigger certificado",
+          "pred": "rigger certificado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "translation-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2670,
+      "usage": {
+        "tokensIn": 320,
+        "tokensOut": 43,
+        "neurons": 17.340282440185547
+      },
+      "costMicroUsd": 191,
+      "violations": [
+        {
+          "field": "task",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "traduzir um contrato de 12 páginas",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "até segunda",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "inglês",
+          "pred": "inglês",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "gardener-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2751,
+      "usage": {
+        "tokensIn": 304,
+        "tokensOut": 31,
+        "neurons": 14.455936431884766
+      },
+      "costMicroUsd": 159,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "Jardineiro",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "semanal",
+          "pred": "semanal",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "reais-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1606,
+      "usage": {
+        "tokensIn": 318,
+        "tokensOut": 29,
+        "neurons": 14.419673919677734
+      },
+      "costMicroUsd": 159,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "trocar uma torneira",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "amanhã cedo",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "sink-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1162,
+      "usage": {
+        "tokensIn": 331,
+        "tokensOut": 30,
+        "neurons": 14.971158981323242
+      },
+      "costMicroUsd": 165,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "goteando el fregadero de mi cocina debajo del gabinete",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "hoy después de las 2 pm",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "ev-charger-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1405,
+      "usage": {
+        "tokensIn": 333,
+        "tokensOut": 30,
+        "neurons": 15.024494171142578
+      },
+      "costMicroUsd": 165,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "instalar un cargador de auto eléctrico de 220V en mi cochera",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "este sábado",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "electricista con licencia",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "rigger-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1432,
+      "usage": {
+        "tokensIn": 341,
+        "tokensOut": 30,
+        "neurons": 15.237834930419922
+      },
+      "costMicroUsd": 168,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "subir un generador de 2 toneladas a mi lancha",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "el viernes en la mañana",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "aparejador certificado",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "translation-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1486,
+      "usage": {
+        "tokensIn": 326,
+        "tokensOut": 42,
+        "neurons": 17.295482635498047
+      },
+      "costMicroUsd": 190,
+      "violations": [
+        {
+          "field": "task",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "traducir un contrato de 12 páginas",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "para el lunes",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "inglés",
+          "pred": "inglés",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "gardener-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1278,
+      "usage": {
+        "tokensIn": 306,
+        "tokensOut": 32,
+        "neurons": 14.71407699584961
+      },
+      "costMicroUsd": 162,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "Jardinero",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "cada semana",
+          "pred": "cada semana",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "pesos-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1134,
+      "usage": {
+        "tokensIn": 319,
+        "tokensOut": 29,
+        "neurons": 14.446340560913086
+      },
+      "costMicroUsd": 159,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "cambiar la llave del lavabo",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "mañana temprano",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "trade-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1942,
+      "usage": {
+        "tokensIn": 301,
+        "tokensOut": 29,
+        "neurons": 13.966323852539062
+      },
+      "costMicroUsd": 154,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "fix my sink",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "trade-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1183,
+      "usage": {
+        "tokensIn": 307,
+        "tokensOut": 29,
+        "neurons": 14.12632942199707
+      },
+      "costMicroUsd": 155,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "consertar a minha pia",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "trade-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 6082,
+      "usage": {
+        "tokensIn": 308,
+        "tokensOut": 29,
+        "neurons": 14.152996063232422
+      },
+      "costMicroUsd": 156,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "arreglar mi lavabo",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "electrician-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1576,
+      "usage": {
+        "tokensIn": 306,
+        "tokensOut": 34,
+        "neurons": 15.123687744140625
+      },
+      "costMicroUsd": 166,
+      "violations": [
+        {
+          "field": "task",
+          "reason": "not_a_span"
+        }
+      ],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "replace two outlets",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "tomorrow",
+          "pred": "tomorrow",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "electrician-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1324,
+      "usage": {
+        "tokensIn": 313,
+        "tokensOut": 30,
+        "neurons": 14.491140365600586
+      },
+      "costMicroUsd": 159,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "trocar duas tomadas",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "amanhã",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "id": "electrician-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2058,
+      "usage": {
+        "tokensIn": 312,
+        "tokensOut": 29,
+        "neurons": 14.259666442871094
+      },
+      "costMicroUsd": 157,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "cambiar dos enchufes",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "mañana",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "sink-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2564,
+      "usage": {
+        "tokensIn": 309,
+        "tokensOut": 267,
+        "neurons": 30.71236228942871
+      },
+      "costMicroUsd": 338,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "kitchen sink is leaking under the cabinet",
+          "pred": "My kitchen sink is leaking under the cabinet",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "today after 2pm",
+          "pred": "today after 2pm",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "ev-charger-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1872,
+      "usage": {
+        "tokensIn": 309,
+        "tokensOut": 226,
+        "neurons": 26.239633560180664
+      },
+      "costMicroUsd": 289,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "install a 220V EV charger in my garage",
+          "pred": "install a 220V EV charger in my garage",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "this Saturday",
+          "pred": "this Saturday",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": 400,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "licensed electrician",
+          "pred": "licensed electrician",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "rigger-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1865,
+      "usage": {
+        "tokensIn": 315,
+        "tokensOut": 254,
+        "neurons": 29.45781707763672
+      },
+      "costMicroUsd": 324,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "move a 2-ton genset onto my boat",
+          "pred": "help move a 2-ton genset onto my boat at Galveston marina",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "Friday morning",
+          "pred": "Friday morning",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "certified rigger",
+          "pred": "certified rigger",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "translation-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2845,
+      "usage": {
+        "tokensIn": 303,
+        "tokensOut": 299,
+        "neurons": 34.03963851928711
+      },
+      "costMicroUsd": 374,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "translate a 12-page contract",
+          "pred": "translate a 12-page contract",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "by Monday",
+          "pred": "by Monday",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "Spanish",
+          "pred": "Spanish",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "gardener-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 2304,
+      "usage": {
+        "tokensIn": 294,
+        "tokensOut": 199,
+        "neurons": 22.885089874267578
+      },
+      "costMicroUsd": 252,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "gardener",
+          "pred": "gardener",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "Weekly",
+          "pred": "Weekly",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "sink-pt",
+      "locale": "pt-BR",
+      "ok": false,
+      "failure": "not_json",
+      "ms": 5595,
+      "usage": {
+        "tokensIn": 321,
+        "tokensOut": 800,
+        "neurons": 89.18508911132812
+      },
+      "costMicroUsd": 981,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "pia da minha cozinha está vazando embaixo do armário",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "hoje depois das 14h",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "ev-charger-pt",
+      "locale": "pt-BR",
+      "ok": false,
+      "failure": "not_json",
+      "ms": 7095,
+      "usage": {
+        "tokensIn": 329,
+        "tokensOut": 800,
+        "neurons": 91.11382293701172
+      },
+      "costMicroUsd": 1002,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "instalar um carregador de carro elétrico 220V na minha garagem",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "neste sábado",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "eletricista com licença",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "rigger-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2982,
+      "usage": {
+        "tokensIn": 332,
+        "tokensOut": 442,
+        "neurons": 50.430545806884766
+      },
+      "costMicroUsd": 555,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "colocar um gerador de 2 toneladas no meu barco",
+          "pred": "ajudar a colocar um gerador de 2 toneladas no meu barco na marina de Galveston",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "sexta de manhã",
+          "pred": "na sexta de manhã",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "rigger certificado",
+          "pred": "rigger certificado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "translation-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2061,
+      "usage": {
+        "tokensIn": 314,
+        "tokensOut": 274,
+        "neurons": 31.612361907958984
+      },
+      "costMicroUsd": 348,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "traduzir um contrato de 12 páginas",
+          "pred": "traduzir um contrato de 12 páginas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "até segunda",
+          "pred": "até segunda",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "inglês",
+          "pred": "inglês",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "gardener-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2711,
+      "usage": {
+        "tokensIn": 297,
+        "tokensOut": 288,
+        "neurons": 32.676002502441406
+      },
+      "costMicroUsd": 359,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "Jardineiro",
+          "pred": "Jardineiro",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "semanal",
+          "pred": "semanal",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "reais-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2937,
+      "usage": {
+        "tokensIn": 314,
+        "tokensOut": 394,
+        "neurons": 44.70327377319336
+      },
+      "costMicroUsd": 492,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "trocar uma torneira",
+          "pred": "trocar uma torneira",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "amanhã cedo",
+          "pred": "amanhã cedo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "sink-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2873,
+      "usage": {
+        "tokensIn": 327,
+        "tokensOut": 382,
+        "neurons": 43.74872589111328
+      },
+      "costMicroUsd": 481,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "goteando el fregadero de mi cocina debajo del gabinete",
+          "pred": "Se está goteando el fregadero de mi cocina debajo del gabinete",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "hoy después de las 2 pm",
+          "pred": "hoy después de las 2 pm",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 120,
+          "pred": 120,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "ev-charger-es",
+      "locale": "es-MX",
+      "ok": false,
+      "failure": "not_json",
+      "ms": 5298,
+      "usage": {
+        "tokensIn": 328,
+        "tokensOut": 800,
+        "neurons": 89.3759994506836
+      },
+      "costMicroUsd": 983,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "instalar un cargador de auto eléctrico de 220V en mi cochera",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "este sábado",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 400,
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "electricista con licencia",
+          "pred": null,
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "rigger-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2128,
+      "usage": {
+        "tokensIn": 332,
+        "tokensOut": 309,
+        "neurons": 35.92145538330078
+      },
+      "costMicroUsd": 395,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "subir un generador de 2 toneladas a mi lancha",
+          "pred": "ayudar a subir un generador de 2 toneladas a mi lancha en la marina de Galveston",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "el viernes en la mañana",
+          "pred": "el viernes en la mañana",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 300,
+          "pred": 300,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": "aparejador certificado",
+          "pred": "aparejador certificado",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "translation-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 3008,
+      "usage": {
+        "tokensIn": 318,
+        "tokensOut": 403,
+        "neurons": 45.794185638427734
+      },
+      "costMicroUsd": 504,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "traducir un contrato de 12 páginas",
+          "pred": "traducir un contrato de 12 páginas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "para el lunes",
+          "pred": "el lunes",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 150,
+          "pred": 150,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": "inglés",
+          "pred": "inglés con fluidez",
+          "correct": false,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "gardener-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2214,
+      "usage": {
+        "tokensIn": 299,
+        "tokensOut": 259,
+        "neurons": 29.56690788269043
+      },
+      "costMicroUsd": 325,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "Jardinero",
+          "pred": "Jardinero",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 60,
+          "pred": 60,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": "cada semana",
+          "pred": "cada semana",
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "pesos-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 3216,
+      "usage": {
+        "tokensIn": 314,
+        "tokensOut": 406,
+        "neurons": 46.01236343383789
+      },
+      "costMicroUsd": 506,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "cambiar la llave del lavabo",
+          "pred": "cambiar la llave del lavabo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "mañana temprano",
+          "pred": "mañana temprano",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "trade-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1458,
+      "usage": {
+        "tokensIn": 296,
+        "tokensOut": 154,
+        "neurons": 18.03054428100586
+      },
+      "costMicroUsd": 198,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "fix my sink",
+          "pred": "fix my sink",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "trade-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 1768,
+      "usage": {
+        "tokensIn": 302,
+        "tokensOut": 202,
+        "neurons": 23.430543899536133
+      },
+      "costMicroUsd": 258,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "consertar a minha pia",
+          "pred": "consertar a minha pia",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "trade-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 2011,
+      "usage": {
+        "tokensIn": 301,
+        "tokensOut": 177,
+        "neurons": 20.67599868774414
+      },
+      "costMicroUsd": 227,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "arreglar mi lavabo",
+          "pred": "arreglar mi lavabo",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "electrician-en",
+      "locale": "en-US",
+      "ok": true,
+      "failure": null,
+      "ms": 1618,
+      "usage": {
+        "tokensIn": 300,
+        "tokensOut": 158,
+        "neurons": 18.576000213623047
+      },
+      "costMicroUsd": 204,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "replace two outlets",
+          "pred": "replace two outlets",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "tomorrow",
+          "pred": "tomorrow",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "electrician-pt",
+      "locale": "pt-BR",
+      "ok": true,
+      "failure": null,
+      "ms": 2270,
+      "usage": {
+        "tokensIn": 307,
+        "tokensOut": 238,
+        "neurons": 27.49418067932129
+      },
+      "costMicroUsd": 302,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "trocar duas tomadas",
+          "pred": "trocar duas tomadas",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "amanhã",
+          "pred": "amanhã",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    },
+    {
+      "model": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "id": "electrician-es",
+      "locale": "es-MX",
+      "ok": true,
+      "failure": null,
+      "ms": 1736,
+      "usage": {
+        "tokensIn": 307,
+        "tokensOut": 196,
+        "neurons": 22.912363052368164
+      },
+      "costMicroUsd": 252,
+      "violations": [],
+      "scalars": [
+        {
+          "field": "task",
+          "gold": "cambiar dos enchufes",
+          "pred": "cambiar dos enchufes",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "when",
+          "gold": "mañana",
+          "pred": "mañana",
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "budgetUsd",
+          "gold": 90,
+          "pred": 90,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "credential",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "language",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        },
+        {
+          "field": "recurrence",
+          "gold": null,
+          "pred": null,
+          "correct": true,
+          "pNull": null
+        }
+      ]
+    }
+  ],
+  "classifyRuns": []
+}
