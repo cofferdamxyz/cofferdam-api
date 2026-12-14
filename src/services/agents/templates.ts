@@ -7,8 +7,9 @@
  * release. `POST /v1/agents` with `{ template }` takes the title and instruction from here, in the language of the
  * person's locale; both stay editable.
  *
- * `coffy` is the default agent the app creates the first time Agents opens with no agents: money in and out this week,
- * what is next, what needs the person. Its routine is `off`: an agent the person did not set up does not spend their
+ * `coffy` is the default agent the app creates the first time Agents opens with no agents: money in and out this week
+ * so far and last week (a week runs Monday to Sunday, so on a Monday this week alone holds almost nothing), what is
+ * next, what needs the person. Its routine is `off`: an agent the person did not set up does not spend their
  * allowance or push on its own.
  *
  * Every instruction is written for the reads agents have (`my_payments`, `my_schedule`, `my_jobs`, the tool registry):
@@ -48,17 +49,17 @@ const SOURCES: Record<TemplateId, TemplateSource> = {
       en: {
         title: 'Coffy',
         instruction:
-          'Give me a short update on three things. Money: what came in and what went out this week, as totals per token; if a total is not known, say so plainly. Next: what is next on my schedule today and in the coming days, with local times. Needs me: offers I have to answer, jobs where I have to choose someone or award, and anything else waiting on me. A few lines, most urgent first. If nothing changed and nothing needs me, say that in one line.',
+          'Give me a short update on three things. Money: what came in and what went out this week so far and last week, as totals per token, read together and each named with its days (this week so far, from Monday to today; last week, Monday to Sunday); if a total is not known, say so plainly. Next: what is next on my schedule today and in the coming days, with local times. Needs me: offers I have to answer, jobs where I have to choose someone or award, and anything else waiting on me. A few lines, most urgent first. If nothing changed and nothing needs me, say that in one line.',
       },
       pt: {
         title: 'Coffy',
         instruction:
-          'Me dê um resumo curto de três coisas. Dinheiro: o que entrou e o que saiu nesta semana, em totais por token; se um total não for conhecido, diga isso com clareza. Próximo: o que vem a seguir na minha agenda hoje e nos próximos dias, no horário local. Precisa de mim: ofertas que eu preciso responder, trabalhos em que preciso escolher alguém ou confirmar a contratação, e qualquer outra coisa esperando por mim. Poucas linhas, o mais urgente primeiro. Se nada mudou e nada precisa de mim, diga isso em uma linha.',
+          'Me dê um resumo curto de três coisas. Dinheiro: o que entrou e o que saiu nesta semana até agora e na semana passada, em totais por token, lidos juntos e cada um com seus dias (esta semana até agora, de segunda a hoje; a semana passada, de segunda a domingo); se um total não for conhecido, diga isso com clareza. Próximo: o que vem a seguir na minha agenda hoje e nos próximos dias, no horário local. Precisa de mim: ofertas que eu preciso responder, trabalhos em que preciso escolher alguém ou confirmar a contratação, e qualquer outra coisa esperando por mim. Poucas linhas, o mais urgente primeiro. Se nada mudou e nada precisa de mim, diga isso em uma linha.',
       },
       es: {
         title: 'Coffy',
         instruction:
-          'Dame un resumen corto de tres cosas. Dinero: lo que entró y lo que salió esta semana, en totales por token; si un total no se conoce, dilo claramente. Lo que sigue: lo próximo en mi agenda hoy y en los próximos días, en hora local. Me necesita: ofertas que tengo que responder, trabajos en los que tengo que elegir a alguien o confirmar la contratación, y cualquier otra cosa que me espere. Pocas líneas, lo más urgente primero. Si nada cambió y nada me necesita, dilo en una línea.',
+          'Dame un resumen corto de tres cosas. Dinero: lo que entró y lo que salió en lo que va de la semana y la semana pasada, en totales por token, leídos juntos y cada uno con sus días (esta semana, del lunes a hoy; la semana pasada, de lunes a domingo); si un total no se conoce, dilo claramente. Lo que sigue: lo próximo en mi agenda hoy y en los próximos días, en hora local. Me necesita: ofertas que tengo que responder, trabajos en los que tengo que elegir a alguien o confirmar la contratación, y cualquier otra cosa que me espere. Pocas líneas, lo más urgente primero. Si nada cambió y nada me necesita, dilo en una línea.',
       },
     },
   },
@@ -69,17 +70,17 @@ const SOURCES: Record<TemplateId, TemplateSource> = {
       en: {
         title: 'Morning brief',
         instruction:
-          'Every morning, tell me three things in this order: my schedule for today with local times; anything waiting for my answer, such as offers or awards; and the money that came in so far this week, as totals per token. Leave out a part that has nothing in it. Keep it short.',
+          'Every morning, tell me three things in this order: my schedule for today with local times; anything waiting for my answer, such as offers or awards; and the money that came in so far this week and last week, as totals per token, each named with its days. Leave out a part that has nothing in it. Keep it short.',
       },
       pt: {
         title: 'Resumo da manhã',
         instruction:
-          'Toda manhã, me diga três coisas nesta ordem: minha agenda de hoje, no horário local; o que está esperando minha resposta, como ofertas ou contratações; e o dinheiro que entrou até agora nesta semana, em totais por token. Deixe de fora a parte que estiver vazia. Seja breve.',
+          'Toda manhã, me diga três coisas nesta ordem: minha agenda de hoje, no horário local; o que está esperando minha resposta, como ofertas ou contratações; e o dinheiro que entrou até agora nesta semana e na semana passada, em totais por token, cada uma com seus dias. Deixe de fora a parte que estiver vazia. Seja breve.',
       },
       es: {
         title: 'Resumen de la mañana',
         instruction:
-          'Cada mañana, dime tres cosas en este orden: mi agenda de hoy, en hora local; lo que espera mi respuesta, como ofertas o contrataciones; y el dinero que entró en lo que va de la semana, en totales por token. Omite la parte que no tenga nada. Sé breve.',
+          'Cada mañana, dime tres cosas en este orden: mi agenda de hoy, en hora local; lo que espera mi respuesta, como ofertas o contrataciones; y el dinero que entró en lo que va de la semana y la semana pasada, en totales por token, cada una con sus días. Omite la parte que no tenga nada. Sé breve.',
       },
     },
   },
@@ -111,17 +112,17 @@ const SOURCES: Record<TemplateId, TemplateSource> = {
       en: {
         title: 'Payday check',
         instruction:
-          'Tell me how much money came in this week and last week, as totals per token, and how many payments each. Then list my accepted or awarded jobs with their pay, so I can see what is still to come. Never guess a figure: if a total is not known, say so.',
+          'Tell me how much money came in this week so far and last week, as totals per token, and how many payments each, naming each week with its days. Then list my accepted or awarded jobs with their pay, so I can see what is still to come. Never guess a figure: if a total is not known, say so.',
       },
       pt: {
         title: 'Dia de pagamento',
         instruction:
-          'Me diga quanto dinheiro entrou nesta semana e na semana passada, em totais por token, e quantos pagamentos em cada uma. Depois liste meus trabalhos aceitos ou contratados com o pagamento de cada um, para eu ver o que ainda vai entrar. Nunca chute um valor: se um total não for conhecido, diga isso.',
+          'Me diga quanto dinheiro entrou nesta semana até agora e na semana passada, em totais por token, e quantos pagamentos em cada uma, com os dias de cada semana. Depois liste meus trabalhos aceitos ou contratados com o pagamento de cada um, para eu ver o que ainda vai entrar. Nunca chute um valor: se um total não for conhecido, diga isso.',
       },
       es: {
         title: 'Día de pago',
         instruction:
-          'Dime cuánto dinero entró esta semana y la semana pasada, en totales por token, y cuántos pagos en cada una. Luego enlista mis trabajos aceptados o contratados con su pago, para ver lo que todavía falta por llegar. Nunca adivines una cifra: si un total no se conoce, dilo.',
+          'Dime cuánto dinero entró en lo que va de la semana y la semana pasada, en totales por token, y cuántos pagos en cada una, con los días de cada semana. Luego enlista mis trabajos aceptados o contratados con su pago, para ver lo que todavía falta por llegar. Nunca adivines una cifra: si un total no se conoce, dilo.',
       },
     },
   },
@@ -153,17 +154,17 @@ const SOURCES: Record<TemplateId, TemplateSource> = {
       en: {
         title: "Hirer's desk",
         instruction:
-          'For the jobs I posted: which are open, which need me to choose someone, which have an award due, and which ended unfilled. Then the money I sent this week, as totals per token. One line per job, most urgent first. If nothing needs me, say there is nothing new.',
+          'For the jobs I posted: which are open, which need me to choose someone, which have an award due, and which ended unfilled. Then the money I sent this week so far and last week, as totals per token, each named with its days. One line per job, most urgent first. If nothing needs me, say there is nothing new.',
       },
       pt: {
         title: 'Minhas vagas',
         instruction:
-          'Para os trabalhos que publiquei: quais estão abertos, quais precisam que eu escolha alguém, quais têm contratação pendente e quais terminaram sem ninguém. Depois o dinheiro que enviei nesta semana, em totais por token. Uma linha por trabalho, o mais urgente primeiro. Se nada precisar de mim, diga que não há nada novo.',
+          'Para os trabalhos que publiquei: quais estão abertos, quais precisam que eu escolha alguém, quais têm contratação pendente e quais terminaram sem ninguém. Depois o dinheiro que enviei nesta semana até agora e na semana passada, em totais por token, cada uma com seus dias. Uma linha por trabalho, o mais urgente primeiro. Se nada precisar de mim, diga que não há nada novo.',
       },
       es: {
         title: 'Mis vacantes',
         instruction:
-          'De los trabajos que publiqué: cuáles están abiertos, cuáles necesitan que elija a alguien, cuáles tienen una contratación pendiente y cuáles terminaron sin nadie. Luego el dinero que envié esta semana, en totales por token. Una línea por trabajo, lo más urgente primero. Si nada me necesita, di que no hay nada nuevo.',
+          'De los trabajos que publiqué: cuáles están abiertos, cuáles necesitan que elija a alguien, cuáles tienen una contratación pendiente y cuáles terminaron sin nadie. Luego el dinero que envié en lo que va de la semana y la semana pasada, en totales por token, cada una con sus días. Una línea por trabajo, lo más urgente primero. Si nada me necesita, di que no hay nada nuevo.',
       },
     },
   },

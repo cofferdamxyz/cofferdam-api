@@ -8,11 +8,14 @@
  * `my_payments({ period: 'week', direction: 'in' })`.
  *
  * The plane computes it from its own activity record (`ActivityDO`, fed by the CDP webhook) for every account of the
- * session owner's succession chain, resolved server-side (`personSources.ts`): totals and counts only. It never answers an
+ * session owner's succession chain, resolved server-side (`personSources.ts`), and from the chain's logs for what the
+ * record lacks (blocks before it, a token no webhook feeds, the store off), as the Activity route reads them, within
+ * the same per-request call budget: totals and counts only. It never answers an
  * address, a transaction hash, a counterparty or a row per payment, and the model never sees one. Where the plane keeps
  * no record (a chain it does not index, the store unbound) it says so in `note` with null counts, never a zero it does
- * not know; a total that may be short (more transfers than the read pages through, a period that may start before the
- * plane's record does, a chain served but not recorded) says that too, never as a complete total. Stored rows below
+ * not know; a total that may be short (more transfers than the read pages through, a scan that ran out of its call
+ * budget, a period that may start before the plane's record does and whose earlier blocks could not all be read, a
+ * chain served but not recorded) says that too, never as a complete total. Stored rows below
  * `ACTIVITY_INDEX_FROM_BLOCK` are not read, as the activity routes do not read them. Read only; a session with an owner
  * only (`needsOwner`).
  */

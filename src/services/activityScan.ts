@@ -35,6 +35,11 @@ export interface LogReader {
   head(): Promise<number>;
   /** Transfer logs of the token in `[fromBlock, toBlock]`, inclusive. */
   transfers(fromBlock: number, toBlock: number): Promise<TransferLog[]>;
+  /**
+   * A block's timestamp, unix seconds: lets a read bounded in time (`my_payments`, `tools/run/personSources.ts`) place
+   * its period in blocks. Optional: the activity routes page by block and never call it.
+   */
+  blockTimestamp?(block: number): Promise<number>;
 }
 
 /** Inclusive span per call accepted by the public Base Sepolia node. */

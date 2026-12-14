@@ -110,6 +110,30 @@ export function capabilityLine(tools: Pick<ToolDescriptor, 'name' | 'title'>[]):
   return `${can} Nothing else: you cannot browse the web, read messages, read single transactions or change anything.`;
 }
 
+const DAY_MS = 86_400_000;
+
+/**
+ * This week so far and last week in the person's zone, as the model should name them (`my_payments`' `week` and
+ * `last_week`, Monday to Sunday): "This week so far: Mon, Dec 14 to today (Mon, Dec 14). Last week: Mon, Dec 7 to Sun,
+ * Dec 13." Read with Intl alone, so no clock or Temporal is needed.
+ */
+export function weeksLine(zone: string, now: number): string {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: 'numeric', day: 'numeric', weekday: 'short' }).formatToParts(new Date(now));
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '';
+  const today = Date.UTC(Number(get('year')), Number(get('month')) - 1, Number(get('day')));
+  const dow = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(get('weekday'));
+  const monday = today - Math.max(0, dow) * DAY_MS;
+  const day = (ms: number) => new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric' }).format(new Date(ms));
+  return `This week so far: ${day(monday)} to today (${day(today)}). Last week: ${day(monday - 7 * DAY_MS)} to ${day(monday - DAY_MS)}.`;
+}
+
+/**
+ * The money rule, for a run offered `my_payments`: early in a week "this week" holds little (on a Monday, nearly
+ * nothing), so a report of this week's money also reads last week, in the same step, and names both periods.
+ */
+export const WEEK_MONEY_RULE =
+  'When you report money for this week, call my_payments for period "week" and for period "last_week" together in one step, and name both periods plainly with their days, for example: "This week so far (Mon Dec 14, today): ...; last week (Dec 7-13): ...". Never call a week empty without saying which days it covered.';
+
 /** The system prompt of one run: the fixed rules, then today in the person's zone, their locale and the capabilities. */
 export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDescriptor, 'name' | 'title'>[]): string {
   const zone = zoneOf(place.zone);
@@ -127,6 +151,8 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
   return [
     AGENT_SYSTEM,
     `Now: ${today}, in the person's time zone ${zone}. "Today", "this week" and "next" are the person's, in that zone; weeks start on Monday.`,
+    weeksLine(zone, now),
+    ...(tools.some((t) => t.name === 'my_payments') ? [WEEK_MONEY_RULE] : []),
     locale
       ? `Reply in the language of the instruction; when it is unclear, in the person's language (${locale}).`
       : 'Reply in the language of the instruction.',

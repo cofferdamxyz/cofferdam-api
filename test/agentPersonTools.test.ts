@@ -15,9 +15,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { Env } from '../src/env.js';
 import { registryTools, toolOwnerOf } from '../src/services/agents/execute.js';
-import { agentGrant } from '../src/services/agents/run.js';
+import { agentGrant, agentSystem, WEEK_MONEY_RULE, weeksLine } from '../src/services/agents/run.js';
+import { agentTemplate } from '../src/services/agents/templates.js';
 import { ACTIVITY_TOKENS } from '../src/services/activity.js';
 import type { ActivityStore, StoredTransfer } from '../src/services/activityStore.js';
+import { MAX_LOG_CALLS, type LogReader } from '../src/services/activityScan.js';
 import type { AssignmentView } from '../src/services/schedule/store.js';
 import { ACCEPT_WINDOW_MS, CHOSEN_TTL_MS, hirerTag, JOB_RETENTION_MS } from '../src/services/work/jobRequests.js';
 import { workPseudonym } from '../src/services/work/pseudonym.js';
@@ -32,6 +34,8 @@ import {
   periodWindow,
   rangeWindow,
   readPayments,
+  runScanBudget,
+  ScanBudget,
   type HirerJobRow,
   type PaymentsRead,
   type PersonSources,
@@ -307,8 +311,161 @@ describe('my_payments', () => {
     expect(both.structuredContent).toMatchObject({ note: `${TRUNCATED_NOTE} ${BEFORE_RECORD_NOTE}` });
   });
 
-  it('reads the env’s store only when it is bound and indexing, else no_record', async () => {
-    expect(await envPersonSources(ENV).payments(ROOT, 0, 1)).toEqual({ ok: false, reason: 'no_record' });
+  it('scans the chain when the store is off, as the Activity route does, and never answers a false zero', async () => {
+    const logs = [
+      transfer(OTHER, ROOT, 40_000_000n, '2026-12-16T12:00:00Z'),
+      transfer(ROOT, OTHER, 15_000_000n, '2026-12-16T13:00:00Z'),
+      transfer(OTHER2, ROOT, 2n * 10n ** 18n, '2026-12-16T15:00:00Z', PBRL),
+      // Yesterday: outside today.
+      transfer(OTHER, ROOT, 7_000_000n, '2026-12-15T12:00:00Z'),
+    ];
+    const today = periodWindow('today', NOW, SAO_PAULO);
+    // No ACTIVITY_DO: the store is off. A log range of 5,000 blocks lets the budget cover the day.
+    const env = { ENVIRONMENT: 'development', ACTIVITY_LOG_RANGE: '5000' } as unknown as Env;
+    const calls = { n: 0 };
+    const src = envPersonSources(env, { logReader: (_chain, token) => chainReader(logs, calls, NOW)(token) });
+    const d = deps({ payments: (root, fromS, toS) => src.payments(root, fromS, toS) });
+    const r = await callTool(ENV, d, 'my_payments', { period: 'today' }, agentCall());
+    expect(r.structuredContent).toMatchObject({
+      received: [
+        { token: 'USDC', total: '40' },
+        { token: 'pBRL', total: '2' },
+      ],
+      sent: [{ token: 'USDC', total: '15' }],
+      countIn: 2,
+      countOut: 1,
+    });
+    expect(r.structuredContent).not.toHaveProperty('note');
+    expect(calls.n).toBeLessThanOrEqual(MAX_LOG_CALLS);
+    expectClean(r);
+    // At the public node's 200 blocks a chunk, a day is past the budget: the totals say they may be low.
+    const short = envPersonSources({ ENVIRONMENT: 'development' } as unknown as Env, { logReader: (_chain, token) => chainReader(logs, { n: 0 }, NOW)(token) });
+    const read = await short.payments(ROOT, today.from / 1000, today.to / 1000);
+    expect(read).toMatchObject({ ok: true, truncated: true });
+    const s2 = await callTool(ENV, deps({ payments: async () => read }), 'my_payments', { period: 'today' }, agentCall());
+    expect(s2.structuredContent).toMatchObject({ note: TRUNCATED_NOTE });
+  });
+});
+
+// ── my_payments: the scan behind the record ──────────────────────────────────────────────────────────────────────
+
+/** A transfer in the block its time places it in (`transfer` adds a running count, which drifts over the file). */
+const placed = (t: StoredTransfer): StoredTransfer => ({ ...t, blockNumber: blockAt(new Date(t.timestamp * 1000).toISOString()) });
+
+/** Base's 2 s blocks from BLOCK_0 at T_0, as `blockAt` places them. */
+const timeOf = (block: number) => T_0 + (block - BLOCK_0) * 2;
+
+/** A fake chain over `logs` for one token: the head at `now`, each call counted. */
+function chainReader(logs: StoredTransfer[], calls: { n: number }, now: number) {
+  return (token: { address: string }): LogReader => ({
+    head: async () => (calls.n++, BLOCK_0 + Math.floor((now / 1000 - T_0) / 2)),
+    transfers: async (from, to) => {
+      calls.n++;
+      return logs
+        .filter((l) => l.token === token.address.toLowerCase() && l.blockNumber >= from && l.blockNumber <= to)
+        .map((l) => ({ hash: l.hash, logIndex: l.logIndex, blockNumber: l.blockNumber, timestamp: l.timestamp, from: l.from, to: l.to, value: BigInt(l.value) }));
+    },
+    blockTimestamp: async (block) => (calls.n++, timeOf(block)),
+  });
+}
+
+describe('my_payments on a Monday, and the blocks before the record', () => {
+  // Monday 2026-12-14 20:11 in São Paulo, when Coffy's routine reported nothing for the week.
+  const MONDAY = Date.UTC(2026, 11, 14, 23, 11);
+  // The founder's escrow payment, made on Sunday 2026-12-13 at noon in São Paulo.
+  const sunday = transfer(OTHER, ROOT, 250_000_000n, '2026-12-13T15:00:00Z');
+
+  it('counts a Sunday escrow payment under last_week on a Monday, while this week so far is still empty', async () => {
+    const d = deps(
+      { payments: async (_root, fromS, toS) => ({ ok: true, ...(await readPayments([ROOT], sepolia(memoryActivity({ [ROOT]: [sunday] })), fromS, toS)), uncovered: [] }) },
+      MONDAY,
+    );
+    const week = await callTool(ENV, d, 'my_payments', { period: 'week', direction: 'in' }, agentCall(owner(), MONDAY));
+    expect(week.structuredContent).toMatchObject({ from: '2026-12-14', to: '2026-12-20', received: [], countIn: 0 });
+    expect(week.structuredContent).not.toHaveProperty('note');
+    const last = await callTool(ENV, d, 'my_payments', { period: 'last_week', direction: 'in' }, agentCall(owner(), MONDAY));
+    expect(last.structuredContent).toMatchObject({ from: '2026-12-07', to: '2026-12-13', received: [{ token: 'USDC', total: '250' }], countIn: 1 });
+    expectClean(last);
+  });
+
+  it('tells the agent, on that Monday, to read this week and last week together and name both', () => {
+    const offered = [{ name: 'my_payments', title: 'Your payments' }];
+    const system = agentSystem({ zone: SAO_PAULO, locale: 'pt-BR' }, MONDAY, offered);
+    expect(system).toContain('This week so far: Mon, Dec 14 to today (Mon, Dec 14). Last week: Mon, Dec 7 to Sun, Dec 13.');
+    expect(system).toContain(WEEK_MONEY_RULE);
+    expect(weeksLine('UTC', Date.UTC(2026, 11, 20, 12))).toBe('This week so far: Mon, Dec 14 to today (Sun, Dec 20). Last week: Mon, Dec 7 to Sun, Dec 13.');
+    // A run that cannot read payments gets the days but not the rule.
+    expect(agentSystem({ zone: SAO_PAULO }, MONDAY, [])).not.toContain(WEEK_MONEY_RULE);
+    for (const lang of ['en', 'pt', 'es'] as const) {
+      for (const id of ['coffy', 'morning_brief', 'payday_check', 'hirers_desk'] as const) {
+        expect(agentTemplate(id, lang).instruction).toMatch(/last week|semana passada|semana pasada/);
+      }
+    }
+  });
+
+  it('fills the blocks before the record from the chain, once each, and calls the total complete', async () => {
+    // Today in São Paulo began at 03:00 UTC; the record began at 04:00 UTC.
+    const today = periodWindow('today', MONDAY, SAO_PAULO);
+    const indexFrom = blockAt('2026-12-14T04:00:00Z');
+    const early = placed(transfer(OTHER, ROOT, 30_000_000n, '2026-12-14T03:20:00Z'));
+    const earlyOut = placed(transfer(ROOT, OTHER2, 4_000_000n, '2026-12-14T03:25:00Z'));
+    const ownMove = placed(transfer(ROOT, NEXT_GEN, 99_000_000n, '2026-12-14T03:30:00Z'));
+    const late = placed(transfer(OTHER, ROOT, 10_000_000n, '2026-12-14T12:00:00Z'));
+    expect(early.blockNumber).toBeLessThan(indexFrom);
+    expect(ownMove.blockNumber).toBeLessThan(indexFrom);
+    const stored = { [ROOT]: [late], [NEXT_GEN]: [] };
+    const calls = { n: 0 };
+    const chains = [{ chainId: 84532, store: memoryActivity(stored), indexFromBlock: indexFrom, logReader: chainReader([early, earlyOut, ownMove, late], calls, MONDAY) }];
+    const read = await readPayments([ROOT, NEXT_GEN], chains, today.from / 1000, today.to / 1000);
+    expect(read).toMatchObject({ truncated: false, beforeRecord: false });
+    expect(read.rows.map((r) => [r.direction, r.value]).sort()).toEqual([
+      ['in', 10_000_000n],
+      ['in', 30_000_000n],
+      ['out', 4_000_000n],
+    ]);
+    expect(calls.n).toBeLessThanOrEqual(MAX_LOG_CALLS);
+    const d = deps({ payments: async () => ({ ok: true, ...read, uncovered: [] }) }, MONDAY);
+    const r = await callTool(ENV, d, 'my_payments', { period: 'today' }, agentCall(owner(), MONDAY));
+    expect(r.structuredContent).toMatchObject({ received: [{ token: 'USDC', total: '40' }], sent: [{ token: 'USDC', total: '4' }], countIn: 2, countOut: 1 });
+    expect(r.structuredContent).not.toHaveProperty('note');
+    expectClean(r);
+  });
+
+  it('places the record exactly with the reader: a record that began before the period needs no scan', async () => {
+    const w = periodWindow('week', NOW, SAO_PAULO);
+    const calls = { n: 0 };
+    // The person's only row is this week, so the store read ends early; the record began on 1 November.
+    const rows = [transfer(OTHER, ROOT, 10_000_000n, '2026-12-16T10:00:00Z')];
+    const chains = [{ chainId: 84532, store: memoryActivity({ [ROOT]: rows }), indexFromBlock: BLOCK_0, logReader: chainReader(rows, calls, NOW) }];
+    const read = await readPayments([ROOT], chains, w.from / 1000, w.to / 1000);
+    expect(read).toMatchObject({ truncated: false, beforeRecord: false });
+    // One probe of the record's first block, no log call.
+    expect(calls.n).toBe(1);
+  });
+
+  it('says the total may be short when the scan runs out of its call budget, never a complete or a zero total', async () => {
+    const w = periodWindow('week', NOW, SAO_PAULO);
+    // The record began on Tuesday; Monday and most of Tuesday's night are far past one request's budget.
+    const indexFrom = blockAt('2026-12-15T12:00:00Z');
+    const justBefore = placed(transfer(OTHER, ROOT, 3_000_000n, '2026-12-15T11:40:00Z'));
+    const monday = placed(transfer(OTHER, ROOT, 50_000_000n, '2026-12-14T12:00:00Z'));
+    const inRecord = placed(transfer(OTHER, ROOT, 10_000_000n, '2026-12-16T10:00:00Z'));
+    const calls = { n: 0 };
+    const chains = [{ chainId: 84532, store: memoryActivity({ [ROOT]: [inRecord] }), indexFromBlock: indexFrom, logReader: chainReader([monday, justBefore, inRecord], calls, NOW) }];
+    const read = await readPayments([ROOT], chains, w.from / 1000, w.to / 1000);
+    expect(read.beforeRecord).toBe(true);
+    // The scan read back from the record's start as far as its budget went: the hour before it, not Monday.
+    expect(read.rows.map((r) => r.value).sort()).toEqual([10_000_000n, 3_000_000n]);
+    expect(calls.n).toBe(MAX_LOG_CALLS);
+    const d = deps({ payments: async () => ({ ok: true, ...read, uncovered: [] }) });
+    const r = await callTool(ENV, d, 'my_payments', { period: 'week', direction: 'in' }, agentCall());
+    expect(r.structuredContent).toMatchObject({ received: [{ token: 'USDC', total: '13' }], countIn: 2, note: BEFORE_RECORD_NOTE });
+    expect(r.content[0]!.text).toContain(BEFORE_RECORD_NOTE);
+    expectClean(r);
+    // A chain that refuses every call reads as short too, never as an empty week.
+    const refusing: LogReader = { head: async () => Promise.reject(new Error('down')), transfers: async () => Promise.reject(new Error('down')), blockTimestamp: async () => Promise.reject(new Error('down')) };
+    const down = await readPayments([ROOT], [{ chainId: 84532, store: memoryActivity({}), indexFromBlock: indexFrom, logReader: () => refusing }], w.from / 1000, w.to / 1000);
+    expect(down).toMatchObject({ rows: [], beforeRecord: true });
   });
 });
 
@@ -559,5 +716,25 @@ describe('my_schedule', () => {
     const env = { ENVIRONMENT: 'development', ASSIGNMENT_KEY: AKEY } as unknown as Env;
     const r = await callTool(env, deps({ schedule: (root, w, now) => envPersonSources(env).schedule(root, w, now) }), 'my_schedule', { range: 'today' }, agentCall());
     expect(r.error).toBe('not_built');
+  });
+});
+
+describe('one chain-scan budget per run', () => {
+  it('shares MAX_LOG_CALLS across every payments read of one run, and gives a new run a fresh budget', () => {
+    const runA = {};
+    const runB = {};
+    expect(runScanBudget(runA)).toBe(runScanBudget(runA));
+    expect(runScanBudget(runA)).not.toBe(runScanBudget(runB));
+    expect(runScanBudget(runB).left).toBe(MAX_LOG_CALLS);
+  });
+
+  it('spends one shared budget across two parallel reads', async () => {
+    let calls = 0;
+    const budget = new ScanBudget(5);
+    const memo = new Map<string, Promise<number>>();
+    const one = (k: string) => budget.call(memo, k, async () => ++calls).catch(() => null);
+    await Promise.all(Array.from({ length: 8 }, (_, i) => one(`k${i}`)));
+    expect(calls).toBe(5);
+    expect(budget.exhausted).toBe(true);
   });
 });

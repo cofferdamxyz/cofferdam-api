@@ -241,8 +241,11 @@ function toActivityTx(
 
 const TRANSFER_EVENT = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)');
 
-/** The log reader for `token`: the tests' when given, else viem over the chain's RPC. */
-function readerFor(chainId: number, token: ActivityToken, opts: ActivityOptions): LogReader {
+/**
+ * The log reader for `token`: the tests' when given, else viem over the chain's RPC. Exported for `my_payments`
+ * (`tools/run/personSources.ts`), which scans what the record lacks with the same reader and scan helpers.
+ */
+export function readerFor(chainId: number, token: ActivityToken, opts: ActivityOptions): LogReader {
   return opts.logReader ? opts.logReader(token) : viemReader(chainId, opts.rpcUrl, token);
 }
 
@@ -251,6 +254,7 @@ function viemReader(chainId: number, rpcUrl: string | undefined, token: Activity
   const client = createPublicClient({ chain: chainId === 8453 ? base : baseSepolia, transport: http(rpcUrl) });
   return {
     head: async () => Number(await client.getBlockNumber()),
+    blockTimestamp: async (block) => Number((await client.getBlock({ blockNumber: BigInt(block) })).timestamp),
     transfers: async (fromBlock, toBlock): Promise<TransferLog[]> => {
       const logs = await client.getLogs({
         address: token.address,
