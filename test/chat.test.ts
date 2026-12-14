@@ -338,6 +338,23 @@ describe('runChat', () => {
     expect(actionTool('my_schedule')?.function.parameters.properties.date?.description).toMatch(/Never turn today, tomorrow or a weekday into a date/);
   });
 
+  it('asks about the named day when the model gives a date and no view, and drops a view the app does not know', async () => {
+    for (const [args, request] of [
+      ['{"date":"Saturday"}', { id: 'my_schedule', view: 'day', date: 'saturday' }],
+      ['{"view":"fortnight","date":"today"}', { id: 'my_schedule', view: 'day', date: 'today' }],
+      ['{"view":"fortnight"}', { id: 'my_schedule' }],
+      ['{"view":"week","date":"monday"}', { id: 'my_schedule', view: 'week', date: 'monday' }],
+    ] as const) {
+      const inference = fakeInference({
+        'chat-router': clef('my_schedule', 0.97),
+        'chat-answer': () => sse(['never shown']),
+        'chat-action': { choices: [{ message: { tool_calls: [{ function: { arguments: args } }] } }] },
+      });
+      const events = await collect(runChat({ inference, messages: user('am I working Saturday?') }));
+      expect(events).toContainEqual({ type: 'action', request });
+    }
+  });
+
   it("reads a schedule's day: relative days in three languages, a written date, nothing else", () => {
     expect(scheduleDay(' Tomorrow ')).toBe('tomorrow');
     expect(scheduleDay('sábado')).toBe('saturday');

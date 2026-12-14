@@ -732,6 +732,12 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
         if (day) fields.date = day;
         else delete fields.date;
       }
+      // A named day with no view asks about that day (the live eval of 2026-12-14: "am I working Saturday?" came back
+      // with the date alone); a view the app does not know is dropped, so the phone's own default applies.
+      if (id === 'my_schedule') {
+        if (!['next', 'day', 'week', 'month'].includes(String(fields.view))) delete fields.view;
+        if (fields.view === undefined && fields.date !== undefined) fields.view = 'day';
+      }
       // Handles travel without the @; the app's validator checks the bare handle.
       if (typeof fields.recipient === 'string') fields.recipient = fields.recipient.replace(/^@/, '');
       return fields;
