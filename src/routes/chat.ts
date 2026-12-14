@@ -34,6 +34,18 @@
  * `GET /v1/chat/usage?account=0x…` answers the current month behind the same
  * gate, with its split per model (the router is not one). `Accept-Language`
  * (pt, es) picks the fixed replies' language when the router is unsure of it.
+ *
+ * The tool step (workspace decision 0134 rule 5 (b), phase 2): with `CHAT_TOOLS` exactly `"on"`, the turn gets the
+ * gateway's read tools in a chat session built here after the gate (`chatSession`: a person grant, ten minutes, the
+ * owner `accountRootOf(account)` with the body's optional `zone` and `locale`), and the router may route `lookup`. The
+ * owner stays on the session: never in a prompt, an argument or a log line.
+ *
+ * A bot's thread (workspace decision 0135 phase 2): with `agentId` in the body, the route loads that agent after the
+ * gate, from the account's root's hub and the agent's own object (`<root>:<id>`, so another account's agent is never
+ * reached), and its sealed instruction joins the system prompt as the bot's brief (`agentBrief`). Not the root's agent,
+ * or agents switched off (`AGENTS_ENABLED` not `"true"`): `404 not_found`, before any model call; the objects or the
+ * key unbound: `503`. The chat stays on the phone; the agent's results are `GET /v1/agents/:id/results`. Neither the id
+ * nor the brief reaches a log line.
  */
 
 import { rootRefusal } from '../services/accountSuccession.js';
@@ -56,6 +68,12 @@ import {
   type ChatUsageStore,
 } from '../services/chatUsageStore.js';
 import { createInference } from '../services/inference/index.js';
+import { chatTools, CHAT_TOOL_NAMES, ORDINARY_TOOL_NAMES } from '../services/chat/tools.js';
+import type { ChatToolStep } from '../services/chat/run.js';
+import { envAgentPorts, type AgentPorts } from './agents.js';
+import { defaultToolDeps } from '../tools/gateway.js';
+import { chatSession } from '../tools/sessions.js';
+import type { ToolDeps, ToolOwner } from '../tools/types.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import { type PasskeySession } from '../services/sessionAttestation.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
@@ -77,6 +95,58 @@ export interface ChatRouteDeps {
   usageStore?(env: Env): ChatUsageStore | null;
   /** The v2 proof replay cache, or null when `POP_REPLAY_DO` is not bound (default: from the env). */
   replayStore?(env: Env): ReplayStore | null;
+  /** The tool step's deps (default: the gateway's, `defaultToolDeps`); the tests pass fake person sources. */
+  toolDeps?(env: Env, waitUntil: (p: Promise<unknown>) => void): ToolDeps;
+  /** The agents' objects for a bot's thread, or null when unbound (default: from the env, `envAgentPorts`). */
+  agentPorts?(env: Env): AgentPorts | null;
+}
+
+/** Why a bot's brief could not be loaded, as the agents' routes answer it. */
+const BRIEF_REFUSAL = {
+  not_found: { status: 404, error: 'not_found' },
+  agents_unprovisioned: { status: 503, error: 'agents_unprovisioned' },
+  agent_key_unprovisioned: { status: 503, error: 'agent_key_unprovisioned' },
+  unreadable: { status: 409, error: 'agent_unreadable' },
+  busy: { status: 409, error: 'agent_busy' },
+  succession_unavailable: { status: 503, error: 'succession_unavailable' },
+} as const;
+type BriefRefusal = keyof typeof BRIEF_REFUSAL;
+
+/**
+ * A bot's brief: the agent `id` of the account's root, its instruction unsealed by its own object. The hub is asked
+ * first, so an id the root does not hold never wakes an agent object; the object's name binds the root too.
+ */
+export async function loadAgentBrief(env: Env, ports: AgentPorts | null, account: string, id: string): Promise<{ brief: string } | BriefRefusal> {
+  if (env.AGENTS_ENABLED !== 'true') return 'not_found';
+  if (!ports) return 'agents_unprovisioned';
+  let root: string;
+  try {
+    root = (await accountRootOf(env, account)).toLowerCase();
+  } catch {
+    return 'succession_unavailable';
+  }
+  if (!(await ports.hub(root).has(id))) return 'not_found';
+  const view = await ports.agent(root, id).get();
+  if (typeof view === 'string') return view;
+  return { brief: view.instruction };
+}
+
+/** Whether the chat's tool step is on (`CHAT_TOOLS` exactly `"on"`). */
+export const chatToolsOn = (env: Pick<Env, 'CHAT_TOOLS'>) => env.CHAT_TOOLS === 'on';
+
+/**
+ * The tool step of one turn: the chat's session for the account's root, the gateway's tools cut to the tier's list. The
+ * grant's person id is drawn per turn (never an address); the rate key is the owner's root, shared with the person's
+ * agents.
+ */
+export function chatToolStep(env: Env, deps: ToolDeps, owner: ToolOwner, now: () => number): ChatToolStep {
+  const personId = `chat:${crypto.randomUUID()}`;
+  const session = () => chatSession({ personId, now: now(), owner });
+  return {
+    tools: (tier) => chatTools(env, deps, session, tier === 'thinking' ? CHAT_TOOL_NAMES : ORDINARY_TOOL_NAMES),
+    zone: owner.zone,
+    locale: owner.locale,
+  };
 }
 
 function envUsageStore(env: Env): ChatUsageStore | null {
@@ -301,6 +371,26 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     const inference = deps.inference(c.env);
     if (!inference) return c.json({ ok: false, error: 'ai_unprovisioned' }, 503);
 
+    // A bot's thread: its brief, or the refusal, before any model call.
+    let brief: string | null = null;
+    if (parsed.agentId) {
+      const loaded = await loadAgentBrief(c.env, (deps.agentPorts ?? envAgentPorts)(c.env), account, parsed.agentId);
+      if (typeof loaded === 'string') {
+        const r = BRIEF_REFUSAL[loaded];
+        return c.json({ ok: false, error: r.error }, r.status);
+      }
+      brief = loaded.brief;
+    }
+
+    // The owner is the account's root, as the meter keys it (the gate already refused a moved account).
+    let tools: ChatToolStep | undefined;
+    if (chatToolsOn(c.env)) {
+      const root = (await accountRootOf(c.env, account)).toLowerCase();
+      const waitUntil = (p: Promise<unknown>) => background(c, p);
+      const toolDeps = deps.toolDeps ? deps.toolDeps(c.env, waitUntil) : defaultToolDeps(waitUntil);
+      tools = chatToolStep(c.env, toolDeps, { root, zone: parsed.zone, locale: parsed.locale }, () => deps.now());
+    }
+
     const stream = runChat({
       inference,
       messages: parsed.messages,
@@ -314,6 +404,8 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       language: parsed.language,
       context: parsed.context,
       coins: parsed.coins,
+      tools,
+      brief,
       onTurn: store
         ? (usage) => {
             const at = deps.now();

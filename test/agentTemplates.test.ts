@@ -19,7 +19,9 @@ import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../src/services/agents/ru
 import { AGENT_KEY_MIN_CHARS, agentKey, agentKeyring, open, parseAgentSecret, seal, sealContext, sealedKeyId } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
+  clearHubCoffy,
   hasHubAgent,
+  hubCoffy,
   listHubAgents,
   migrateAgentTables,
   migrateHubTables,
@@ -90,9 +92,11 @@ function harness(): Harness {
         hubSql.set(r, sql);
         hub = {
           list: async () => listHubAgents(sql),
-          add: async (id, now, max) => addHubAgent(sql, id, now, max),
+          add: async (id, now, max, template) => addHubAgent(sql, id, now, max, template ?? null),
           has: async (id) => hasHubAgent(sql, id),
-          remove: async (id) => removeHubAgent(sql, id),
+          remove: async (id, dismiss) => removeHubAgent(sql, id, dismiss ?? false, issuedAt),
+          coffy: async () => hubCoffy(sql),
+          clearCoffy: async () => clearHubCoffy(sql),
           setRoutine: async (id, on, max) => setHubRoutine(sql, id, on, max),
         };
         hubs.set(r, hub);
@@ -282,7 +286,101 @@ describe('the agent table', () => {
     sql.exec(`INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, step_cap, created_at, updated_at) VALUES (1, 'a', 'r', 'v1.x', 'v1.y', 3, 1, 1)`);
     migrateAgentTables(sql);
     migrateAgentTables(sql);
-    expect(readAgentRow(sql)).toMatchObject({ id: 'a', placeSealed: null });
+    expect(readAgentRow(sql)).toMatchObject({ id: 'a', placeSealed: null, template: null });
+  });
+
+  it('adds template to both tables made before it, keeping the rows, and keeps it plain', () => {
+    const hub = sqlite();
+    hub.exec(`CREATE TABLE agents (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, routine_on INTEGER NOT NULL DEFAULT 0)`);
+    hub.exec(`INSERT INTO agents (id, created_at, routine_on) VALUES ('old', 1, 1)`);
+    migrateHubTables(hub);
+    migrateHubTables(hub);
+    expect(listHubAgents(hub)).toEqual([{ id: 'old', createdAt: 1, routineOn: true, template: null }]);
+    // An agent made before templates were kept is not Coffy.
+    expect(hubCoffy(hub)).toBe('absent');
+  });
+});
+
+describe('Coffy by template (decision 0135)', () => {
+  it('is present while a coffy agent exists, dismissed after the person deletes it, absent after Forget', () => {
+    const sql = sqlite();
+    migrateHubTables(sql);
+    expect(hubCoffy(sql)).toBe('absent');
+    expect(addHubAgent(sql, 'c', 1, 5, 'coffy')).toBe('ok');
+    expect(addHubAgent(sql, 'p', 2, 5, 'payday_check')).toBe('ok');
+    expect(hubCoffy(sql)).toBe('present');
+    // A rollback removes without a dismissal.
+    expect(removeHubAgent(sql, 'c')).toBe(true);
+    expect(hubCoffy(sql)).toBe('absent');
+    expect(addHubAgent(sql, 'c2', 3, 5, 'coffy')).toBe('ok');
+    // Deleting another agent dismisses nothing; deleting Coffy does.
+    expect(removeHubAgent(sql, 'p', true)).toBe(true);
+    expect(hubCoffy(sql)).toBe('present');
+    expect(removeHubAgent(sql, 'c2', true)).toBe(true);
+    expect(hubCoffy(sql)).toBe('dismissed');
+    expect(removeHubAgent(sql, 'c2', true)).toBe(false);
+    // Made again from the templates, it is Coffy again.
+    expect(addHubAgent(sql, 'c3', 4, 5, 'coffy')).toBe('ok');
+    expect(hubCoffy(sql)).toBe('present');
+    // One Coffy per hub: a second add from the template adds nothing and answers the present one.
+    expect(addHubAgent(sql, 'c4', 5, 5, 'coffy')).toEqual({ existing: 'c3' });
+    expect(listHubAgents(sql).map((a) => a.id)).toEqual(['c3']);
+    removeHubAgent(sql, 'c3', true);
+    clearHubCoffy(sql);
+    expect(hubCoffy(sql)).toBe('absent');
+  });
+
+  it('answers each agent’s template and the list’s coffy over the routes', async () => {
+    const { call, ports } = app();
+    expect(await (await call('GET', q)).json()).toMatchObject({ ok: true, agents: [], coffy: 'absent' });
+
+    const made = await call('POST', '', { account, template: 'coffy', locale: 'pt-BR' });
+    expect(made.status).toBe(201);
+    const { agent } = (await made.json()) as { agent: { id: string; template: string } };
+    expect(agent.template).toBe('coffy');
+    expect(readAgentRow(ports.agentSql.get(`${root}:${agent.id}`)!)!.template).toBe('coffy');
+    const listed = (await (await call('GET', q)).json()) as { agents: { id: string; template: string | null }[]; coffy: string };
+    expect(listed.coffy).toBe('present');
+    expect(listed.agents).toEqual([expect.objectContaining({ id: agent.id, template: 'coffy' })]);
+
+    // The person deletes Coffy: dismissed, and the app does not make it again.
+    expect((await call('DELETE', `/${agent.id}${q}`)).status).toBe(200);
+    expect(await (await call('GET', q)).json()).toMatchObject({ agents: [], coffy: 'dismissed' });
+
+    // An agent named Coffy but made from scratch is an ordinary agent.
+    const own = (await (await call('POST', '', { account, name: 'Coffy', instruction: 'Tell me what is new.' })).json()) as {
+      agent: { id: string; template: string | null };
+    };
+    expect(own.agent.template).toBeNull();
+    expect(await (await call('GET', q)).json()).toMatchObject({ coffy: 'dismissed' });
+
+    // Forget clears the dismissal.
+    expect(await (await call('DELETE', q)).json()).toEqual({ ok: true, deleted: 1 });
+    expect(await (await call('GET', q)).json()).toMatchObject({ agents: [], coffy: 'absent' });
+  });
+});
+
+describe('one Coffy per account (decision 0135)', () => {
+  it('answers the present Coffy to a second POST, so two phones racing make one', async () => {
+    const { call } = app();
+    const raced = await Promise.all([call('POST', '', { account, template: 'coffy' }), call('POST', '', { account, template: 'coffy' })]);
+    // One makes Coffy; the other gets it (200), or 409 coffy_pending while the first create is still writing it.
+    const statuses = raced.map((r) => r.status);
+    expect(statuses.filter((s) => s === 201)).toHaveLength(1);
+    expect([200, 409]).toContain(statuses.find((s) => s !== 201));
+    const listed = (await (await call('GET', q)).json()) as { agents: { id: string; template: string | null }[]; coffy: string };
+    expect(listed.agents).toHaveLength(1);
+    expect(listed.coffy).toBe('present');
+    const id = listed.agents[0]!.id;
+
+    // Once made, a retry gets that Coffy as it is, not a second one (and not the free plan's agent_limit).
+    const again = await call('POST', '', { account, template: 'coffy', locale: 'pt-BR' });
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ ok: true, existing: true, agent: { id, template: 'coffy', name: 'Coffy' } });
+    expect(((await (await call('GET', q)).json()) as { agents: unknown[] }).agents).toHaveLength(1);
+
+    // Any other agent still meets the plan's cap.
+    expect((await call('POST', '', { account, template: 'payday_check' })).status).toBe(403);
   });
 });
 

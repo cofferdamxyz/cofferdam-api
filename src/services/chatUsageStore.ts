@@ -189,9 +189,13 @@ export function usageDelta(
   const tokensOut = int(usage.tokensOut);
   const routerIn = usage.router.called ? int(usage.router.tokensIn) : 0;
   const billed = typeof usage.neurons === 'number' && usage.neurons >= 0;
+  // A lookup turn's loop is priced call by call already (`ChatTurnUsage.microUsd`), cached input at its own rate.
+  const priced = typeof usage.microUsd === 'number' && Number.isFinite(usage.microUsd) && usage.microUsd >= 0;
   const model = !usage.model
     ? 0
-    : billed
+    : priced
+      ? Math.round(usage.microUsd!)
+      : billed
       ? Math.round(usage.neurons! * MICRO_USD_PER_NEURON)
       : tokensIn || tokensOut
         ? modelCostMicroUsd(usage.model, tokensIn, tokensOut, log)

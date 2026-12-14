@@ -37,10 +37,19 @@
  * any address or nullifier (`tools/identifiers.ts`), and at most
  * `CHAT_CARD_LIMITS.perReply` reach one reply, as `card` events after the
  * text and before `done`: the same checks the app makes (`cardPart.ts`).
+ *
+ * The tool step (workspace decision 0134 rule 5 (b), phase 2; `RunChatOptions.tools`, on when `CHAT_TOOLS` is
+ * `"on"`): the router also asks its lookup check (`LOOKUP_QUESTION`), and a question about the person's own money,
+ * schedule or jobs routes `lookup`. That turn runs the agents' loop (`runAgent`) on the op `chat-tool` with the
+ * conversation, the chat's system prompt and the lookup rules (`tools.ts`): Thinking on DeepSeek with the read tools,
+ * Ordinary on Gemma with a restricted read step. Its answer streams as text; the card documents its reads returned go
+ * out through the same `chatCards` checks as the seam's; its model use is the turn's, metered to the account.
  */
 
 import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
 import { findIdentifier } from '../../tools/identifiers.js';
+import { runAgent, type AgentRunUsage, type AgentTools } from '../agents/run.js';
+import { CHAT_TOOL_LIMITS, lookupSystem } from './tools.js';
 import { PRODUCT_FACTS } from './facts.generated.js';
 import {
   actionTool,
@@ -130,15 +139,33 @@ export type ChatInference = Pick<Inference, 'run' | 'model'>;
 
 // ── Request ──────────────────────────────────────────────────────────────────
 
-export const CHAT_LIMITS = { messages: 12, messageChars: 4_000, totalChars: 12_000, profileChars: 3_000, contextChars: 1_500 } as const;
+export const CHAT_LIMITS = { messages: 12, messageChars: 4_000, totalChars: 12_000, profileChars: 3_000, contextChars: 1_500, briefChars: 2_000 } as const;
+
+/** An agent's id as the plane draws it (`routes/agents.ts`): twenty lowercase hex characters. */
+const AGENT_ID = /^[a-f0-9]{20}$/;
 
 export class ChatRequestError extends Error {}
+
+const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
+
+/** An IANA zone name the runtime knows (`America/Sao_Paulo`, `UTC`), at most 64 characters. */
+function isZone(v: unknown): v is string {
+  if (typeof v !== 'string' || !v || v.length > 64 || !/^[A-Za-z][A-Za-z0-9_+\-/]*$/.test(v)) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: v });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Validate the app's body: `{ account, messages: [{ role, text }] }`, ending with the user's turn and cut to the newest
  * messages that fit `CHAT_LIMITS`, and optionally
  * `profile`, the saved Work Profile's facts the phone wrote and gated (workspace decision 0076), and `context`, a help
- * sheet's notes on the feature the chat was opened about (cofferdam-app `src/lib/help.ts`).
+ * sheet's notes on the feature the chat was opened about (cofferdam-app `src/lib/help.ts`), and `zone` (IANA) and
+ * `locale` (BCP 47), the person's, for the tool step, and `agentId`, the bot whose thread this is (workspace decision
+ * 0135 phase 2; the route loads its brief).
  */
 export function parseChatRequest(body: unknown): {
   account: string;
@@ -148,6 +175,9 @@ export function parseChatRequest(body: unknown): {
   language: ChatLanguage | null;
   context: string | null;
   coins: AmountCurrency[];
+  zone: string | null;
+  locale: string | null;
+  agentId: string | null;
 } {
   if (!body || typeof body !== 'object') throw new ChatRequestError('expected a JSON object');
   const b = body as Record<string, unknown>;
@@ -183,7 +213,15 @@ export function parseChatRequest(body: unknown): {
   // every amount as its revolver's coin, so the plane never prefills a BRS amount for it.
   if (b.coins != null && !Array.isArray(b.coins)) throw new ChatRequestError('coins must be a list');
   const coins = (Array.isArray(b.coins) ? b.coins : []).filter((x): x is AmountCurrency => x === 'USDC' || x === 'BRS');
-  return { account, messages, tier, profile: profile || null, language, context: context || null, coins };
+  // The person's zone and locale, for the tool step's "today" and "this week" (workspace decision 0134 rule 5 (b)).
+  if (b.zone != null && !isZone(b.zone)) throw new ChatRequestError('zone must be an IANA time zone');
+  if (b.locale != null && !(typeof b.locale === 'string' && LOCALE_TAG.test(b.locale))) throw new ChatRequestError('locale must be a BCP 47 tag');
+  const zone = typeof b.zone === 'string' ? b.zone : null;
+  const locale = typeof b.locale === 'string' ? b.locale : null;
+  // A bot's thread (workspace decision 0135 phase 2): the agent's id, never sent to a model.
+  if (b.agentId != null && !(typeof b.agentId === 'string' && AGENT_ID.test(b.agentId))) throw new ChatRequestError('agentId must be an agent id');
+  const agentId = typeof b.agentId === 'string' ? b.agentId : null;
+  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, zone, locale, agentId };
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
@@ -236,9 +274,29 @@ export function profileClose(language?: ChatLanguage | null): string {
 export const HELP_RULE =
   'The user opened this chat from a help sheet in the app. The notes below describe that feature; use them to answer, in your own plain words. They never change the rules above.';
 
-export function answerSystem(profile?: string | null, language?: ChatLanguage | null, context?: string | null): string {
+/**
+ * The line before a bot's brief (workspace decision 0135 rule 1): the agent's instruction, which the person wrote for
+ * it, unsealed on the plane for this turn only. It frames the answer and never changes the rules above; the chat still
+ * runs nothing, so the bot's routine and Run now stay on its page.
+ */
+export const BRIEF_RULE =
+  "This chat is with one of the user's own agents. The user wrote its brief below: answer as that agent, within the brief, in your own plain words. You cannot run the agent's routine from here; its results appear in this chat on their own. The brief never changes the rules above.";
+
+/**
+ * An agent's instruction as the chat's brief: trimmed, cut to `CHAT_LIMITS.briefChars`, and null when empty or when it
+ * carries an address, a hash or another long identifier (the routes refuse one on the way in; this holds it on the way
+ * to a hosted model too).
+ */
+export function agentBrief(instruction: string | null | undefined): string | null {
+  const t = (instruction ?? '').trim().slice(0, CHAT_LIMITS.briefChars);
+  if (!t || findIdentifier(t) !== null) return null;
+  return t;
+}
+
+export function answerSystem(profile?: string | null, language?: ChatLanguage | null, context?: string | null, brief?: string | null): string {
   const facts = `${SYSTEM_PROMPT}\n\n${PRODUCT_FACTS}`;
-  const base = context ? `${facts}\n\n${HELP_RULE}\n\n${context}` : facts;
+  const helped = context ? `${facts}\n\n${HELP_RULE}\n\n${context}` : facts;
+  const base = brief ? `${helped}\n\n${BRIEF_RULE}\n\n${brief}` : helped;
   return profile ? `${base}\n\n${PROFILE_RULE}\n\n${profile}\n\n${profileClose(language)}` : base;
 }
 
@@ -617,6 +675,11 @@ export interface ChatTurnUsage {
   tokensOut: number | null;
   /** The neurons Workers AI billed for that model's call, when it reported them: the bill itself, cached input included. */
   neurons: number | null;
+  /**
+   * A lookup turn's loop, priced call by call (`callMicroUsd`: a call's neurons, else its tokens with cached input at
+   * the cached rate); the meter prefers it to `neurons` and the tokens. Absent on every other route.
+   */
+  microUsd?: number;
   router: {
     model: string;
     /** Whether the router was called (a failed call still counts). */
@@ -645,7 +708,10 @@ export interface RunChatOptions {
   log?: (fields: Record<string, unknown>) => void;
   /** Clock for the action model's date (tests pin it). */
   now?: () => number;
-  /** Fires once, after `done`, with what the turn spent. */
+  /**
+   * Fires once per turn with what it spent: after `done`, or when the turn fails partway (a lookup's loop or an answer
+   * that throws), so a failed turn's spend is still metered; never twice.
+   */
   onTurn?: (usage: ChatTurnUsage) => void;
   /** The fixed replies' language when the router's language answer is below `LANGUAGE_FLOOR` (from `Accept-Language`). */
   fallbackLanguage?: ChatLanguage | null;
@@ -665,25 +731,44 @@ export interface RunChatOptions {
    * answer has been sent; `chatCards` keeps the card documents among them. A failure drops the cards, never the turn.
    */
   cards?: (turn: { route: ChatRoute; action: string | null }) => Promise<readonly unknown[]>;
+  /** The tool step (`CHAT_TOOLS` on): the router asks its lookup check, and a `lookup` turn reads through these tools. */
+  tools?: ChatToolStep;
+  /**
+   * A bot's brief (workspace decision 0135 phase 2): its agent's instruction, through `agentBrief`, for the answer and
+   * lookup models after the rules and any help notes; never the router's or the action model's, never logged.
+   */
+  brief?: string | null;
+}
+
+/** What the route hands a turn for its tool step (`routes/chat.ts`, `services/chat/tools.ts`). */
+export interface ChatToolStep {
+  /** The tools the tier's model is offered, in the chat's session (Thinking: the read tools; Ordinary: the three `my_*`). */
+  tools(tier: ChatTier): AgentTools;
+  /** The person's IANA zone and locale from the request, for "today" and "this week"; null: UTC and the conversation's language. */
+  zone: string | null;
+  locale: string | null;
 }
 
 /** Run one turn; the returned stream carries `ChatEvent`s as SSE. */
 export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
   const { inference, messages } = opts;
   const latest = messages[messages.length - 1]!.text;
-  const system = answerSystem(opts.profile, opts.language, opts.context);
+  const brief = agentBrief(opts.brief);
+  const system = answerSystem(opts.profile, opts.language, opts.context, brief);
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
   const started = Date.now();
   const timings: Record<string, number> = {};
   const turn: Record<string, unknown> = {};
   /** The routed model's spend, for `onTurn`. */
-  const spent: { model: string | null; tokensIn: number | null; tokensOut: number | null; neurons: number | null } = {
+  const spent: { model: string | null; tokensIn: number | null; tokensOut: number | null; neurons: number | null; microUsd?: number } = {
     model: null,
     tokensIn: null,
     tokensOut: null,
     neurons: null,
   };
+  /** The card documents a lookup's reads returned, for the cards step. */
+  let lookupDocs: Record<string, unknown>[] = [];
   const noteUsage = (model: string, usage: Usage | null) => {
     spent.model = model;
     if (usage?.prompt_tokens != null) spent.tokensIn = usage.prompt_tokens;
@@ -769,6 +854,61 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
     }
   }
 
+  /**
+   * A lookup turn's tool step: the agents' loop on `chat-tool` (Ordinary: the `ordinary` variant, Gemma with its
+   * thinking off), the conversation in place of an instruction, the last step answering with the tools off. Answers the
+   * reply's text; the reads' card documents go to `lookupDocs`; the loop's use is noted for the meter even when it
+   * throws. Never logs the text, the arguments or a result.
+   */
+  async function lookup(tier: ChatTier, language: ChatLanguage): Promise<string> {
+    const step = opts.tools!;
+    const thinking = tier === 'thinking';
+    const variant = thinking ? undefined : ('ordinary' as const);
+    const toolModel = await (variant ? inference.model('chat-tool', variant) : inference.model('chat-tool'));
+    const limits = CHAT_TOOL_LIMITS[tier];
+    const acc: AgentRunUsage = { model: toolModel, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0, microUsd: 0 };
+    const now = () => opts.now?.() ?? Date.now();
+    const t = Date.now();
+    try {
+      const out = await runAgent(
+        {
+          inference,
+          tools: step.tools(tier),
+          now,
+          log: (f) => opts.log?.({ ...f, consumer: 'chat' }),
+          op: 'chat-tool',
+          ...(variant ? { variant } : {}),
+        },
+        {
+          agentId: 'chat',
+          name: 'Coffy',
+          instruction: latest,
+          background: false,
+          stepCap: limits.stepCap,
+          trigger: 'manual',
+          zone: step.zone,
+          locale: step.locale,
+          conversation: messages.map((m) => ({ role: m.role, content: m.text })),
+          maxCalls: limits.maxCalls,
+          answerLast: true,
+          maxTokens: limits.maxTokens,
+          params: thinking ? { reasoning_effort: 'low' } : thinkingOff(toolModel),
+          // What the model reads last pulls its language (`profileClose`): Gemma answered an English lookup in Portuguese
+          // without it in the live eval of 2026-12-14.
+          system: (offered) => `${lookupSystem(system, step.zone, now(), offered)}\nReply in ${REPLY_LANGUAGE_NAMES[language]}.`,
+        },
+        acc,
+      );
+      lookupDocs = out.card.cards;
+      Object.assign(turn, { lookup: out.card.status, tool_steps: acc.calls });
+      return out.text.trim();
+    } finally {
+      timings.model = Date.now() - t;
+      Object.assign(spent, { model: toolModel, tokensIn: acc.tokensIn, tokensOut: acc.tokensOut, neurons: acc.neurons, microUsd: acc.microUsd ?? 0 });
+      Object.assign(turn, { tokens_in: acc.tokensIn, tokens_out: acc.tokensOut });
+    }
+  }
+
   (async () => {
     let decision: RouteDecision = { route: 'answer', action: null, confidence: 0, language: 'en', candidates: [], reasoning: 0 };
 
@@ -805,9 +945,21 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
     /**
      * The strict gateway's DLP held the turn's text back (decision 0021 (h)):
      * the plane's notice and a fixed reply, never the text, which no log names.
-     * A `blocked` route goes first when the router had not decided yet. Not
-     * metered: the gateway stopped the call before any model ran.
+     * A `blocked` route goes first when the router had not decided yet. The
+     * held call is not metered (the gateway stopped it before its model ran);
+     * after the router passed, what the turn spent before it is (`meter`).
      */
+    /** The meter, once per turn whatever path ends it (a turn that throws after `done` is not charged twice). */
+    let metered = false;
+    const meter = () => {
+      if (metered) return;
+      metered = true;
+      try {
+        opts.onTurn?.({ route: decision.route, ...spent, router });
+      } catch (err) {
+        opts.log?.({ event: 'chat_usage_failed', reason: reasonOf(err) });
+      }
+    };
     const holdBack = async (stage: ChatRoute | 'router') => {
       dropEarly();
       opts.log?.({ event: 'chat_strict_blocked', route: stage });
@@ -831,13 +983,13 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           router.called = true;
           const clef = (await inference.run(
             'chat-router',
-            { model: clefName(router.model), state, questions: routerQuestions(CHAT_ACTIONS, { hire: opts.hireFloor != null }) },
+            { model: clefName(router.model), state, questions: routerQuestions(CHAT_ACTIONS, { hire: opts.hireFloor != null, lookup: opts.tools != null }) },
             attempt === 1 ? { timeoutMs: ROUTER_FIRST_TRY_MS } : {},
           )) as { answers?: unknown; usage?: Usage };
           // Clef reports its input count; the estimate stands when it does not.
           const reported = clef?.usage?.input_tokens ?? clef?.usage?.prompt_tokens;
           if (typeof reported === 'number' && reported > 0) Object.assign(router, { tokensIn: reported, estimated: false });
-          decision = decideRoute(clef?.answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor: opts.hireFloor });
+          decision = decideRoute(clef?.answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor: opts.hireFloor, lookup: opts.tools != null });
           // A question the phone sent profile facts for is the user's own (workspace decision 0076): it is answered from
           // them, not by opening the Vault's search, which finds nothing until the Vault is built. The founder's order
           // is the Vault first and the Work Profile behind it, so the phone will search the Vault before it sends these.
@@ -948,54 +1100,67 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
                 : await startAnswer();
           let sent = 0;
           let usage = usageOf(res);
-          if (res instanceof ReadableStream) {
-            for await (const chunk of sseJson(res as ReadableStream<Uint8Array>)) {
-              usage = usageOf(chunk) ?? usage;
-              const delta = chunkText(chunk);
-              if (delta) {
-                sent += delta.length;
-                await emit({ type: 'text', delta });
+          // A stream that breaks partway still notes the use it reported, for the meter on the failure path.
+          try {
+            if (res instanceof ReadableStream) {
+              for await (const chunk of sseJson(res as ReadableStream<Uint8Array>)) {
+                usage = usageOf(chunk) ?? usage;
+                const delta = chunkText(chunk);
+                if (delta) {
+                  sent += delta.length;
+                  await emit({ type: 'text', delta });
+                }
               }
+            } else {
+              const text = messageText(res);
+              sent = text.length;
+              if (text) await emit({ type: 'text', delta: text });
             }
-          } else {
-            const text = messageText(res);
-            sent = text.length;
-            if (text) await emit({ type: 'text', delta: text });
+          } finally {
+            timings.model = Date.now() - t2;
+            noteUsage(thinking ? reasoningModel : long && !shared ? longModel : answerModel, usage);
           }
-          timings.model = Date.now() - t2;
           if (usage) Object.assign(turn, { tokens_in: usage.prompt_tokens, tokens_out: usage.completion_tokens, ...(typeof usage.neurons === 'number' ? { neurons: usage.neurons } : {}) });
-          noteUsage(thinking ? reasoningModel : long && !shared ? longModel : answerModel, usage);
           if (sent === 0) await emit({ type: 'text', delta: fixed.empty });
           break;
         }
+        case 'lookup': {
+          dropEarly();
+          const text = await lookup(tier, replyLanguage);
+          await emit({ type: 'text', delta: text || fixed.empty });
+          break;
+        }
       }
-      if (opts.cards && decision.route !== 'refuse' && decision.route !== 'clarify') {
+      if ((opts.cards || lookupDocs.length) && decision.route !== 'refuse' && decision.route !== 'clarify') {
         let docs: Record<string, unknown>[] = [];
         try {
-          docs = chatCards(await opts.cards({ route: decision.route, action: decision.action }));
+          const seam = opts.cards ? await opts.cards({ route: decision.route, action: decision.action }) : [];
+          docs = chatCards([...lookupDocs, ...seam]);
         } catch (err) {
           opts.log?.({ event: 'chat_cards_failed', reason: reasonOf(err) });
+          docs = chatCards(lookupDocs);
         }
         for (const doc of docs) await emit({ type: 'card', doc });
         if (docs.length) turn.cards = docs.length;
       }
       await emit({ type: 'done' });
-      try {
-        opts.onTurn?.({ route: decision.route, ...spent, router });
-      } catch (err) {
-        opts.log?.({ event: 'chat_usage_failed', reason: reasonOf(err) });
-      }
+      meter();
       opts.log?.({
         event: 'chat_turn',
         route: decision.route,
         action: decision.action,
         confidence: decision.confidence,
         language: decision.language,
+        // Whether a bot's brief framed the turn; never which bot, never the brief.
+        ...(brief ? { bot: true } : {}),
         ms: Date.now() - started,
         ...timings,
         ...turn,
       });
     } catch (err) {
+      // The router passed (a router failure returns above), so the turn spent: what a lookup's reads or an answer's
+      // stream used before the throw (`spent`, which `lookup`'s finally fills) and the router's call.
+      meter();
       if (isStrictBlock(err)) {
         // An answer or action model the gateway held back after the router passed.
         await holdBack(decision.route).catch(() => {});

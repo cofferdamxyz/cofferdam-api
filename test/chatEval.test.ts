@@ -41,7 +41,7 @@ describe('the prompt set', () => {
   it('parses and every entry is valid', () => {
     expect(validatePrompts(set)).toEqual([]);
     expect(set.length).toBeGreaterThanOrEqual(60);
-    expect(set.length).toBeLessThanOrEqual(100);
+    expect(set.length).toBeLessThanOrEqual(120);
   });
 
   it('every action id and candidate exists in CHAT_ACTIONS', () => {
@@ -56,7 +56,7 @@ describe('the prompt set', () => {
     expect(new Set(set.map((p) => p.id)).size).toBe(set.length);
     for (const p of set) {
       expect(['en', 'pt', 'es'], p.id).toContain(p.language);
-      expect(['action', 'answer', 'answer_long', 'refuse', 'clarify'], p.id).toContain(p.expect.route);
+      expect(['action', 'answer', 'answer_long', 'lookup', 'refuse', 'clarify'], p.id).toContain(p.expect.route);
     }
   });
 
@@ -69,7 +69,7 @@ describe('the prompt set', () => {
       }
       if (!a.hiring) expect(set.some((p) => p.expect.action === a.id), a.id).toBe(true);
     }
-    for (const route of ['action', 'answer', 'answer_long', 'refuse', 'clarify']) {
+    for (const route of ['action', 'answer', 'answer_long', 'lookup', 'refuse', 'clarify']) {
       expect(set.filter((p) => p.expect.route === route).length, route).toBeGreaterThanOrEqual(4);
     }
     const mixed = set.filter((p) => p.history?.length && p.language !== 'en' && guessLanguage(p.history.map((m) => m.text).join(' ')) === 'en');

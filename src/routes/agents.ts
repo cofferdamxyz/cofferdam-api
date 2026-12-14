@@ -6,7 +6,7 @@
  * keeps its bots). A 404 unless `AGENTS_ENABLED` is exactly `"true"` (`"false"` in `wrangler.jsonc`).
  *
  *   GET    /v1/agents/templates?lang=en|pt|es     the templates (`templates.ts`), Coffy first; no session, no account
- *   GET    /v1/agents?account=0x…                 the agents and the plan's caps
+ *   GET    /v1/agents?account=0x…                 the agents (each with its `template`), the plan's caps and `coffy`
  *   POST   /v1/agents                             { account, template?, name?, instruction?, routine?, push?, locale?, zone? }
  *   GET    /v1/agents/:id?account=0x…
  *   PATCH  /v1/agents/:id                         { account, name?, instruction?, routine?, push?, locale?, zone? }
@@ -19,6 +19,12 @@
  * `template` is a template id: the name and instruction come from it, in the language of `locale`, unless the body
  * gives its own. `locale` (BCP 47) and `zone` (IANA) are the person's, kept with the agent sealed (null forgets one),
  * so a run's "today" and "this week" are theirs.
+ *
+ * Coffy is the agent made from template `coffy` (decision 0135): each agent answers the template it came from (a
+ * fixed id, never the person's; null without one), and the list answers `coffy`: `present` (one exists), `dismissed`
+ * (one was made and the person deleted it, `DELETE /v1/agents/:id`) or `absent`. The app makes Coffy only on `absent`.
+ * Forget (`DELETE /v1/agents`) clears the dismissal. One Coffy per account: `POST` with template `coffy` while one is
+ * present makes none and answers that Coffy (`200`, `existing: true`; `409 coffy_pending` while its first create runs).
  *
  * The gate is the chat's: `CHAT_IP_RL` first, then a fast `csa1:` session pinned to the account (a v2 token with its
  * `DPoP` proof, or a v1 bearer token while those last), an active High on the account, remembered five minutes
@@ -47,7 +53,7 @@ import { planFor, type AgentPlan } from '../services/agents/plans.js';
 import { checkRoutine, RoutineError, type Routine } from '../services/agents/routine.js';
 import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../services/agents/run.js';
 import { agentKey } from '../services/agents/seal.js';
-import type { HubAgent } from '../services/agents/store.js';
+import type { CoffyState, HubAddResult, HubAgent } from '../services/agents/store.js';
 import { agentTemplate, agentTemplates, isTemplateId, templateLang } from '../services/agents/templates.js';
 import { isSealedAddress } from '../services/notify.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
@@ -60,9 +66,13 @@ type C = Context<{ Bindings: Env }>;
 /** The account's hub, as the routes call it. */
 export interface HubPort {
   list(): Promise<HubAgent[]>;
-  add(id: string, now: number, max: number): Promise<'ok' | 'agent_limit'>;
+  /** Template `coffy` while one is present: adds nothing and answers the present Coffy's id. */
+  add(id: string, now: number, max: number, template?: string | null): Promise<HubAddResult>;
   has(id: string): Promise<boolean>;
-  remove(id: string): Promise<boolean>;
+  /** `dismiss`: the person's delete, which records a deleted Coffy; a rollback or Forget passes nothing. */
+  remove(id: string, dismiss?: boolean): Promise<boolean>;
+  coffy(): Promise<CoffyState>;
+  clearCoffy(): Promise<void>;
   setRoutine(id: string, on: boolean, max: number): Promise<'ok' | 'routine_limit' | 'not_found'>;
 }
 
@@ -295,18 +305,20 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
   routes.get('/', async (c) => {
     const g = await gate(c, c.req.query('account'));
     if (g instanceof Response) return g;
-    const list = await g.ports.hub(g.root).list();
+    const hub = g.ports.hub(g.root);
+    const list = await hub.list();
     const agents = [];
     for (const a of list) {
       const view = await g.ports.agent(g.root, a.id).get();
       if (isCoreError(view)) {
         if (view === 'not_found') continue;
-        agents.push({ id: a.id, error: CORE_STATUS[view].error });
+        agents.push({ id: a.id, template: a.template, error: CORE_STATUS[view].error });
       } else {
         agents.push(view);
       }
     }
-    return c.json({ ok: true, agents, plan: planView(g.plan) });
+    const coffy = await hub.coffy();
+    return c.json({ ok: true, agents, plan: planView(g.plan), coffy });
   });
 
   routes.post('/', async (c) => {
@@ -341,14 +353,22 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     }
     const id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
     const hub = g.ports.hub(g.root);
-    if ((await hub.add(id, deps.now(), g.plan.maxAgents)) === 'agent_limit') {
+    const added = await hub.add(id, deps.now(), g.plan.maxAgents, template);
+    if (added === 'agent_limit') {
       return c.json({ ok: false, error: 'agent_limit', limit: g.plan.maxAgents }, 403);
+    }
+    if (typeof added === 'object') {
+      // One Coffy per account (decision 0135): a second phone, or a retry, gets the Coffy already made, as it is. Its
+      // object may not be written yet while the first phone's create is in flight; the app tries again later.
+      const view = await g.ports.agent(g.root, added.existing).get();
+      if (isCoreError(view)) return c.json({ ok: false, error: 'coffy_pending' }, 409);
+      return c.json({ ok: true, agent: view, existing: true }, 200);
     }
     if (input.routine?.enabled && (await hub.setRoutine(id, true, g.plan.maxRoutines)) !== 'ok') {
       await hub.remove(id);
       return c.json({ ok: false, error: 'routine_limit', limit: g.plan.maxRoutines }, 403);
     }
-    const view = await g.ports.agent(g.root, id).create({ id, owner: g.root, stepCap: g.plan.stepCap, ...input });
+    const view = await g.ports.agent(g.root, id).create({ id, owner: g.root, stepCap: g.plan.stepCap, template, ...input });
     if (isCoreError(view)) {
       await hub.remove(id);
       return coreFail(c, view);
@@ -440,6 +460,8 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
       await hub.remove(a.id);
       deleted++;
     }
+    // A fresh start: the next Agents gets Coffy again.
+    await hub.clearCoffy();
     log({ event: 'agents_forgotten', deleted });
     return c.json({ ok: true, deleted });
   });
@@ -451,7 +473,8 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     if (agent instanceof Response) return agent;
     // The object first: a hub entry without its object is listed as gone; an object without its entry is unreachable.
     await agent.remove();
-    await g.ports.hub(g.root).remove(c.req.param('id'));
+    // The person's delete: a deleted Coffy is recorded, so the app does not make it again.
+    await g.ports.hub(g.root).remove(c.req.param('id'), true);
     log({ event: 'agent_deleted' });
     return c.json({ ok: true });
   });

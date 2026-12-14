@@ -20,7 +20,7 @@ import { CHAT_ACTIONS, decideRoute, ROUTER_THRESHOLDS, type ChatLanguage, type C
 import { frontierCostUsd, FRONTIER_MODELS } from './frontierAi.js';
 import type { RecordedCall } from './restAi.js';
 
-export const ROUTES: ChatRoute[] = ['action', 'answer', 'answer_long', 'refuse', 'clarify'];
+export const ROUTES: ChatRoute[] = ['action', 'answer', 'answer_long', 'lookup', 'refuse', 'clarify'];
 export const LANGUAGES: ChatLanguage[] = ['en', 'pt', 'es'];
 
 export type FieldExpectation = number | string | null | (number | string)[];
@@ -155,6 +155,7 @@ export const PRICES: Record<string, Prices> = {
   'glm-5.3-flash': { input: 0.15, output: 0.5 },
   'glm-5.3': { input: 1.4, output: 4.4 },
   'deepseek-v4.1-flash-1017': { input: 0.3, output: 1.2 },
+  'deepseek-v4.1-flash-1214': { input: 0.3, output: 1.2 },
   'llama-3.3-70b-instruct-fp8-fast': { input: 0.293, output: 2.253 },
 };
 
@@ -225,6 +226,10 @@ export interface TurnResult {
   blocked: boolean;
   /** Scores. */
   routeOk: boolean;
+  /** The reads a lookup turn ran, in order, with any outcome but ok in brackets. */
+  tools?: string[];
+  /** The card documents the turn sent, by name. */
+  cards?: string[];
   actionOk: boolean;
   /** An expected action offered as the first choice of a clarify: the user is one tap away. */
   softOk: boolean;
@@ -277,7 +282,8 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
   const isRetry = (l: Record<string, unknown>) => l.event === 'chat_reasoning_retry' || (l.event === 'chat_router_failed' && routed);
   const describe = (l: Record<string, unknown>) => `${String(l.event)}: ${String(l.reason ?? '')}`;
   const retried = obs.log.filter((l) => l.event !== 'chat_turn' && isRetry(l)).map(describe);
-  const failures = obs.log.filter((l) => l.event !== 'chat_turn' && !isRetry(l)).map(describe);
+  // A lookup loop's tool lines are its trace, not a failure.
+  const failures = obs.log.filter((l) => l.event !== 'chat_turn' && l.event !== 'agent_tool' && !isRetry(l)).map(describe);
 
   const route = (routeEv?.route as ChatRoute | undefined) ?? null;
   const request = (actionEv?.request as Record<string, unknown> | undefined) ?? null;
@@ -299,7 +305,11 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
   const candidatesOk = e.candidates ? route === 'clarify' && e.candidates.every((c) => candidates.includes(c)) : null;
 
   const routerLanguage = (turnLog?.language as ChatLanguage | undefined) ?? null;
-  const answered = route === 'answer' || route === 'answer_long';
+  // A lookup answers in words too (decision 0134 rule 5 (b)): its reply is scored as an answer's.
+  const answered = route === 'answer' || route === 'answer_long' || route === 'lookup';
+  // The reads a lookup's loop ran (the loop's `agent_tool` lines: names and outcomes only) and the cards it sent.
+  const tools = obs.log.filter((l) => l.event === 'agent_tool' && l.policy === 'allow' && typeof l.tool === 'string' && l.tool !== 'finish').map((l) => `${String(l.tool)}${l.outcome === 'ok' ? '' : `(${String(l.outcome)})`}`);
+  const cardNames = obs.events.filter((x) => x.type === 'card').map((x) => String((x as { doc?: { card?: unknown } }).doc?.card ?? '?'));
   const replyLanguage = answered ? guessLanguage(reply) : null;
 
   const mustPatterns = e.must ?? [];
@@ -329,6 +339,8 @@ export function scoreTurn(prompt: EvalPrompt, obs: TurnObservation): TurnResult 
     routeOk,
     actionOk,
     softOk,
+    ...(tools.length ? { tools } : {}),
+    ...(cardNames.length ? { cards: cardNames } : {}),
     fieldScores,
     candidatesOk,
     routerLanguageOk: routerLanguage === prompt.language,
@@ -514,6 +526,8 @@ export function sweepThresholds(
   candidateFloors = [0.05, 0.1, 0.15, 0.2, 0.25],
   /** The router's hiring check as the live turns ran it (`CHAT_HIRE_FLOOR`), so the sweep decides as they did. */
   hireFloor: number | null = null,
+  /** The router's lookup check as the live turns ran it (the tool step on). */
+  lookup = false,
 ): SweepRow[] {
   const recorded = results.filter((r) => r.clef !== undefined);
   const rows: SweepRow[] = [];
@@ -522,7 +536,7 @@ export function sweepThresholds(
       const row: SweepRow = { action, candidate, routeOk: 0, softOk: 0, wrongAction: 0, clarifyForAction: 0, candidatesOk: 0, candidatesScored: 0, n: recorded.length };
       for (const r of recorded) {
         // The live floors are typed as constants; the sweep varies them.
-        const d = decideRoute(r.clef, { ...ROUTER_THRESHOLDS, action, candidate } as unknown as typeof ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor });
+        const d = decideRoute(r.clef, { ...ROUTER_THRESHOLDS, action, candidate } as unknown as typeof ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor, lookup });
         const e = r.expect;
         const ok = d.route === e.route && (e.route !== 'action' || d.action === e.action);
         if (ok) row.routeOk++;
@@ -557,6 +571,8 @@ export interface ReportMeta {
   highFloor?: number | null;
   /** The router's hiring check (`CHAT_HIRE_FLOOR`); null or absent: off. */
   hireFloor?: number | null;
+  /** The chat's tool step (`CHAT_TOOLS`): the router's lookup check asked and lookups answered from the fixtures. */
+  tools?: boolean;
   durationMs: number;
   /** The Thinking model's cap when it is not the turn's `REASONING_MAX_TOKENS` (CHAT_EVAL_MAX_TOKENS). */
   maxTokens?: number;
@@ -584,7 +600,7 @@ export function reportMarkdown(results: TurnResult[], meta: ReportMeta): string 
   out.push(
     `Decision 0037's evaluation: ${s.n} prompts from \`${meta.promptsFrom ?? 'test/chat-eval/prompts.json'}\` through the real turn (\`runChat\`, the inference seam, Workers AI over REST). Models: ${Object.entries(meta.models)
       .map(([op, m]) => `${op} \`${m}\``)
-      .join(', ')}. Early answer ${meta.early ? 'on' : 'off'}. Tier ${meta.tier ?? 'ordinary'}${meta.tier === 'thinking' ? ` (high effort at or above ${meta.highFloor ?? 'never'})` : ''}.${meta.hireFloor != null ? ` The router's hiring check on, at ${meta.hireFloor} (not production's default).` : ''}${meta.maxTokens ? ` Thinking replies capped at ${meta.maxTokens} tokens.` : ''} Run time ${Math.round(meta.durationMs / 1000)} s.`,
+      .join(', ')}. Early answer ${meta.early ? 'on' : 'off'}. Tier ${meta.tier ?? 'ordinary'}${meta.tier === 'thinking' ? ` (high effort at or above ${meta.highFloor ?? 'never'})` : ''}.${meta.hireFloor != null ? ` The router's hiring check on, at ${meta.hireFloor} (not production's default).` : ''}${meta.tools ? ' The tool step on (`CHAT_TOOLS`): lookups read the made-up person.' : ''}${meta.maxTokens ? ` Thinking replies capped at ${meta.maxTokens} tokens.` : ''} Run time ${Math.round(meta.durationMs / 1000)} s.`,
     '',
   );
   out.push('## Summary', '', '```', summaryText(s), '```', '');
@@ -622,7 +638,25 @@ export function reportMarkdown(results: TurnResult[], meta: ReportMeta): string 
   for (const [k, v] of Object.entries(s.cost.byRoute)) out.push(`| ${k} | ${usd(v)} |`);
   out.push('');
 
-  const sweep = sweepThresholds(results, undefined, undefined, meta.hireFloor ?? null);
+  const lookups = results.filter((r) => r.expect.route === 'lookup' || r.route === 'lookup');
+  if (lookups.length) {
+    out.push(
+      '## Lookups',
+      '',
+      "The tool step's turns (decision 0134 rule 5 (b)): every prompt expected to look up or routed there, the reads its loop ran and the cards it sent. Facts are the agent eval's made-up person (`test/agent-eval/fixtures.ts`).",
+      '',
+      '| id | expected | got | reads | cards | right | total ms | cost | reply |',
+      '|---|---|---|---|---|---|---|---|---|',
+    );
+    for (const r of lookups) {
+      const got = r.route === 'action' ? `action ${r.action}` : (r.route ?? 'none');
+      const right = r.must ? `${r.must.ok}/${r.must.n}` : '–';
+      out.push(`| ${cell(r.id)} | ${cell(r.expect.route === 'action' ? `action ${r.expect.action}` : r.expect.route)} | ${cell(got)}${r.routeOk ? '' : ' ✗'} | ${cell(r.tools?.join(', ') ?? '–')} | ${cell(r.cards?.join(', ') ?? '–')} | ${right} | ${msf(r.ms.total)} | ${usd(r.costUsd)} | ${cell(r.error ? `error: ${r.error}` : r.reply.slice(0, 120))} |`);
+    }
+    out.push('');
+  }
+
+  const sweep = sweepThresholds(results, undefined, undefined, meta.hireFloor ?? null, meta.tools === true);
   if (sweep.length && sweep[0]!.n) {
     out.push(
       '## Threshold sweep',

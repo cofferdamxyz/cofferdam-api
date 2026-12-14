@@ -71,7 +71,7 @@ describe('the hub’s SQL', () => {
     migrateHubTables(sql);
     expect(addHubAgent(sql, 'a1', 1, 1)).toBe('ok');
     expect(addHubAgent(sql, 'a2', 2, 1)).toBe('agent_limit');
-    expect(listHubAgents(sql)).toEqual([{ id: 'a1', createdAt: 1, routineOn: false }]);
+    expect(listHubAgents(sql)).toEqual([{ id: 'a1', createdAt: 1, routineOn: false, template: null }]);
     expect(addHubAgent(sql, 'a2', 2, 2)).toBe('ok');
     expect(setHubRoutine(sql, 'a1', true, 1)).toBe('ok');
     expect(setHubRoutine(sql, 'a1', true, 1)).toBe('ok');

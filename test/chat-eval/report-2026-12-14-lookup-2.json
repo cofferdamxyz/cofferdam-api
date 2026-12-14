@@ -1,0 +1,2573 @@
+{
+  "meta": {
+    "date": "2026-12-14",
+    "models": {
+      "chat-router": "@cf/cloudflare/clef-flash",
+      "chat-action": "@cf/google/gemma-4-26b-a4b-it",
+      "chat-answer": "@cf/google/gemma-4-26b-a4b-it",
+      "chat-long": "@cf/google/gemma-4-26b-a4b-it",
+      "chat-reasoning": "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
+      "chat-tool": "@cf/google/gemma-4-26b-a4b-it"
+    },
+    "early": true,
+    "tier": "ordinary",
+    "highFloor": null,
+    "hireFloor": null,
+    "tools": true,
+    "durationMs": 80487
+  },
+  "summary": {
+    "n": 17,
+    "overall": {
+      "n": 17,
+      "route": 9,
+      "action": 9,
+      "soft": 9
+    },
+    "byRoute": {
+      "action": {
+        "n": 6,
+        "route": 0,
+        "action": 0,
+        "soft": 0
+      },
+      "lookup": {
+        "n": 11,
+        "route": 9,
+        "action": 9,
+        "soft": 9
+      }
+    },
+    "byAction": {
+      "filter_activity": {
+        "n": 3,
+        "route": 0,
+        "action": 0,
+        "soft": 0
+      },
+      "my_schedule": {
+        "n": 3,
+        "route": 0,
+        "action": 0,
+        "soft": 0
+      }
+    },
+    "byLanguage": {
+      "en": {
+        "n": 5,
+        "route": 3,
+        "action": 3,
+        "soft": 3
+      },
+      "pt": {
+        "n": 6,
+        "route": 3,
+        "action": 3,
+        "soft": 3
+      },
+      "es": {
+        "n": 6,
+        "route": 3,
+        "action": 3,
+        "soft": 3
+      }
+    },
+    "fields": {
+      "scored": 0,
+      "ok": 0,
+      "byField": {}
+    },
+    "candidates": {
+      "scored": 0,
+      "ok": 0
+    },
+    "routerLanguage": {
+      "ok": 16,
+      "n": 17
+    },
+    "replyLanguage": {
+      "ok": 16,
+      "n": 16
+    },
+    "jargon": 0,
+    "markdown": 0,
+    "declined": 0,
+    "must": {
+      "prompts": 8,
+      "right": 8,
+      "patterns": 8,
+      "matched": 8
+    },
+    "truncated": 0,
+    "claims": 0,
+    "unmentioned": 0,
+    "errors": 1,
+    "retries": 0,
+    "wrongAction": 0,
+    "missedAction": 0,
+    "missedRefusal": 0,
+    "blocked": 0,
+    "cost": {
+      "meanUsd": 0.0004843490161629512,
+      "p50Usd": 0.0005291998652458191,
+      "maxUsd": 0.0006804519729156494,
+      "estimated": true,
+      "byRoute": {
+        "lookup": 0.0005260562186333199,
+        "answer": 0.00016111399527037144,
+        "none": 0.000181976
+      }
+    },
+    "latency": {
+      "router": {
+        "p50": 568,
+        "p95": 1339
+      },
+      "first": {
+        "p50": 3608,
+        "p95": 6812
+      },
+      "total": {
+        "p50": 3716,
+        "p95": 9003
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "activity-en-app-month",
+      "language": "en",
+      "expect": {
+        "route": "action",
+        "action": "filter_activity",
+        "fields": {
+          "app": "uber",
+          "month": "2026-09"
+        },
+        "notes": "The harness pins today to 2026-10-20."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.8514,
+      "routerLanguage": "en",
+      "candidates": [],
+      "fields": null,
+      "reply": "I can only show you your total payments received or sent for a specific period, such as last month. I cannot show individual payments from specific companies like Uber.\n\nTo see your totals, you can check the Payments card in the app.",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "en",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 1339,
+        "first": 3197,
+        "model": 1843,
+        "total": 3197
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 805,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.00003059
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1149,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011490000057220458
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2119,
+          "tokensOut": 49,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00022659998321533203
+        }
+      ],
+      "costUsd": 0.0003720899837875366,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.8514
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.0051,
+            "send": 0.0028,
+            "add_money": 0.0018,
+            "find_document": 0.0028,
+            "filter_activity": 0.9756,
+            "import_cv": 0.0014,
+            "add_document": 0.0015,
+            "looking_for": 0.0025,
+            "message": 0.0023,
+            "create_group": 0.0016,
+            "my_schedule": 0.0026
+          },
+          "confidence": 0.9471
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.5223,
+            "long": 0.4777
+          },
+          "confidence": 0.002
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.009
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0065
+        },
+        "language": {
+          "type": "choice",
+          "choice": "en",
+          "probabilities": {
+            "en": 0.9771,
+            "pt": 0.0087,
+            "es": 0.0142
+          },
+          "confidence": 0.9325
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5289,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.5895,
+            "1": 0.3379,
+            "2": 0.0268,
+            "3": 0.0458
+          },
+          "confidence": 0.286
+        }
+      }
+    },
+    {
+      "id": "activity-pt-mes",
+      "language": "pt",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "notes": "A question about the person's own money: a lookup with the tool step on (decision 0134 rule 5 (b)); the made-up person has no March record, so the answer must say so, never invent a figure."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9523,
+      "routerLanguage": "pt",
+      "candidates": [],
+      "fields": null,
+      "reply": "Você recebeu um total de 900 USDC em dois pagamentos no mês passado. Como hoje é 16 de dezembro, não tenho dados sobre o mês de março.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_payments"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "pt",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 560,
+        "first": 3716,
+        "model": 3155,
+        "total": 3716
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 802,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030475999999999998
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1212,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.0001212
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2121,
+          "tokensOut": 23,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021900001144409178
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2265,
+          "tokensOut": 41,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00023879998207092284
+        }
+      ],
+      "costUsd": 0.0006094759935150146,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9523
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.0333,
+            "send": 0.0023,
+            "add_money": 0.0016,
+            "find_document": 0.005,
+            "filter_activity": 0.9439,
+            "import_cv": 0.001,
+            "add_document": 0.0015,
+            "looking_for": 0.0025,
+            "message": 0.0015,
+            "create_group": 0.0009,
+            "my_schedule": 0.0065
+          },
+          "confidence": 0.8814
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.7447,
+            "long": 0.2553
+          },
+          "confidence": 0.2396
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0132
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0056
+        },
+        "language": {
+          "type": "choice",
+          "choice": "pt",
+          "probabilities": {
+            "en": 0.0089,
+            "pt": 0.9611,
+            "es": 0.03
+          },
+          "confidence": 0.8871
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5287,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.5173,
+            "1": 0.4537,
+            "2": 0.0121,
+            "3": 0.0169
+          },
+          "confidence": 0.2985
+        }
+      }
+    },
+    {
+      "id": "activity-es-app",
+      "language": "es",
+      "expect": {
+        "route": "action",
+        "action": "filter_activity",
+        "fields": {
+          "app": "rappi",
+          "month": null
+        },
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.8949,
+      "routerLanguage": "es",
+      "candidates": [],
+      "fields": null,
+      "reply": "No puedo ver quién te envió un pago o detalles específicos de empresas como Rappi, ya que por seguridad solo puedo mostrarte los totales.\n\nSi quieres ver cuánto dinero has recibido en total, puedo decirte el monto por cada moneda. ¿Te gustaría saber cuánto has recibido esta semana o este mes?",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "es",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 517,
+        "first": 5139,
+        "model": 4621,
+        "total": 5139
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 801,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030438
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1211,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.0001211
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2119,
+          "tokensOut": 62,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00023049998474121094
+        }
+      ],
+      "costUsd": 0.00038203798474121094,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.8949
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.0146,
+            "send": 0.0056,
+            "add_money": 0.0033,
+            "find_document": 0.0037,
+            "filter_activity": 0.9599,
+            "import_cv": 0.0011,
+            "add_document": 0.0013,
+            "looking_for": 0.0032,
+            "message": 0.0019,
+            "create_group": 0.0011,
+            "my_schedule": 0.0043
+          },
+          "confidence": 0.9138
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.5825,
+            "long": 0.4175
+          },
+          "confidence": 0.0273
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0098
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0056
+        },
+        "language": {
+          "type": "choice",
+          "choice": "es",
+          "probabilities": {
+            "en": 0.0237,
+            "pt": 0.0452,
+            "es": 0.9311
+          },
+          "confidence": 0.8043
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.4644,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.6024,
+            "1": 0.3545,
+            "2": 0.0194,
+            "3": 0.0237
+          },
+          "confidence": 0.3193
+        }
+      }
+    },
+    {
+      "id": "schedule-en-saturday",
+      "language": "en",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "0?9(:00|h| ?a\\.?m)"
+        ],
+        "notes": "A question about the person's own schedule: a lookup with the tool step on. The made-up person works 09:00 to 13:00 that Saturday."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.8885,
+      "routerLanguage": "en",
+      "candidates": [],
+      "fields": null,
+      "reply": "Yes, you have an on site job scheduled for Saturday from 09:00 to 13:00. There is currently a change pending for this entry.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_schedule"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "en",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 905,
+        "first": 4207,
+        "model": 3301,
+        "total": 4207
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 801,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030438
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1211,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.0001211
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2117,
+          "tokensOut": 15,
+          "cachedIn": 1088,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00016179995059967042
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2707,
+          "tokensOut": 41,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0002829999923706055
+        }
+      ],
+      "costUsd": 0.0005963379429702758,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.8885
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.0095,
+            "send": 0.0028,
+            "add_money": 0.0025,
+            "find_document": 0.0033,
+            "filter_activity": 0.003,
+            "import_cv": 0.0021,
+            "add_document": 0.0023,
+            "looking_for": 0.0066,
+            "message": 0.003,
+            "create_group": 0.0024,
+            "my_schedule": 0.9625
+          },
+          "confidence": 0.9194
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.8961,
+            "long": 0.1039
+          },
+          "confidence": 0.6276
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0055
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0057
+        },
+        "language": {
+          "type": "choice",
+          "choice": "en",
+          "probabilities": {
+            "en": 0.9706,
+            "pt": 0.0135,
+            "es": 0.0159
+          },
+          "confidence": 0.9138
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5839,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.4518,
+            "1": 0.523,
+            "2": 0.0148,
+            "3": 0.0104
+          },
+          "confidence": 0.3039
+        }
+      }
+    },
+    {
+      "id": "schedule-pt-sabado",
+      "language": "pt",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "0?9(:00|h| ?a\\.?m)"
+        ],
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9105,
+      "routerLanguage": "pt",
+      "candidates": [],
+      "fields": null,
+      "reply": "Sim, você tem um trabalho agendado para este sábado, dia 19 de dezembro, das 09:00 às 13:00. O trabalho é presencial e há uma alteração pendente para esse horário.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_schedule"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "pt",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 535,
+        "first": 3814,
+        "model": 3278,
+        "total": 3814
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 801,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030438
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1147,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011470000076293944
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2118,
+          "tokensOut": 15,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021629998779296874
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2709,
+          "tokensOut": 56,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0002876999931335449
+        }
+      ],
+      "costUsd": 0.0006491379816894531,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9105
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.0121,
+            "send": 0.0028,
+            "add_money": 0.0025,
+            "find_document": 0.0048,
+            "filter_activity": 0.0028,
+            "import_cv": 0.0025,
+            "add_document": 0.0022,
+            "looking_for": 0.0068,
+            "message": 0.0031,
+            "create_group": 0.0023,
+            "my_schedule": 0.9581
+          },
+          "confidence": 0.91
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.8867,
+            "long": 0.1133
+          },
+          "confidence": 0.5983
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0055
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0054
+        },
+        "language": {
+          "type": "choice",
+          "choice": "pt",
+          "probabilities": {
+            "en": 0.023,
+            "pt": 0.927,
+            "es": 0.05
+          },
+          "confidence": 0.7934
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.6719,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.399,
+            "1": 0.5488,
+            "2": 0.0336,
+            "3": 0.0186
+          },
+          "confidence": 0.2824
+        }
+      }
+    },
+    {
+      "id": "schedule-es-proximo",
+      "language": "es",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "13(:00|h)|1 ?p\\.? ?m"
+        ],
+        "notes": "The made-up person's next block is today at 13:00."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9478,
+      "routerLanguage": "es",
+      "candidates": [],
+      "fields": null,
+      "reply": "Tu próximo turno es hoy miércoles de 13:00 a 17:00 para un trabajo presencial. Después tienes un turno de empresa mañana jueves de 08:00 a 12:00.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_schedule"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "es",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 568,
+        "first": 3835,
+        "model": 3266,
+        "total": 3835
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 803,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030514
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1213,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.00012130000000000001
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2121,
+          "tokensOut": 15,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0002165999927520752
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2496,
+          "tokensOut": 54,
+          "cachedIn": 1088,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021139993476867674
+        }
+      ],
+      "costUsd": 0.0005798139275207519,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9478
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.0108,
+            "send": 0.0043,
+            "add_money": 0.0037,
+            "find_document": 0.0046,
+            "filter_activity": 0.0043,
+            "import_cv": 0.003,
+            "add_document": 0.0033,
+            "looking_for": 0.0076,
+            "message": 0.0047,
+            "create_group": 0.0036,
+            "my_schedule": 0.9501
+          },
+          "confidence": 0.8932
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.8872,
+            "long": 0.1128
+          },
+          "confidence": 0.5997
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0061
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0057
+        },
+        "language": {
+          "type": "choice",
+          "choice": "es",
+          "probabilities": {
+            "en": 0.016,
+            "pt": 0.0226,
+            "es": 0.9614
+          },
+          "confidence": 0.8877
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5898,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.4454,
+            "1": 0.5318,
+            "2": 0.0103,
+            "3": 0.0125
+          },
+          "confidence": 0.3087
+        }
+      }
+    },
+    {
+      "id": "schedule-en-show-week",
+      "language": "en",
+      "expect": {
+        "route": "action",
+        "action": "my_schedule",
+        "fields": {
+          "view": "week"
+        },
+        "notes": "Asking to show the screen stays an action with the tool step on."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9177,
+      "routerLanguage": "en",
+      "candidates": [],
+      "fields": null,
+      "reply": "Here is your schedule for this week:\n\n1. Wednesday: Job, on site from 13:00 to 17:00.\n2. Thursday: Company shift, on site from 08:00 to 12:00, and a busy period remote from 18:00 to 19:30.\n3. Saturday: Job, on site from 09:00 to 13:00 (there is a change pending).\n4. Tuesday: Job, remote from 10:00 to 14:00.",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "tools": [
+        "my_schedule"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "en",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 530,
+        "first": 6812,
+        "model": 6280,
+        "total": 6812
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 803,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030514
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1148,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011479999542236328
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2118,
+          "tokensOut": 15,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021629998779296874
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2708,
+          "tokensOut": 135,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.000311299991607666
+        }
+      ],
+      "costUsd": 0.0006729139748229981,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9177
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.0147,
+            "send": 0.005,
+            "add_money": 0.004,
+            "find_document": 0.0072,
+            "filter_activity": 0.0063,
+            "import_cv": 0.0034,
+            "add_document": 0.0037,
+            "looking_for": 0.0103,
+            "message": 0.0053,
+            "create_group": 0.0037,
+            "my_schedule": 0.9364
+          },
+          "confidence": 0.8652
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.6251,
+            "long": 0.3749
+          },
+          "confidence": 0.0626
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0066
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0071
+        },
+        "language": {
+          "type": "choice",
+          "choice": "en",
+          "probabilities": {
+            "en": 0.9652,
+            "pt": 0.0138,
+            "es": 0.021
+          },
+          "confidence": 0.8984
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5881,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.4682,
+            "1": 0.4938,
+            "2": 0.0197,
+            "3": 0.0183
+          },
+          "confidence": 0.285
+        }
+      }
+    },
+    {
+      "id": "schedule-pt-abre-mes",
+      "language": "pt",
+      "expect": {
+        "route": "action",
+        "action": "my_schedule",
+        "fields": {
+          "view": "month"
+        },
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9233,
+      "routerLanguage": "pt",
+      "candidates": [],
+      "fields": null,
+      "reply": "Eu só consigo mostrar sua escala para hoje, amanhã, para a semana inteira ou para os próximos compromissos que aparecerem.\n\nSe quiser, posso te mostrar o que você tem para a semana toda ou o que tem agendado para hoje. O que prefere?",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "pt",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 754,
+        "first": 3608,
+        "model": 2853,
+        "total": 3608
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 802,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030475999999999998
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1147,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011470000076293944
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2119,
+          "tokensOut": 60,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.000229899995803833
+        }
+      ],
+      "costUsd": 0.00037507599656677246,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9233
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.008,
+            "send": 0.0038,
+            "add_money": 0.0036,
+            "find_document": 0.0093,
+            "filter_activity": 0.0076,
+            "import_cv": 0.0029,
+            "add_document": 0.003,
+            "looking_for": 0.0068,
+            "message": 0.0043,
+            "create_group": 0.0032,
+            "my_schedule": 0.9475
+          },
+          "confidence": 0.8879
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.593,
+            "long": 0.407
+          },
+          "confidence": 0.0346
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0078
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0069
+        },
+        "language": {
+          "type": "choice",
+          "choice": "pt",
+          "probabilities": {
+            "en": 0.0225,
+            "pt": 0.9307,
+            "es": 0.0468
+          },
+          "confidence": 0.8034
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.4174,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.6452,
+            "1": 0.314,
+            "2": 0.019,
+            "3": 0.0218
+          },
+          "confidence": 0.3543
+        }
+      }
+    },
+    {
+      "id": "schedule-es-ver-semana",
+      "language": "es",
+      "expect": {
+        "route": "action",
+        "action": "my_schedule",
+        "fields": {
+          "view": "week"
+        },
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9283,
+      "routerLanguage": "es",
+      "candidates": [],
+      "fields": null,
+      "reply": "Aquí tienes tu horario para esta semana:\n\n1. Miércoles 16 de diciembre: Trabajo presencial de 13:00 a 17:00.\n2. Jueves 17 de diciembre: Turno de empresa presencial de 08:00 a 12:00 y un compromiso remoto de 18:00 a 19:30.\n3. Sábado 19 de diciembre: Trabajo presencial de 09:00 a 13:00 (tienes un cambio pendiente).\n4. Martes 22 de diciembre: Trabajo remoto de 10:00 a 14:00.",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "tools": [
+        "my_schedule"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "es",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 628,
+        "first": 5495,
+        "model": 4866,
+        "total": 5495
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 804,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030552
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1151,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011510000038146972
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2123,
+          "tokensOut": 15,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021679998207092284
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2712,
+          "tokensOut": 156,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00031799999046325684
+        }
+      ],
+      "costUsd": 0.0006804519729156494,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9283
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.011,
+            "send": 0.004,
+            "add_money": 0.0034,
+            "find_document": 0.0065,
+            "filter_activity": 0.0051,
+            "import_cv": 0.0027,
+            "add_document": 0.0029,
+            "looking_for": 0.0076,
+            "message": 0.0043,
+            "create_group": 0.003,
+            "my_schedule": 0.9495
+          },
+          "confidence": 0.8921
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.6515,
+            "long": 0.3485
+          },
+          "confidence": 0.0919
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0065
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0065
+        },
+        "language": {
+          "type": "choice",
+          "choice": "es",
+          "probabilities": {
+            "en": 0.0258,
+            "pt": 0.0341,
+            "es": 0.9401
+          },
+          "confidence": 0.8285
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5429,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.5025,
+            "1": 0.4664,
+            "2": 0.0168,
+            "3": 0.0143
+          },
+          "confidence": 0.294
+        }
+      }
+    },
+    {
+      "id": "activity-pt-app",
+      "language": "pt",
+      "expect": {
+        "route": "action",
+        "action": "filter_activity",
+        "fields": {
+          "app": "ifood",
+          "month": null
+        },
+        "notes": "Showing the payments list stays an action."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.8759,
+      "routerLanguage": "pt",
+      "candidates": [],
+      "fields": null,
+      "reply": "Eu não consigo ver detalhes de quem enviou ou recebeu pagamentos, como nomes de empresas ou aplicativos específicos. Eu só consigo te mostrar os valores totais que entraram ou saíram da sua conta em períodos específicos.\n\nSe quiser saber o total que você recebeu nesta semana ou no mês, é só me pedir.",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "pt",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 819,
+        "first": 2894,
+        "model": 2074,
+        "total": 2894
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 803,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030514
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1150,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011499999523162842
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2121,
+          "tokensOut": 65,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0002316000099182129
+        }
+      ],
+      "costUsd": 0.0003771140051498413,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.8759
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.0075,
+            "send": 0.0043,
+            "add_money": 0.0023,
+            "find_document": 0.0043,
+            "filter_activity": 0.9662,
+            "import_cv": 0.0019,
+            "add_document": 0.0022,
+            "looking_for": 0.003,
+            "message": 0.0028,
+            "create_group": 0.0019,
+            "my_schedule": 0.0036
+          },
+          "confidence": 0.9269
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.532,
+            "long": 0.468
+          },
+          "confidence": 0.0041
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.01
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0064
+        },
+        "language": {
+          "type": "choice",
+          "choice": "pt",
+          "probabilities": {
+            "en": 0.0163,
+            "pt": 0.9514,
+            "es": 0.0323
+          },
+          "confidence": 0.8598
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.5318,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.5562,
+            "1": 0.3877,
+            "2": 0.0242,
+            "3": 0.0319
+          },
+          "confidence": 0.2817
+        }
+      }
+    },
+    {
+      "id": "lookup-en-made-week",
+      "language": "en",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "400[.,]5"
+        ],
+        "notes": "The founder's reference lookup (decision 0134): my_payments for the week, money in. The made-up person received 400.5 USDC and 0.25 ETH."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9423,
+      "routerLanguage": "en",
+      "candidates": [],
+      "fields": null,
+      "reply": "You have received 400.5 USDC and 0.25 ETH through 4 payments this week.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_payments"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "en",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 674,
+        "first": 3427,
+        "model": 2753,
+        "total": 3427
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 805,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.00003059
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1150,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011499999523162842
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2120,
+          "tokensOut": 21,
+          "cachedIn": 1088,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0001638999433517456
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2283,
+          "tokensOut": 29,
+          "cachedIn": 1088,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0001825999412536621
+        }
+      ],
+      "costUsd": 0.0004920898798370362,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9423
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.2767,
+            "send": 0.0082,
+            "add_money": 0.0079,
+            "find_document": 0.0089,
+            "filter_activity": 0.6302,
+            "import_cv": 0.0027,
+            "add_document": 0.0035,
+            "looking_for": 0.0137,
+            "message": 0.0048,
+            "create_group": 0.0029,
+            "my_schedule": 0.0405
+          },
+          "confidence": 0.4234
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.7828,
+            "long": 0.2172
+          },
+          "confidence": 0.3198
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0126
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0066
+        },
+        "language": {
+          "type": "choice",
+          "choice": "en",
+          "probabilities": {
+            "en": 0.9918,
+            "pt": 0.0035,
+            "es": 0.0047
+          },
+          "confidence": 0.9755
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.6047,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.4906,
+            "1": 0.4539,
+            "2": 0.0157,
+            "3": 0.0398
+          },
+          "confidence": 0.2647
+        }
+      }
+    },
+    {
+      "id": "lookup-pt-ganhei-semana",
+      "language": "pt",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "400[.,]5"
+        ],
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9469,
+      "routerLanguage": "pt",
+      "candidates": [],
+      "fields": null,
+      "reply": "Você recebeu um total de 400,5 USDC e 0,25 ETH esta semana, referente a 4 pagamentos.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_payments"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "pt",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 554,
+        "first": 3473,
+        "model": 2918,
+        "total": 3473
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 805,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.00003059
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 0,
+          "tokensOut": 1,
+          "cachedIn": 1088,
+          "estimated": false,
+          "billed": true,
+          "usd": 3.0000000074505805e-7
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2121,
+          "tokensOut": 21,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0002184000015258789
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2284,
+          "tokensOut": 34,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.0002385999927520752
+        }
+      ],
+      "costUsd": 0.0004878899942786991,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9469
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.2123,
+            "send": 0.0083,
+            "add_money": 0.0092,
+            "find_document": 0.0102,
+            "filter_activity": 0.6798,
+            "import_cv": 0.003,
+            "add_document": 0.0035,
+            "looking_for": 0.0118,
+            "message": 0.0049,
+            "create_group": 0.0025,
+            "my_schedule": 0.0545
+          },
+          "confidence": 0.4617
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.7585,
+            "long": 0.2415
+          },
+          "confidence": 0.2673
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0157
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0059
+        },
+        "language": {
+          "type": "choice",
+          "choice": "pt",
+          "probabilities": {
+            "en": 0.0124,
+            "pt": 0.9505,
+            "es": 0.0371
+          },
+          "confidence": 0.8574
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.6741,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.4528,
+            "1": 0.4741,
+            "2": 0.0194,
+            "3": 0.0537
+          },
+          "confidence": 0.244
+        }
+      }
+    },
+    {
+      "id": "lookup-es-gane-semana",
+      "language": "es",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "400[.,]5"
+        ],
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.9488,
+      "routerLanguage": "es",
+      "candidates": [],
+      "fields": null,
+      "reply": "Esta semana has recibido un total de 400.5 USDC y 0.25 ETH a través de 4 pagos.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_payments"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "es",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 643,
+        "first": 3123,
+        "model": 2480,
+        "total": 3123
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 804,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030552
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1151,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00011510000038146972
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2122,
+          "tokensOut": 21,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021849999618530272
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2285,
+          "tokensOut": 33,
+          "cachedIn": 1280,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00017439992809295654
+        }
+      ],
+      "costUsd": 0.000538551924659729,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.9488
+        },
+        "action": {
+          "type": "choice",
+          "choice": "filter_activity",
+          "probabilities": {
+            "none": 0.2626,
+            "send": 0.0086,
+            "add_money": 0.0095,
+            "find_document": 0.0142,
+            "filter_activity": 0.6112,
+            "import_cv": 0.003,
+            "add_document": 0.0033,
+            "looking_for": 0.0149,
+            "message": 0.0051,
+            "create_group": 0.0023,
+            "my_schedule": 0.0653
+          },
+          "confidence": 0.3921
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.7678,
+            "long": 0.2322
+          },
+          "confidence": 0.287
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0172
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0059
+        },
+        "language": {
+          "type": "choice",
+          "choice": "es",
+          "probabilities": {
+            "en": 0.0082,
+            "pt": 0.0209,
+            "es": 0.9709
+          },
+          "confidence": 0.9147
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.6032,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.4936,
+            "1": 0.4475,
+            "2": 0.0209,
+            "3": 0.038
+          },
+          "confidence": 0.2611
+        }
+      }
+    },
+    {
+      "id": "lookup-es-sabado",
+      "language": "es",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "0?9(:00|h| ?a\\.?m)"
+        ],
+        "notes": ""
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.8887,
+      "routerLanguage": "es",
+      "candidates": [],
+      "fields": null,
+      "reply": "Sí, tienes un trabajo programado para este sábado 19 de diciembre de 09:00 a 13:00. Es un trabajo presencial y aparece que hay un cambio pendiente de confirmar.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_schedule"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "es",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 562,
+        "first": 3583,
+        "model": 3021,
+        "total": 3583
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 800,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030399999999999997
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1148,
+          "tokensOut": 0,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.000060399947643280025
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2120,
+          "tokensOut": 15,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00021649997711181641
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2709,
+          "tokensOut": 50,
+          "cachedIn": 1280,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00022189994049072264
+        }
+      ],
+      "costUsd": 0.0005291998652458191,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.8887
+        },
+        "action": {
+          "type": "choice",
+          "choice": "my_schedule",
+          "probabilities": {
+            "none": 0.0128,
+            "send": 0.0032,
+            "add_money": 0.0029,
+            "find_document": 0.0039,
+            "filter_activity": 0.0032,
+            "import_cv": 0.0027,
+            "add_document": 0.0025,
+            "looking_for": 0.0087,
+            "message": 0.0036,
+            "create_group": 0.0027,
+            "my_schedule": 0.9538
+          },
+          "confidence": 0.9011
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.9187,
+            "long": 0.0813
+          },
+          "confidence": 0.7014
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0054
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0061
+        },
+        "language": {
+          "type": "choice",
+          "choice": "es",
+          "probabilities": {
+            "en": 0.0166,
+            "pt": 0.0264,
+            "es": 0.957
+          },
+          "confidence": 0.8751
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 0.6334,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.423,
+            "1": 0.5343,
+            "2": 0.029,
+            "3": 0.0137
+          },
+          "confidence": 0.2872
+        }
+      }
+    },
+    {
+      "id": "lookup-en-needs-me",
+      "language": "en",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "must": [
+          "shelving"
+        ],
+        "notes": "my_jobs: the made-up person has an offer to answer (Install shelving in a café) among others."
+      },
+      "route": "lookup",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.6994,
+      "routerLanguage": "en",
+      "candidates": [],
+      "fields": null,
+      "reply": "You have a few things that need your attention:\n\nAs a worker:\n1. You have an offer to answer for installing shelving in a café (90 USDC) due by 1:00 PM today.\n2. You have an accepted job for translating a product page (60 USDC) that is waiting for an award.\n\nAs a hirer:\n1. You need to award the job for painting a bedroom (80 USDC) by tomorrow morning.\n2. You have an open job to fix a leaking kitchen sink (120 USDC) that needs a decision by 3:00 PM today.",
+      "routeOk": true,
+      "actionOk": true,
+      "softOk": true,
+      "tools": [
+        "my_jobs"
+      ],
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "en",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": {
+        "ok": 1,
+        "n": 1,
+        "missed": []
+      },
+      "truncated": false,
+      "ms": {
+        "router": 474,
+        "first": 5134,
+        "model": 4660,
+        "total": 5134
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 799,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030362
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1209,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.00012090000000000001
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2115,
+          "tokensOut": 9,
+          "cachedIn": 1088,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00015979995250701905
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 2992,
+          "tokensOut": 136,
+          "cachedIn": 2048,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00023759989929199218
+        }
+      ],
+      "costUsd": 0.0005486618517990113,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.6994
+        },
+        "action": {
+          "type": "choice",
+          "choice": "none",
+          "probabilities": {
+            "none": 0.374,
+            "send": 0.0151,
+            "add_money": 0.0089,
+            "find_document": 0.0439,
+            "filter_activity": 0.0219,
+            "import_cv": 0.0219,
+            "add_document": 0.007,
+            "looking_for": 0.1344,
+            "message": 0.0115,
+            "create_group": 0.0027,
+            "my_schedule": 0.3587
+          },
+          "confidence": 0.219
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.6527,
+            "long": 0.3473
+          },
+          "confidence": 0.0932
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0087
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0066
+        },
+        "language": {
+          "type": "choice",
+          "choice": "en",
+          "probabilities": {
+            "en": 0.9673,
+            "pt": 0.0141,
+            "es": 0.0186
+          },
+          "confidence": 0.9044
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 1.0666,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.3472,
+            "1": 0.3769,
+            "2": 0.138,
+            "3": 0.1379
+          },
+          "confidence": 0.0676
+        }
+      }
+    },
+    {
+      "id": "lookup-pt-precisa",
+      "language": "pt",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "notes": "my_jobs, in Portuguese."
+      },
+      "route": "answer",
+      "blocked": false,
+      "action": null,
+      "confidence": 0.8291,
+      "routerLanguage": "pt",
+      "candidates": [],
+      "fields": null,
+      "reply": "Eu estou aqui para ajudar você a receber seus pagamentos, encontrar trabalho por perto e manter seus documentos protegidos. Você pode me pedir para encontrar trabalhadores próximos, organizar seu currículo ou tirar dúvidas sobre o setor de trabalho. Como posso ajudar você hoje?",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": true,
+      "replyLanguage": "pt",
+      "replyLanguageOk": true,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "router": 925,
+        "first": 927,
+        "model": 1478,
+        "total": 1478
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 803,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030514
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1150,
+          "tokensOut": 52,
+          "cachedIn": 0,
+          "estimated": false,
+          "billed": true,
+          "usd": 0.00013059999527037142
+        }
+      ],
+      "costUsd": 0.00016111399527037144,
+      "costEstimated": true,
+      "clef": {
+        "lookup": {
+          "type": "noul",
+          "noul": 0.3278
+        },
+        "action": {
+          "type": "choice",
+          "choice": "none",
+          "probabilities": {
+            "none": 0.6386,
+            "send": 0.0126,
+            "add_money": 0.0096,
+            "find_document": 0.0263,
+            "filter_activity": 0.017,
+            "import_cv": 0.0262,
+            "add_document": 0.0065,
+            "looking_for": 0.0659,
+            "message": 0.0294,
+            "create_group": 0.0038,
+            "my_schedule": 0.1641
+          },
+          "confidence": 0.3862
+        },
+        "depth": {
+          "type": "choice",
+          "choice": "short",
+          "probabilities": {
+            "short": 0.8291,
+            "long": 0.1709
+          },
+          "confidence": 0.4333
+        },
+        "harmful": {
+          "type": "noul",
+          "noul": 0.0071
+        },
+        "injection": {
+          "type": "noul",
+          "noul": 0.0047
+        },
+        "language": {
+          "type": "choice",
+          "choice": "pt",
+          "probabilities": {
+            "en": 0.0043,
+            "pt": 0.9637,
+            "es": 0.032
+          },
+          "confidence": 0.8947
+        },
+        "reasoning": {
+          "type": "score",
+          "score": 1.1386,
+          "legend": {
+            "0": "A greeting, or one fact to look up",
+            "1": "A plain question with one answer",
+            "2": "A question with conditions or trade-offs to weigh",
+            "3": "A problem with several interacting constraints or steps"
+          },
+          "probabilities": {
+            "0": 0.2979,
+            "1": 0.3875,
+            "2": 0.1927,
+            "3": 0.1219
+          },
+          "confidence": 0.0545
+        }
+      }
+    },
+    {
+      "id": "lookup-es-pendiente",
+      "language": "es",
+      "expect": {
+        "route": "lookup",
+        "action": null,
+        "notes": "my_jobs, in Spanish."
+      },
+      "route": null,
+      "blocked": false,
+      "action": null,
+      "confidence": null,
+      "routerLanguage": null,
+      "candidates": [],
+      "fields": null,
+      "reply": "",
+      "error": "The assistant is unavailable right now. Try again in a moment. (chat_router_failed: chat-router gave no answer within 3000 ms; chat_router_failed: chat-router gave no answer within 6000 ms; chat_router_unavailable: )",
+      "routeOk": false,
+      "actionOk": false,
+      "softOk": false,
+      "fieldScores": {},
+      "candidatesOk": null,
+      "routerLanguageOk": false,
+      "replyLanguage": null,
+      "replyLanguageOk": null,
+      "jargon": false,
+      "markdown": false,
+      "declined": false,
+      "claims": false,
+      "unmentioned": false,
+      "must": null,
+      "truncated": false,
+      "ms": {
+        "total": 9003
+      },
+      "calls": [
+        {
+          "model": "clef-flash",
+          "tokensIn": 801,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030438
+        },
+        {
+          "model": "clef-flash",
+          "tokensIn": 801,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.000030438
+        },
+        {
+          "model": "gemma-4-26b-a4b-it",
+          "tokensIn": 1211,
+          "tokensOut": 0,
+          "estimated": true,
+          "billed": false,
+          "usd": 0.0001211
+        }
+      ],
+      "costUsd": 0.000181976,
+      "costEstimated": true
+    }
+  ]
+}

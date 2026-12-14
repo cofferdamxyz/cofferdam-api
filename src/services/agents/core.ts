@@ -88,6 +88,8 @@ export interface AgentPlace {
 
 export interface AgentView {
   id: string;
+  /** The template id the agent was made from (`coffy` is Coffy), or null. */
+  template: string | null;
   name: string;
   instruction: string;
   locale: string | null;
@@ -121,6 +123,8 @@ export interface CreateInput {
   stepCap: number;
   push: string | null;
   place?: AgentPlace | null;
+  /** The template id it was made from, kept plain; null or absent without one. */
+  template?: string | null;
 }
 
 export interface UpdateInput {
@@ -189,6 +193,7 @@ export class AgentCore {
     const now = this.deps.now();
     return {
       id: row.id,
+      template: row.template ?? null,
       name,
       instruction,
       locale: place.locale,
@@ -225,6 +230,7 @@ export class AgentCore {
       updatedAt: now,
       lastRunAt: null,
       placeSealed: await this.sealPlace(key, input.place),
+      template: input.template ?? null,
     };
     writeAgentRow(this.deps.sql, row);
     await this.deps.setAlarm(nextRunAt);

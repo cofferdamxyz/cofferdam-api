@@ -346,6 +346,16 @@ export interface Env {
   CHAT_HIRE_FLOOR?: string;
   /** `off` stops starting the everyday answer alongside the router; anything else keeps it on. */
   CHAT_EARLY_ANSWER?: string;
+  /**
+   * The chat's tool step (workspace decision 0134 rule 5 (b), phase 2): exactly `"on"` asks the router's `lookup`
+   * question and answers the person's questions about their own money, schedule and jobs through the read tools; any
+   * other value, or unset, keeps the chat as it was. No compatibility path for older app builds (question 10).
+   */
+  CHAT_TOOLS?: string;
+  /** The chat's tool step in Thinking (`chat-tool`); unset, DeepSeek V4.1 Flash 1214. */
+  CHAT_TOOL_MODEL?: string;
+  /** The chat's tool step in Ordinary (`chat-tool`'s `ordinary` variant); unset, Gemma 4 26B. */
+  CHAT_TOOL_ORDINARY_MODEL?: string;
   /** `POST /v1/chat`: a global brake, and per account after the gate passes. */
   CHAT_RL?: RateLimit;
   /** `POST /v1/chat`: a generous per-IP ceiling before the gate. */

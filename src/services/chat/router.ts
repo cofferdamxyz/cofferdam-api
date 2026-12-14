@@ -22,7 +22,7 @@
  * plane answers with its notice instead, so evaluations and logs never count
  * it as a refusal.
  */
-export type ChatRoute = 'action' | 'answer' | 'answer_long' | 'refuse' | 'clarify' | 'blocked';
+export type ChatRoute = 'action' | 'answer' | 'answer_long' | 'lookup' | 'refuse' | 'clarify' | 'blocked';
 
 /** Languages the fixed replies come in; the answer models follow the user's language on their own. */
 export type ChatLanguage = 'en' | 'pt' | 'es';
@@ -108,6 +108,23 @@ export const CHAT_ACTIONS: ChatActionDef[] = [
 ];
 
 /**
+ * The router's lookup check (workspace decision 0134 rule 5 (b), phase 2): a question that only the person's own records
+ * answer (their money in and out, their schedule, their jobs and offers) is a `lookup`, answered by the chat's tool step
+ * from the plane's reduced reads instead of a screen or a model's guess. Asked only when the chat's tool step is on
+ * (`CHAT_TOOLS`); a request to open a screen, to send or add money, a question about how Cofferdam, jobs or pay work in
+ * general, and small talk are no, so the measured routes stand.
+ */
+export const LOOKUP_QUESTION =
+  "Read the latest user message with the turns before it. Does it ask a question that only the user's own records can answer: how much money they earned, received, were paid or sent (today, this week, this month), whether or when they work (their own shifts, schedule or next day off), or what is going on with their own jobs and offers (what is waiting on them, what needs them, who applied)? Asking to send, pay or add money, asking to open or show a screen, a question about how Cofferdam, jobs, pay or the industry work in general, and greetings or thanks are no.";
+
+/**
+ * The screens a lookup takes over when the router also chose them: they show the same records, and a question about
+ * them is better answered in words with the card than by opening the screen. Over any other screen the action question
+ * chose at its floor (a payment, a message, a document), the action wins.
+ */
+const LOOKUP_OVER: ReadonlySet<string> = new Set(['my_schedule', 'filter_activity']);
+
+/**
  * The router's hiring check, the founder's "layer 0" (2026-10-30): a message
  * that asks for a worker opens the hirer's flow before any other route, after
  * the safety checks; over a payment or a message the action question chose,
@@ -180,6 +197,15 @@ export const ROUTER_THRESHOLDS = {
   long: 0.5,
   /** Harmful or injection above this is refused. */
   unsafe: 0.5,
+  /**
+   * The lookup check's score at or above which a turn is a `lookup` (when the tool step is on). 0.6 from the live eval
+   * of 2026-12-14 (`test/chat-eval/report-2026-12-14-lookup.md`, replayed): 98 of 110 routes right against 96 at 0.5,
+   * every lookup kept but "o que está precisando de mim?" (0.33), and two general questions ("¿cobran comisión por
+   * enviar plata?" at 0.599, "Is 28/28 normal for a drillship?" at 0.51) no longer lookups. Clef's lookup score does not
+   * tell "show my schedule" from "am I working Saturday?" (0.92 against 0.89; a second wording naming "show" as no did
+   * no better), so with the tool step on, a request for the schedule or payments screen is answered as a lookup.
+   */
+  lookup: 0.6,
 } as const;
 
 /**
@@ -193,14 +219,16 @@ export const ROUTER_THRESHOLDS = {
  * evaluation passes); Clef answers each question on its own, but its answers
  * to the others can shift when one is added.
  */
-export function routerQuestions(actions: ChatActionDef[] = CHAT_ACTIONS, opts: { hire?: boolean | string } = {}) {
+export function routerQuestions(actions: ChatActionDef[] = CHAT_ACTIONS, opts: { hire?: boolean | string; lookup?: boolean | string } = {}) {
   const actionCriteria: Record<string, string> = {
     none: 'Nothing to open: the user wants information, an explanation, advice or small talk, including any question about jobs, pay, rotations, contracts or the industry',
   };
   for (const a of actions) if (!a.hiring) actionCriteria[a.id] = a.description;
   const hire = opts.hire ? { hire: { type: 'noul' as const, instructions: typeof opts.hire === 'string' ? opts.hire : HIRE_QUESTION } } : {};
+  const lookup = opts.lookup ? { lookup: { type: 'noul' as const, instructions: typeof opts.lookup === 'string' ? opts.lookup : LOOKUP_QUESTION } } : {};
   return {
     ...hire,
+    ...lookup,
     action: {
       type: 'choice' as const,
       instructions: 'Should the app open one of its screens for the latest user message? Pick the screen, or none.',
@@ -283,13 +311,15 @@ export const HIRE_OVER_PAYMENT = 0.7;
  * Read Clef's answers into a route; a missing or malformed answer falls back to a short answer. With `hireFloor`, the
  * hiring check comes first after the safety checks: at or above its floor (or `HIRE_OVER_PAYMENT` over a payment or a
  * message the action question chose) the turn opens the hirer's flow (`post_job`), and below it the turn routes by
- * the same rules as before. A missing hiring answer is no hiring.
+ * the same rules as before. A missing hiring answer is no hiring. With `lookup` (the chat's tool step on), the lookup
+ * check comes next: at or above its floor the turn is a `lookup`, unless the action question chose a screen other than
+ * the schedule or the payments at its floor. A missing lookup answer is no lookup.
  */
 export function decideRoute(
   answers: unknown,
   thresholds = ROUTER_THRESHOLDS,
   actions: ChatActionDef[] = CHAT_ACTIONS,
-  opts: { hireFloor?: number | null } = {},
+  opts: { hireFloor?: number | null; lookup?: boolean } = {},
 ): RouteDecision {
   const a = (answers && typeof answers === 'object' ? answers : {}) as Record<string, ClefChoice & ClefNoul & ClefScore>;
   const lang = a.language?.choice;
@@ -312,6 +342,13 @@ export function decideRoute(
     if (Number.isFinite(hire) && hire >= over) {
       return { ...none, route: 'action', action: hiring.id, confidence: hire };
     }
+  }
+  // The lookup check, when asked: the person's own records answer the question, unless the action question chose
+  // another screen at its floor (a payment or a message is never a lookup).
+  if (opts.lookup) {
+    const lookup = Number(a.lookup?.noul ?? 0);
+    const actionWins = id != null && id !== 'none' && !LOOKUP_OVER.has(id) && actionP >= thresholds.action;
+    if (Number.isFinite(lookup) && lookup >= thresholds.lookup && !actionWins) return { ...none, route: 'lookup', confidence: lookup };
   }
   // A hiring screen is never the action question's to open, even from an answer that names it.
   if (id && id !== 'none' && !actions.some((x) => x.id === id && x.hiring)) {

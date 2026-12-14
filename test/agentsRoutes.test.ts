@@ -14,7 +14,9 @@ import { AgentCore, type ExecuteResult } from '../src/services/agents/core.js';
 import { agentKey } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
+  clearHubCoffy,
   hasHubAgent,
+  hubCoffy,
   listHubAgents,
   migrateAgentTables,
   migrateHubTables,
@@ -57,9 +59,11 @@ function memoryPorts(execute: () => Promise<ExecuteResult>): AgentPorts & { name
         migrateHubTables(sql);
         hub = {
           list: async () => listHubAgents(sql),
-          add: async (id, now, max) => addHubAgent(sql, id, now, max),
+          add: async (id, now, max, template) => addHubAgent(sql, id, now, max, template ?? null),
           has: async (id) => hasHubAgent(sql, id),
-          remove: async (id) => removeHubAgent(sql, id),
+          remove: async (id, dismiss) => removeHubAgent(sql, id, dismiss ?? false, issuedAt),
+          coffy: async () => hubCoffy(sql),
+          clearCoffy: async () => clearHubCoffy(sql),
           setRoutine: async (id, on, max) => setHubRoutine(sql, id, on, max),
         };
         hubs.set(r, hub);

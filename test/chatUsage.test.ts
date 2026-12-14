@@ -408,7 +408,7 @@ describe('runChat onTurn', () => {
     expect(seen[1]).toMatchObject({ route: 'refuse', model: null, tokensIn: null, tokensOut: null });
   });
 
-  it('does not fire on a failed turn', async () => {
+  it('fires once on a turn that fails after the router, with what it spent (the router; no model use was reported)', async () => {
     const seen: ChatTurnUsage[] = [];
     const events = await collect(
       runChat({
@@ -418,7 +418,8 @@ describe('runChat onTurn', () => {
       }),
     );
     expect(events[events.length - 1]!.type).toBe('error');
-    expect(seen).toEqual([]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ route: 'answer', tokensIn: null, tokensOut: null, router: { called: true } });
   });
 });
 

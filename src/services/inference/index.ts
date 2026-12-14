@@ -44,7 +44,8 @@ export type InferenceOp =
   | 'work-parse'
   | 'work-document'
   | 'work-job-profile'
-  | 'agent-run';
+  | 'agent-run'
+  | 'chat-tool';
 
 export type InferenceModelVar =
   | 'CHAT_ROUTER_MODEL'
@@ -64,7 +65,16 @@ export type InferenceModelVar =
   | 'WORK_DOCUMENT_MODEL'
   | 'WORK_DECIDE_MODEL'
   | 'WORK_JOB_PROFILE_MODEL'
-  | 'AGENT_RUN_MODEL';
+  | 'AGENT_RUN_MODEL'
+  | 'CHAT_TOOL_MODEL'
+  | 'CHAT_TOOL_ORDINARY_MODEL';
+
+/**
+ * A second model on the same op: the chat's tool step runs one op, `chat-tool`, on the user's tier (decision 0134 rule
+ * 5 (b)), DeepSeek in Thinking and Gemma in Ordinary. The variant's pin is the KV key `model:<op>:<variant>`, else its
+ * variable, else its default; the call keeps the op's tag, gateway and timeout.
+ */
+export type InferenceVariant = 'ordinary';
 
 export interface OpSpec {
   /** The model when neither KV nor the environment pins one. */
@@ -73,6 +83,8 @@ export interface OpSpec {
   envVar: InferenceModelVar;
   /** Until the model answers; for a stream, until it starts. */
   timeoutMs: number;
+  /** The op's other models, by variant (`chat-tool`'s Ordinary). */
+  variants?: Partial<Record<InferenceVariant, { model: string; envVar: InferenceModelVar }>>;
 }
 
 export const OPS: Record<InferenceOp, OpSpec> = {
@@ -152,6 +164,17 @@ export const OPS: Record<InferenceOp, OpSpec> = {
   // 1017 until Cloudflare aliases 1017 to 1214 on 2026-12-28. Not a document op, so it goes through the strict gateway,
   // whose DLP is the second shield on an instruction the person typed. The Thinking tier's window.
   'agent-run': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', envVar: 'AGENT_RUN_MODEL', timeoutMs: 45_000 },
+  // One step of the hosted chat's tool step on a `lookup` turn (workspace decision 0134 rule 5 (b), phase 2;
+  // `services/chat/run.ts`): the agents' loop with the person's read tools, on the user's tier. Thinking: DeepSeek V4.1
+  // Flash 1214 at low effort, as `agent-run`. Ordinary (the `ordinary` variant): Gemma 4 26B with its thinking off, on
+  // a restricted read step (at most two calls, the three `my_*` reads; question 5). Through the strict gateway, cache
+  // skipped and no log kept, like every chat op. A step waits less than an agent's: the person is waiting on the turn.
+  'chat-tool': {
+    model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
+    envVar: 'CHAT_TOOL_MODEL',
+    timeoutMs: 20_000,
+    variants: { ordinary: { model: '@cf/google/gemma-4-26b-a4b-it', envVar: 'CHAT_TOOL_ORDINARY_MODEL' } },
+  },
 };
 
 /**
@@ -254,12 +277,14 @@ export interface InferenceCall {
   signal?: AbortSignal;
   /** Overrides the op's timeout for this call (a first router attempt waits less, then retries). */
   timeoutMs?: number;
+  /** The op's variant model (`chat-tool`'s `ordinary`); absent or unknown to the op, its own model. */
+  variant?: InferenceVariant;
 }
 
 export interface Inference {
   run(op: InferenceOp, input: Record<string, unknown>, call?: InferenceCall): Promise<unknown>;
-  /** The model an op runs on now. */
-  model(op: InferenceOp): Promise<string>;
+  /** The model an op (or its variant) runs on now. */
+  model(op: InferenceOp, variant?: InferenceVariant): Promise<string>;
 }
 
 export class InferenceTimeout extends Error {
@@ -283,11 +308,12 @@ export function clearPinCache(): void {
   pinCache.clear();
 }
 
-export async function resolveModel(env: InferenceEnv, op: InferenceOp, now = Date.now()): Promise<string> {
+export async function resolveModel(env: InferenceEnv, op: InferenceOp, now = Date.now(), variant?: InferenceVariant): Promise<string> {
   const spec = OPS[op];
-  const fallback = env[spec.envVar] || spec.model;
+  const v = variant ? spec.variants?.[variant] : undefined;
+  const fallback = v ? env[v.envVar] || v.model : env[spec.envVar] || spec.model;
   if (!env.AI_PINS) return fallback;
-  const key = `model:${op}`;
+  const key = v ? `model:${op}:${variant}` : `model:${op}`;
   const hit = pinCache.get(key);
   if (hit && hit.until > now) return hit.model;
   let model = fallback;
@@ -322,13 +348,13 @@ export function createInference(env: InferenceEnv, opts: CreateInferenceOptions 
   const ai = opts.ai ?? env.AI;
   if (!ai) return null;
   const now = opts.now ?? Date.now;
-  const model = (op: InferenceOp) => resolveModel(env, op, now());
+  const model = (op: InferenceOp, variant?: InferenceVariant) => resolveModel(env, op, now(), variant);
   return {
     model,
     async run(op, input, call = {}) {
       const spec = OPS[op];
       const timeoutMs = call.timeoutMs ?? spec.timeoutMs;
-      const id = await model(op);
+      const id = await model(op, call.variant);
       const ctl = new AbortController();
       if (call.signal?.aborted) ctl.abort(call.signal.reason);
       else call.signal?.addEventListener('abort', () => ctl.abort(call.signal!.reason), { once: true });

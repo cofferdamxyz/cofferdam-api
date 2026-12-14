@@ -28,11 +28,17 @@
  * away for the last step; the step cap (the plan's) ends the run as `needs_you`, or `tool_failed` with the plane's
  * own line (`STEP_CAP_FAILED_LINE`) when the run's reads all failed and none succeeded. The text of the instruction, the
  * answer and every tool result never reach a log.
+ *
+ * The same loop runs the hosted chat's tool step (workspace decision 0134 rule 5 (b), phase 2; `services/chat/run.ts`):
+ * the op `chat-tool` (and its `ordinary` variant) instead of `agent-run`, the chat's own system prompt and turns in
+ * place of the instruction, a cap on the run's tool calls (Gemma's restricted read step: two) and a last step with the
+ * tools off, so a turn always ends in an answer rather than a pause. The outcome carries the whole answer (`text`)
+ * beside the card the chat does not show.
  */
 
 import type { ToolDescriptor, ToolResult } from '../../tools/types.js';
 import { MICRO_USD_PER_NEURON } from '../chatUsageStore.js';
-import { MODEL_PRICES, modelCostMicroUsd, type Inference } from '../inference/index.js';
+import { MODEL_PRICES, modelCostMicroUsd, type Inference, type InferenceVariant } from '../inference/index.js';
 import { buildRunCard, isCardDocument, RUN_CARD_LIMITS, type AgentRunCard, type RunAsk, type RunReason, type RunStatus, type RunTrigger } from './card.js';
 import { capResult, LoopGuard, TurnBudget } from './guards.js';
 import type { MeterRefusal } from './meter.js';
@@ -158,6 +164,10 @@ export interface AgentCodeTool {
 
 export interface AgentRunDeps {
   inference: Pick<Inference, 'run' | 'model'>;
+  /** The op each step runs on: `agent-run` (default), or `chat-tool` for the chat's tool step. */
+  op?: 'agent-run' | 'chat-tool';
+  /** The op's variant model (`chat-tool`'s `ordinary`: Gemma, never Code Mode). */
+  variant?: InferenceVariant;
   tools: AgentTools;
   now(): number;
   log(fields: Record<string, unknown>): void;
@@ -175,6 +185,18 @@ export interface AgentRunInput extends AgentPlace {
   background: boolean;
   stepCap: number;
   trigger: RunTrigger;
+  /** The system prompt from the tools offered, in place of `agentSystem` (the chat's own). */
+  system?(offered: Pick<ToolDescriptor, 'name' | 'title'>[]): string;
+  /** The turns the model reads in place of the instruction (the chat's conversation, the latest last). */
+  conversation?: { role: 'user' | 'assistant'; content: string }[];
+  /** The most tool calls the whole run may make; past it the tools are off and the model answers. */
+  maxCalls?: number;
+  /** The last step runs with the tools off, so the run ends with an answer, never at the step cap. */
+  answerLast?: boolean;
+  /** The model's reasoning fields in place of `reasoning_effort: 'low'` (Gemma's thinking off). */
+  params?: Record<string, unknown>;
+  /** The most a step may write (default `AGENT_MAX_TOKENS`). */
+  maxTokens?: number;
 }
 
 export interface AgentRunUsage {
@@ -194,6 +216,8 @@ export interface AgentRunUsage {
 export interface AgentRunOutcome {
   card: AgentRunCard;
   usage: AgentRunUsage;
+  /** The whole answer, before the card cuts it into lines (the chat's tool step streams it). */
+  text: string;
 }
 
 interface ToolCallOut {
@@ -322,7 +346,9 @@ export function codeToolResult(r: CodeRunReport): ToolResult {
  * that threw had already used.
  */
 export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: AgentRunUsage): Promise<AgentRunOutcome> {
-  const model = await deps.inference.model('agent-run');
+  const op = deps.op ?? 'agent-run';
+  const variant = deps.variant;
+  const model = await (variant ? deps.inference.model(op, variant) : deps.inference.model(op));
   // Code Mode (0134 rule 4): one function, `cofferdam_code`, in place of the direct reads; never for a Gemma model.
   const code = deps.tools.code && !isGemmaModel(model) ? deps.tools.code : null;
   const offered = code ? [] : deps.tools.list().filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL);
@@ -338,13 +364,16 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   const cards: Record<string, unknown>[] = [];
   const tally = { ok: 0, failed: 0, refused: 0 };
   const defs = code ? [code.def(), FINISH_DEF] : [...toolDefs(offered), FINISH_DEF];
+  const capabilities = code ? code.offered() : offered;
   const messages: Msg[] = [
-    { role: 'system', content: agentSystem(input, deps.now(), code ? code.offered() : offered) },
-    { role: 'user', content: input.instruction },
+    { role: 'system', content: input.system ? input.system(capabilities) : agentSystem(input, deps.now(), capabilities) },
+    ...(input.conversation?.length ? input.conversation.map((m) => ({ role: m.role, content: m.content })) : [{ role: 'user', content: input.instruction }]),
   ];
+  let made = 0;
   const finish = (text: string, status: RunStatus, reason: RunReason | null = null) => ({
     card: buildRunCard({ agentId: input.agentId, title: input.name, text, status, reason, asks, cards, trigger: input.trigger, at: deps.now() }),
     usage,
+    text,
   });
   /** The run's end on an ordinary answer: honest about what happened to its tool calls. */
   const answered = (text: string) => {
@@ -362,7 +391,8 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   for (let step = 0; step < input.stepCap; step++) {
     const nudge = budget.check(deps.now());
     if (nudge) messages.push({ role: 'user', content: nudge.note });
-    const toolsOff = nudge?.kind === 'stop';
+    const toolsOff =
+      nudge?.kind === 'stop' || (input.answerLast === true && step === input.stepCap - 1) || (input.maxCalls != null && made >= input.maxCalls);
     if (step > 0 && deps.reserveStep) {
       const held = await deps.reserveStep(usage.microUsd ?? 0, estimateInputTokens(messages, toolsOff ? [] : defs));
       if (!held.ok) {
@@ -370,12 +400,13 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
         return finish(lastSaid(), reason === 'model_failed' ? 'failed' : 'skipped', reason);
       }
     }
-    const res = await deps.inference.run('agent-run', {
+    const body = {
       messages,
       ...(toolsOff ? {} : { tools: defs }),
-      max_completion_tokens: AGENT_MAX_TOKENS,
-      reasoning_effort: 'low',
-    });
+      max_completion_tokens: input.maxTokens ?? AGENT_MAX_TOKENS,
+      ...(input.params ?? { reasoning_effort: 'low' }),
+    };
+    const res = await (variant ? deps.inference.run(op, body, { variant }) : deps.inference.run(op, body));
     const u = usageOf(res);
     usage.calls += 1;
     usage.tokensIn += u.in;
@@ -406,6 +437,8 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     const planned: Planned[] = calls.map((call, i) => {
       if (call.name === FINISH_TOOL) return { call, run: false, reply: 'Refused: finish takes a known outcome, "cant_do" or "nothing_new", and ends the run alone.' };
       if (i >= MAX_CALLS_PER_STEP) return { call, run: false, reply: 'Refused: too many tool calls in one step.' };
+      if (input.maxCalls != null && made >= input.maxCalls) return { call, run: false, reply: 'Refused: this turn may make no more tool calls. Answer with what you have.' };
+      made += 1;
       const looping = loop.check(call.name, call.args);
       if (looping) return { call, run: false, reply: looping };
       // One code run counts as one call of the step; its inner calls are the run budget's. One run a step at most.

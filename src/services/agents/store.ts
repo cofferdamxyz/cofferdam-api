@@ -6,12 +6,16 @@
  * other objects keep it: the classes import `cloudflare:workers` and hold no SQL; the tests run this on `node:sqlite`.
  *
  * `AgentHubDO`, one per account root (and one named `plane:global`): the agent list (ids, when made, whether its
- * routine is on; never a name or an instruction) against the plan's caps, and the run reservations.
+ * routine is on, the template it came from; never a name or an instruction) against the plan's caps, the run
+ * reservations, and whether the person deleted Coffy (decision 0135: the app makes Coffy only while `hubCoffy` says
+ * `absent`). `template` came after `v13-agents` was deployed, so `migrateHubTables` adds it to a table made before it;
+ * an agent made before it reads as made from no template.
  *
  * `AgentDO`, one per agent, named `<root>:<id>`: the agent's one row (its name, instruction and place, the person's
  * locale and time zone, sealed; its routine, the next run, the failures in a row, the step cap, the phone's sealed push
- * address) and its last `RESULTS_KEPT` results, each card sealed. `place_sealed` came after `v13-agents` was deployed,
- * so `migrateAgentTables` adds it to a table made before it.
+ * address, the template id it came from, plain: a fixed id, never the person's) and its last `RESULTS_KEPT` results,
+ * each card sealed. `place_sealed` and `template` came after `v13-agents` was deployed, so `migrateAgentTables` adds
+ * them to a table made before them.
  */
 
 import { RESERVATION_TTL_MS } from './meter.js';
@@ -30,7 +34,17 @@ export function migrateHubTables(sql: AgentSql): void {
     `CREATE TABLE IF NOT EXISTS agents (
        id TEXT PRIMARY KEY,
        created_at INTEGER NOT NULL,
-       routine_on INTEGER NOT NULL DEFAULT 0
+       routine_on INTEGER NOT NULL DEFAULT 0,
+       template TEXT
+     )`,
+  );
+  const cols = sql.exec('PRAGMA table_info(agents)').toArray().map((r) => String(r.name));
+  if (!cols.includes('template')) sql.exec('ALTER TABLE agents ADD COLUMN template TEXT');
+  // One row per mark the hub keeps; today only `coffy_dismissed` (the person deleted Coffy).
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS marks (
+       key TEXT PRIMARY KEY,
+       at INTEGER NOT NULL
      )`,
   );
   sql.exec(
@@ -48,31 +62,75 @@ export interface HubAgent {
   id: string;
   createdAt: number;
   routineOn: boolean;
+  /** The template id the agent was made from, or null (made from scratch, or before templates were kept). */
+  template: string | null;
 }
+
+/** The template that makes Coffy (`templates.ts`). */
+export const COFFY_TEMPLATE = 'coffy';
+const COFFY_DISMISSED = 'coffy_dismissed';
+
+/** Whether an agent made from template `coffy` exists, was made and deleted by the person, or never was. */
+export type CoffyState = 'present' | 'dismissed' | 'absent';
 
 export function listHubAgents(sql: AgentSql): HubAgent[] {
   return sql
-    .exec('SELECT id, created_at, routine_on FROM agents ORDER BY created_at, id')
+    .exec('SELECT id, created_at, routine_on, template FROM agents ORDER BY created_at, id')
     .toArray()
-    .map((r) => ({ id: String(r.id), createdAt: Number(r.created_at), routineOn: Number(r.routine_on) === 1 }));
+    .map((r) => ({
+      id: String(r.id),
+      createdAt: Number(r.created_at),
+      routineOn: Number(r.routine_on) === 1,
+      template: r.template == null ? null : String(r.template),
+    }));
 }
 
-/** Adds an agent unless the hub already holds `max`. */
-export function addHubAgent(sql: AgentSql, id: string, now: number, max: number): 'ok' | 'agent_limit' {
+/** What `addHubAgent` answers: added, the hub is full, or (template `coffy`) the Coffy the hub already holds. */
+export type HubAddResult = 'ok' | 'agent_limit' | { existing: string };
+
+/**
+ * Adds an agent unless the hub already holds `max`. One Coffy per hub: adding from template `coffy` while one is present
+ * adds nothing and answers its id, in the hub's single thread, so two phones racing to make Coffy make one.
+ */
+export function addHubAgent(sql: AgentSql, id: string, now: number, max: number, template: string | null = null): HubAddResult {
+  if (template === COFFY_TEMPLATE) {
+    const present = sql.exec('SELECT id FROM agents WHERE template = ? ORDER BY created_at, id LIMIT 1', COFFY_TEMPLATE).toArray()[0];
+    if (present) return { existing: String(present.id) };
+  }
   const n = Number(sql.exec('SELECT COUNT(*) AS n FROM agents').toArray()[0]?.n ?? 0);
   if (n >= max) return 'agent_limit';
-  sql.exec('INSERT INTO agents (id, created_at, routine_on) VALUES (?, ?, 0)', id, now);
+  sql.exec('INSERT INTO agents (id, created_at, routine_on, template) VALUES (?, ?, 0, ?)', id, now, template);
   return 'ok';
+}
+
+/** `present` wins over a dismissal: a Coffy made again from the templates is Coffy. */
+export function hubCoffy(sql: AgentSql): CoffyState {
+  if (sql.exec('SELECT 1 FROM agents WHERE template = ? LIMIT 1', COFFY_TEMPLATE).toArray().length > 0) return 'present';
+  if (sql.exec('SELECT 1 FROM marks WHERE key = ?', COFFY_DISMISSED).toArray().length > 0) return 'dismissed';
+  return 'absent';
+}
+
+/** Forget this account: the hub keeps no dismissal, so a fresh start gets Coffy again. */
+export function clearHubCoffy(sql: AgentSql): void {
+  sql.exec('DELETE FROM marks WHERE key = ?', COFFY_DISMISSED);
 }
 
 export function hasHubAgent(sql: AgentSql, id: string): boolean {
   return sql.exec('SELECT 1 FROM agents WHERE id = ?', id).toArray().length > 0;
 }
 
-export function removeHubAgent(sql: AgentSql, id: string): boolean {
-  const had = hasHubAgent(sql, id);
+/**
+ * Removes an agent. `dismiss` is the person's delete (`DELETE /v1/agents/:id`): removing an agent made from template
+ * `coffy` then records the dismissal. A create rolled back, or Forget, removes without one.
+ */
+export function removeHubAgent(sql: AgentSql, id: string, dismiss = false, now = Date.now()): boolean {
+  const r = sql.exec('SELECT template FROM agents WHERE id = ?', id).toArray()[0];
+  if (!r) return false;
   sql.exec('DELETE FROM agents WHERE id = ?', id);
-  return had;
+  if (dismiss && r.template === COFFY_TEMPLATE) {
+    sql.exec('INSERT INTO marks (key, at) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET at = excluded.at', COFFY_DISMISSED, now);
+  }
+  return true;
 }
 
 /** Turns an agent's routine on, unless that would pass `max` routines on; off always succeeds. */
@@ -130,11 +188,13 @@ export function migrateAgentTables(sql: AgentSql): void {
        created_at INTEGER NOT NULL,
        updated_at INTEGER NOT NULL,
        last_run_at INTEGER,
-       place_sealed TEXT
+       place_sealed TEXT,
+       template TEXT
      )`,
   );
   const cols = sql.exec('PRAGMA table_info(agent)').toArray().map((r) => String(r.name));
   if (!cols.includes('place_sealed')) sql.exec('ALTER TABLE agent ADD COLUMN place_sealed TEXT');
+  if (!cols.includes('template')) sql.exec('ALTER TABLE agent ADD COLUMN template TEXT');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS results (
        seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,6 +225,8 @@ export interface AgentRow {
   lastRunAt: number | null;
   /** JSON of `{ locale, zone }`, sealed; null when the phone never sent them. */
   placeSealed: string | null;
+  /** The template id the agent was made from, plain (a fixed id, never the person's); null without one. */
+  template?: string | null;
 }
 
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
@@ -188,19 +250,20 @@ export function readAgentRow(sql: AgentSql): AgentRow | null {
     updatedAt: Number(r.updated_at),
     lastRunAt: numOrNull(r.last_run_at),
     placeSealed: strOrNull(r.place_sealed),
+    template: strOrNull(r.template),
   };
 }
 
 export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
   sql.exec(
-    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed, template)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (one) DO UPDATE SET
        id = excluded.id, owner = excluded.owner, name_sealed = excluded.name_sealed,
        instruction_sealed = excluded.instruction_sealed, routine = excluded.routine, next_run_at = excluded.next_run_at,
        failures = excluded.failures, step_cap = excluded.step_cap, push = excluded.push,
        running_since = excluded.running_since, created_at = excluded.created_at, updated_at = excluded.updated_at,
-       last_run_at = excluded.last_run_at, place_sealed = excluded.place_sealed`,
+       last_run_at = excluded.last_run_at, place_sealed = excluded.place_sealed, template = excluded.template`,
     row.id,
     row.owner,
     row.nameSealed,
@@ -215,6 +278,7 @@ export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
     row.updatedAt,
     row.lastRunAt,
     row.placeSealed ?? null,
+    row.template ?? null,
   );
 }
 

@@ -191,6 +191,9 @@
     // action question chose a payment or a message (`HIRE_OVER_PAYMENT`). Set on
     // 2026-10-31, once the app had the action; remove the line to stop asking.
     "CHAT_HIRE_FLOOR": "0.5",
+    // The chat's tool step (workspace decision 0134 rule 5 (b), phase 2): "on" routes questions about the person's
+    // own money, schedule and jobs to the read tools (`lookup`). Off until the founder turns it on.
+    "CHAT_TOOLS": "off",
     // Global brake: the most the plane spends on hosted AI (chat and, once
     // built, cloud document extraction) in a UTC month, in US dollars, as the
     // usage meter estimates it (founder, 2026-10-20). Remove for no brake.
