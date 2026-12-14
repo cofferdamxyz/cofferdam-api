@@ -830,6 +830,19 @@ export interface Env {
   /** One step of an agent's run (`services/agents/run.ts`); unset, DeepSeek V4.1 Flash, today's Thinking model. */
   AGENT_RUN_MODEL?: string;
 
+  // ── Code Mode (workspace decision 0134 rule 4; src/codemode/) ──
+  /**
+   * Which ops' models write code against `cofferdam.*` instead of calling the direct tools: `"off"` (or unset) or a
+   * comma list of ops (`"agent-run"`, `"agent-run,chat-tool"`). Only the ops in `CODEMODE_OPS` count, and a Gemma
+   * model is never on it whatever the list says. Off, every tool call still passes the layer as one direct call.
+   */
+  CODEMODE?: string;
+  /**
+   * The Worker Loader binding Code Mode's sandbox runs in (`worker_loaders` in `wrangler.jsonc`): a Dynamic Worker with
+   * no network, no binding and an empty env per run. Unbound, every op falls back to the direct tools.
+   */
+  LOADER?: WorkerLoader;
+
   // ── Durable Object namespaces (provisioned in later sessions) ───
   // SESSION_DO: DurableObjectNamespace;
 }

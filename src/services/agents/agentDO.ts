@@ -9,9 +9,10 @@
  * With `AGENTS_ENABLED` off it runs nothing, its alarm included, which looks again every fifteen minutes.
  */
 
-import { DurableObject } from 'cloudflare:workers';
+import { DurableObject, RpcTarget } from 'cloudflare:workers';
 
 import type { Env } from '../../env.js';
+import { codeModeOn } from '../../codemode/layer.js';
 import { envNotifier } from '../notify.js';
 import type { RunTrigger } from './card.js';
 import { AgentCore, type CreateInput, type UpdateInput } from './core.js';
@@ -50,7 +51,9 @@ export class AgentDO extends DurableObject<Env> {
         if (at == null) await this.ctx.storage.deleteAlarm();
         else await this.ctx.storage.setAlarm(at);
       },
-      execute: (input) => envExecutor(this.env, owner, id, (p) => this.ctx.waitUntil(p), log)(input),
+      // The runtime's RpcTarget for Code Mode's dispatcher, read only when the op is on (0134 rule 4).
+      execute: (input) =>
+        envExecutor(this.env, owner, id, (p) => this.ctx.waitUntil(p), log, codeModeOn(this.env, 'agent-run') ? RpcTarget : null)(input),
       routineOff: async () => {
         if (!this.env.AGENT_HUB_DO || !owner) return;
         await this.env.AGENT_HUB_DO.getByName(owner).setRoutine(id, false, planFor(owner).maxRoutines);

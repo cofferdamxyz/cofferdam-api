@@ -424,7 +424,7 @@ describe('routine outcomes', () => {
     expect(await h.core.get()).toMatchObject({ failures: 0 });
   });
 
-  it('counts cant_do and tool_failed toward the streak without a push; nothing_new resets it without a push; done pushes', async () => {
+  it('counts tool_failed toward the streak but never cant_do, without a push; nothing_new resets it without a push; done pushes', async () => {
     let now = Date.UTC(2026, 11, 13, 11);
     const statuses: RunStatus[] = ['cant_do', 'tool_failed', 'nothing_new', 'done'];
     let n = 0;
@@ -437,7 +437,8 @@ describe('routine outcomes', () => {
       await h.core.alarm();
       failures.push(((await h.core.get()) as { failures: number }).failures);
     }
-    expect(failures).toEqual([1, 2, 0, 0]);
+    // cant_do is the model's choice, which injected text could steer: it leaves the count as it was (core.ts).
+    expect(failures).toEqual([0, 1, 0, 0]);
     expect(h.pushes).toEqual([`${PUSH}:a1`]);
     expect(seen[0]).toMatchObject({ zone: 'America/Sao_Paulo', background: true });
   });

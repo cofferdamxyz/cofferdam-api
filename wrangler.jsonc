@@ -82,6 +82,12 @@
     // needs the secret AGENT_KEY (503 agent_key_unprovisioned without it) and the migration v13-agents. On since
     // 2026-12-14 (the founder); "false" again stops every run and alarm (an alarm then retries every 15 minutes).
     "AGENTS_ENABLED": "true",
+    // Code Mode (workspace decision 0134 rule 4; src/codemode/): the ops whose model writes code against
+    // cofferdam.* in the LOADER sandbox, "off" or a comma list ("agent-run,chat-tool"). The layer sits under every
+    // agent call from the start (the founder, 2026-12-14); the model writes code only for the ops listed. Off since
+    // the eval of 2026-12-14 (decision 0134 rule 9: code 39/40 at +10% a run vs direct 40/40); turn it on when the
+    // tools grow and the code arm is at least as correct and no dearer. A Gemma model is never on it.
+    "CODEMODE": "off",
     "KYC_ENFORCEMENT": "false",
     // App Integrity (workspace decisions 0078 and 0080 step 2;
     // src/routes/integrity.ts): off. INTEGRITY_IOS_APP_IDS,
@@ -305,6 +311,10 @@
   // sends every call through the strict AI Gateway once it exists, and
   // AI_GATEWAY_DOCUMENTS_ID the whole-CV parse through the documents one.
   "ai": { "binding": "AI" },
+
+  // Code Mode's sandbox (workspace decision 0134 rule 4; src/codemode/runner.ts): Dynamic Workers loaded per run
+  // with globalOutbound null, an empty env and CPU and subrequest limits. No other binding reaches them.
+  "worker_loaders": [{ "binding": "LOADER" }],
 
   "migrations": [
     { "tag": "v1-bind-bundles", "new_sqlite_classes": ["BindBundleDO"] },

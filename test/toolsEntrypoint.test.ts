@@ -35,9 +35,9 @@ describe('ToolsEntrypoint', () => {
 
   it('lists the anonymous tools to an anonymous claim and none to a claim it cannot resolve', () => {
     const e = entrypoint();
-    expect(e.listTools({ kind: 'anonymous' }).map((t) => t.name)).toEqual(['draft_job', 'explain']);
-    expect(e.listTools({ kind: 'token', token: 'eyJ…' })).toEqual([]);
-    expect(e.listTools({ kind: 'person', personId: 'p', scopes: ['read', 'draft'], companyAnchor: 'x' })).toEqual([]);
+    expect(e.listTools({ kind: 'anonymous' }).tools.map((t) => t.name)).toEqual(['draft_job', 'explain']);
+    expect(e.listTools({ kind: 'token', token: 'eyJ…' }).tools).toEqual([]);
+    expect(e.listTools({ kind: 'person', personId: 'p', scopes: ['read', 'draft'], companyAnchor: 'x' }).tools).toEqual([]);
   });
 
   it('answers grant_unverified to a token, so no signed-in tool runs on the connector’s word', async () => {

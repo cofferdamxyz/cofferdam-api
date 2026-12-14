@@ -8,8 +8,8 @@
  *
  * AES-256-GCM under a key derived from the secret `AGENT_KEY` with HKDF-SHA-256, a fresh 96-bit IV per seal, and the
  * agent's own name on the Durable Object (`<root>:<id>`) plus the field as additional data, so a blob copied to
- * another agent or field does not open. Unset or shorter than 32 characters, there is no key and the routes answer
- * `503 agent_key_unprovisioned`.
+ * another agent or field does not open. Unset, shorter than 32 characters or a malformed key ring, there is no key and
+ * the routes answer `503 agent_key_unprovisioned`.
  *
  * Key ids, so the secret can rotate (the agents review of 2026-12-14, risk 10; every key rotates at launch):
  *  - A blob is `v2.<kid>.<base64url(iv | ciphertext)>`, `kid` a whole number from 1 to 999. A `v1.` blob, written
@@ -76,13 +76,26 @@ export interface AgentKeyring {
 export type SealKey = CryptoKey | AgentKeyring;
 
 const RING_ENTRY = /^([1-9][0-9]{0,2})=(.+)$/s;
+/** A part shaped like a ring entry, whatever its id or length: `<digits>=…`. */
+const RING_LIKE = /^\s*[0-9]+\s*=/;
 
-/** The secret's entries: a ring `<kid>=<secret>,…` when every part reads as one, else the whole secret as key 1. */
+/**
+ * The secret's entries: a ring `<kid>=<secret>,…` when every part reads as one, else the whole secret as key 1.
+ *
+ * A secret with any part shaped like a ring entry (`<digits>=…`) is read as a ring and nothing else: one bad entry (a
+ * short secret, an id of 0 or past 999, a repeated id, an empty part from a stray comma) refuses the whole secret, so
+ * the routes answer `503 agent_key_unprovisioned`. It is never read as one long secret named key 1: that key would
+ * seal new blobs under a guess and fail to open every blob sealed under the real key 1. A passphrase with a comma and
+ * no `<digits>=` part is still one secret.
+ */
 export function parseAgentSecret(secret: string | undefined): { kid: number; secret: string }[] | null {
   if (!secret) return null;
   const parts = secret.split(',');
   const ring = parts.map((p) => RING_ENTRY.exec(p.trim()));
-  if (ring.every((m) => (m?.[2]?.length ?? 0) >= AGENT_KEY_MIN_CHARS)) {
+  const ringLike = parts.some((p) => RING_LIKE.test(p));
+  const valid = ring.every((m) => (m?.[2]?.length ?? 0) >= AGENT_KEY_MIN_CHARS);
+  if (ringLike && !valid) return null;
+  if (valid) {
     const out: { kid: number; secret: string }[] = [];
     for (const m of ring) {
       const kid = Number(m?.[1]);
@@ -94,7 +107,7 @@ export function parseAgentSecret(secret: string | undefined): { kid: number; sec
   return secret.length >= AGENT_KEY_MIN_CHARS ? [{ kid: 1, secret }] : null;
 }
 
-/** The key ring from the secret, or null when it is unset, too short or a malformed ring. */
+/** The key ring from the secret, or null when it is unset, too short or a malformed ring (never a guessed key 1). */
 export function agentKeyring(secret: string | undefined): Promise<AgentKeyring> | null {
   const entries = parseAgentSecret(secret);
   if (!entries) return null;

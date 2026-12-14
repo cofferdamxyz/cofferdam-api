@@ -30,7 +30,7 @@ import { createRunMeter, estimateRunMicroUsd, runDelta, type ReservationPort } f
 import { AGENT_PLANS } from '../src/services/agents/plans.js';
 import { decide } from '../src/services/agents/policy.js';
 import { alarmDecision, checkRoutine, MAX_FAILURES, MISSED_GRACE_MS, nextRun, parseCron, RoutineError } from '../src/services/agents/routine.js';
-import { runAgent, type AgentRunUsage, type AgentTools } from '../src/services/agents/run.js';
+import { runAgent, STEP_CAP_FAILED_LINE, type AgentRunUsage, type AgentTools } from '../src/services/agents/run.js';
 import { agentKey, open, seal, sealContext } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
@@ -191,14 +191,15 @@ describe('routines', () => {
 });
 
 describe('the gateway’s policy', () => {
-  it('runs offered reads, asks for writes, never writes in the background, and blocks an unknown tool', () => {
-    expect(decide({ mark: 'read', background: false })).toBe('allow');
-    expect(decide({ mark: 'read', background: true })).toBe('allow');
-    expect(decide({ mark: 'draft', background: false })).toBe('ask');
-    expect(decide({ mark: 'draft', background: true })).toBe('block');
-    expect(decide({ mark: null, background: false })).toBe('block');
-    expect(decide({ mark: null, background: true })).toBe('block');
+  it('runs offered reads, asks for offered writes, never writes in the background, and blocks an unknown or unoffered tool', () => {
+    expect(decide({ mark: 'read', background: false, offered: true })).toBe('allow');
+    expect(decide({ mark: 'read', background: true, offered: true })).toBe('allow');
+    expect(decide({ mark: 'draft', background: false, offered: true })).toBe('ask');
+    expect(decide({ mark: 'draft', background: true, offered: true })).toBe('block');
+    expect(decide({ mark: null, background: false, offered: true })).toBe('block');
+    expect(decide({ mark: null, background: true, offered: true })).toBe('block');
     expect(decide({ mark: 'read', background: false, offered: false })).toBe('block');
+    expect(decide({ mark: 'draft', background: false, offered: false })).toBe('block');
   });
 });
 
@@ -338,6 +339,31 @@ describe('a run', () => {
     const out = await runAgent({ inference, tools: fakeTools(), now: () => 0, log: () => {} }, input({ stepCap: 2 }));
     expect(out.card).toMatchObject({ status: 'needs_you', reason: 'step_cap', lines: ['Looking.'] });
     expect(out.usage.calls).toBe(2);
+  });
+
+  it('ends tool_failed with the plane’s line at the step cap when every read failed', async () => {
+    const tools = fakeTools();
+    tools.call = async () => ({ status: 'error', content: [{ type: 'text', text: 'The tool failed.' }], isError: true, error: 'unavailable', card: null });
+    const inference = fakeInference([
+      { content: 'Retrying.', calls: [{ name: 'explain', args: { n: 1 } }] },
+      { content: 'Retrying.', calls: [{ name: 'explain', args: { n: 2 } }] },
+    ]);
+    const out = await runAgent({ inference, tools, now: () => 0, log: () => {} }, input({ stepCap: 2 }));
+    expect(out.card).toMatchObject({ status: 'tool_failed', reason: 'tool_failed', lines: [STEP_CAP_FAILED_LINE] });
+  });
+
+  it('still pauses at the step cap when one read succeeded beside a failed one', async () => {
+    const tools = fakeTools();
+    const ok = fakeTools();
+    let n = 0;
+    tools.call = async (name, args) =>
+      n++ === 0 ? { status: 'error', content: [{ type: 'text', text: 'The tool failed.' }], isError: true, error: 'unavailable', card: null } : ok.call(name, args);
+    const inference = fakeInference([
+      { content: 'Looking.', calls: [{ name: 'explain', args: { n: 1 } }] },
+      { content: 'Looking.', calls: [{ name: 'explain', args: { n: 2 } }] },
+    ]);
+    const out = await runAgent({ inference, tools, now: () => 0, log: () => {} }, input({ stepCap: 2 }));
+    expect(out.card).toMatchObject({ status: 'needs_you', reason: 'step_cap' });
   });
 
   it('takes the tools away past five minutes', async () => {
@@ -636,6 +662,35 @@ describe('an agent', () => {
     expect(h.logs).toContainEqual({ event: 'agent_routine_off', reason: 'failures' });
     // Turning it on again starts the count afresh.
     expect(await h.core.update({ routine: daily })).toMatchObject({ failures: 0, routine: { enabled: true } });
+  });
+
+  it('never turns a routine off for cant_do, which injected text could cause, and leaves the count as it was', async () => {
+    let now = Date.UTC(2026, 11, 1, 12);
+    let status: 'cant_do' | 'tool_failed' = 'tool_failed';
+    const h = await makeCore({
+      now: () => now,
+      execute: async () => ({ ok: true, card: buildRunCard({ agentId: 'a1', title: 'Jobs', text: 'x', status, trigger: 'routine', at: 0 }) }),
+    });
+    await h.core.create({ id: 'a1', owner: ROOT, name: 'Jobs', instruction: 'x', routine: daily, stepCap: 3, push: null });
+    for (let i = 0; i < 3; i++) {
+      now = h.alarms.at(-1)!;
+      await h.core.alarm();
+    }
+    expect(await h.core.get()).toMatchObject({ failures: 3 });
+    status = 'cant_do';
+    for (let i = 0; i < MAX_FAILURES * 2; i++) {
+      now = h.alarms.at(-1)!;
+      await h.core.alarm();
+    }
+    expect(await h.core.get()).toMatchObject({ failures: 3, routine: { enabled: true } });
+    expect(h.routineOff()).toBe(0);
+    status = 'tool_failed';
+    for (let i = 3; i < MAX_FAILURES; i++) {
+      now = h.alarms.at(-1)!;
+      await h.core.alarm();
+    }
+    expect(await h.core.get()).toMatchObject({ failures: MAX_FAILURES, routine: { enabled: false } });
+    expect(h.routineOff()).toBe(1);
   });
 
   it('frees a run that crashed after the lease', async () => {

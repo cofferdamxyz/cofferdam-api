@@ -10,10 +10,12 @@
  *  - A routine's run that the alarm reaches more than ten minutes late is skipped and recorded `skipped` (`missed`);
  *    the next run is planned after now either way, never caught up.
  *  - A routine's run that meets a run already going (Run now) is recorded `skipped` (`busy`) and counts nothing.
- *  - A routine's run that fails, is refused (`cant_do`) or finds its tools failing (`tool_failed`) counts toward
- *    `MAX_FAILURES`; the tenth in a row turns the routine off. A meter refusal is recorded `skipped` and counts
- *    nothing: the allowance comes back at the month's turn. `done`, `needs_you` and `nothing_new` start the count
- *    afresh.
+ *  - A routine's run that fails (`failed`) or finds its tools failing (`tool_failed`) counts toward `MAX_FAILURES`;
+ *    the tenth in a row turns the routine off. A run the model ends `cant_do` counts nothing and leaves the count as
+ *    it was: the model chooses `cant_do`, and text a tool returned (a job's description, a counterparty's words) could
+ *    talk it into that, so a refusal never switches a routine off. Such a routine still runs at most as often as its
+ *    plan allows, each run metered. A meter refusal is recorded `skipped` and counts nothing: the allowance comes back
+ *    at the month's turn. `done`, `needs_you` and `nothing_new` start the count afresh.
  *  - A run whose agent was deleted while it ran keeps nothing and writes nothing, so a deleted routine stays gone.
  *  - A routine run that is `done` or `needs_you` pushes `agent_result` to the phone's sealed address when it gave one;
  *    `nothing_new`, a refusal, a failure and a skip push nothing. The push carries the kind and the agent's id, never
@@ -55,8 +57,10 @@ export interface ExecuteInput {
   locale?: string | null;
 }
 
-/** Routine statuses that count toward the failure streak. */
-const FAILING: readonly RunStatus[] = ['failed', 'cant_do', 'tool_failed'];
+/** Routine statuses that count toward the failure streak: real failures only, never the model's own `cant_do`. */
+const FAILING: readonly RunStatus[] = ['failed', 'tool_failed'];
+/** Routine statuses that neither count toward the streak nor end it. */
+const NEUTRAL: readonly RunStatus[] = ['cant_do'];
 /** Routine statuses worth a push. */
 const PUSHED: readonly RunStatus[] = ['done', 'needs_you'];
 
@@ -336,7 +340,8 @@ export class AgentCore {
     // A refused manual run is the route's answer, not a result; a routine's is kept so the person sees why.
     if (!(refusal && !background)) await this.record(card);
     const counted = background && !refusal && card.status !== 'skipped';
-    const failures = !counted ? after.failures : failed || FAILING.includes(card.status) ? after.failures + 1 : 0;
+    const failures =
+      !counted || (!failed && NEUTRAL.includes(card.status)) ? after.failures : failed || FAILING.includes(card.status) ? after.failures + 1 : 0;
     writeAgentRow(this.deps.sql, { ...after, runningSince: null, lastRunAt: refusal ? after.lastRunAt : this.deps.now(), failures });
     this.deps.log({ event: 'agent_run', trigger, status: card.status, ...(card.reason ? { reason: card.reason } : {}), cards: card.cards.length, asks: card.asks.length });
     if (background && !refusal && PUSHED.includes(card.status) && after.push && this.deps.notify) {

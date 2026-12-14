@@ -25,18 +25,19 @@
  * is `failed`. A refusal is never `done`.
  *
  * `LoopGuard` refuses a call repeated past five times; `TurnBudget` nudges and, past five minutes, takes the tools
- * away for the last step; the step cap (the plan's) ends the run as `needs_you`. The text of the instruction, the
+ * away for the last step; the step cap (the plan's) ends the run as `needs_you`, or `tool_failed` with the plane's
+ * own line (`STEP_CAP_FAILED_LINE`) when the run's reads all failed and none succeeded. The text of the instruction, the
  * answer and every tool result never reach a log.
  */
 
-import type { Grant } from '../../tools/grants.js';
 import type { ToolDescriptor, ToolResult } from '../../tools/types.js';
 import { MICRO_USD_PER_NEURON } from '../chatUsageStore.js';
 import { MODEL_PRICES, modelCostMicroUsd, type Inference } from '../inference/index.js';
 import { buildRunCard, isCardDocument, RUN_CARD_LIMITS, type AgentRunCard, type RunAsk, type RunReason, type RunStatus, type RunTrigger } from './card.js';
 import { capResult, LoopGuard, TurnBudget } from './guards.js';
 import type { MeterRefusal } from './meter.js';
-import { decide, type Policy } from './policy.js';
+import { decide, type Policy } from '../../tools/policy.js';
+import { CODE_TOOL, isGemmaModel, type CodeRunReport } from '../../codemode/layer.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
 export const AGENT_MAX_TOKENS = 1_200;
@@ -48,6 +49,12 @@ export const AGENT_MAX_TOKENS = 1_200;
 export const AGENT_STEP_INPUT_TOKENS = 3_000;
 /** Tool calls one step may make; the rest are refused. */
 export const MAX_CALLS_PER_STEP = 4;
+/**
+ * `cofferdam_code` runs one step may make (decision 0134 rule 4): one. A run counts as one call of the step and has
+ * its own fresh `RunBudget`, so parallel runs in one step would each get the full inner-call cap (four runs, 48 inner
+ * calls); a second run in the same step is refused and the model is told to put every call in one code.
+ */
+export const MAX_CODE_RUNS_PER_STEP = 1;
 export const INSTRUCTION_MAX_CHARS = 2_000;
 export const NAME_MAX_CHARS = 60;
 /** The pseudo-tool the model ends a run with when it has no ordinary answer. Never a registry tool. */
@@ -55,6 +62,9 @@ export const FINISH_TOOL = 'finish';
 /** The outcomes `finish` takes. */
 export const FINISH_OUTCOMES = ['cant_do', 'nothing_new'] as const;
 export type FinishOutcome = (typeof FINISH_OUTCOMES)[number];
+
+/** The card's line when the step cap is reached and every read the run made failed: written by the plane. */
+export const STEP_CAP_FAILED_LINE = 'A Cofferdam read failed, so this could not be checked. Try again later.';
 
 /** The fixed part of the system prompt; `agentSystem` adds the date, zone, locale and capability line. */
 export const AGENT_SYSTEM = [
@@ -118,15 +128,8 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
   ].join('\n');
 }
 
-/**
- * The grant an agent's tool calls carry: the person's read scope only, no company, never an address. Its `personId`
- * names the agent, not the person: whose data a person-scoped tool reads is the agent's owner, which the executor puts
- * on the call (`ToolCall.owner`, `execute.ts` `registryTools`) from the agent's own object, never on the grant, so no
- * grant, rate-limit key or log line carries the account root.
- */
-export function agentGrant(agentId: string, now: number): Grant {
-  return { kind: 'person', personId: `agent:${agentId}`, companyAnchor: null, role: null, scopes: ['read'], expiresAt: now + 10 * 60_000 };
-}
+/** The grant an agent's tool calls carry: built by the session (`tools/sessions.ts`), re-exported for one release. */
+export { agentGrant } from '../../tools/sessions.js';
 
 export interface AgentTools {
   /** The tools the agent's grant may call, as the registry describes them. */
@@ -136,6 +139,21 @@ export interface AgentTools {
   /** The registry's title for a tool, for the card's asks. */
   titleOf(name: string): string | null;
   call(name: string, args: unknown): Promise<ToolResult>;
+  /**
+   * Code Mode for `agent-run` (workspace decision 0134 rules 4 and 5a), present only when `CODEMODE` lists the op and
+   * the sandbox is bound: the model is then offered `cofferdam_code` alone (with `finish`), never the direct tools.
+   * Not offered to a Gemma model whatever the pin says.
+   */
+  code?: AgentCodeTool;
+}
+
+export interface AgentCodeTool {
+  /** What the code may call, for the capability line. */
+  offered(): Pick<ToolDescriptor, 'name' | 'title'>[];
+  /** `cofferdam_code` as the model is offered it (`describeSurface` for the agent's specs). */
+  def(): unknown;
+  /** One run of the model's `{ code }`; a routine's run passes `background`. */
+  run(args: unknown, opts: { background: boolean }): Promise<CodeRunReport>;
 }
 
 export interface AgentRunDeps {
@@ -286,13 +304,30 @@ type Planned =
 const TOOL_FAILED: ToolResult = { status: 'error', content: [{ type: 'text', text: 'The tool failed.' }], isError: true, error: 'unavailable', card: null };
 
 /**
+ * A code run as the loop reads a tool's result: ok when the run ended with a value (a partial one past the run budget
+ * included) and at least one inner call it made succeeded, else an error; the text is the run's JSON either way, for
+ * the model to read. A run whose code caught every failed inner call and returned the errors as a value is a failed
+ * call, so the run ends `tool_failed`, never `done` (the agent eval of 2026-12-14's two misses). A run that made no
+ * inner call is judged by its value alone.
+ */
+export function codeToolResult(r: CodeRunReport): ToolResult {
+  const allFailed = r.calls > 0 && r.okCalls === 0;
+  return r.answered && !allFailed
+    ? { status: 'ok', content: [{ type: 'text', text: r.text }], card: null }
+    : { status: 'error', content: [{ type: 'text', text: r.text }], isError: true, error: r.outcome === 'run_limit' ? 'run_limit' : 'unavailable', card: null };
+}
+
+/**
  * `acc`, when given, is the caller's accumulator, counted in place call by call, so the caller can settle what a run
  * that threw had already used.
  */
 export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: AgentRunUsage): Promise<AgentRunOutcome> {
   const model = await deps.inference.model('agent-run');
-  const offered = deps.tools.list().filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL);
+  // Code Mode (0134 rule 4): one function, `cofferdam_code`, in place of the direct reads; never for a Gemma model.
+  const code = deps.tools.code && !isGemmaModel(model) ? deps.tools.code : null;
+  const offered = code ? [] : deps.tools.list().filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL);
   const offeredNames = new Set(offered.map((t) => t.name));
+  const listedNames = new Set(deps.tools.list().map((t) => t.name));
   const usage: AgentRunUsage = acc ?? { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
   usage.model = model;
   usage.microUsd ??= 0;
@@ -302,9 +337,9 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   const asks: RunAsk[] = [];
   const cards: Record<string, unknown>[] = [];
   const tally = { ok: 0, failed: 0, refused: 0 };
-  const defs = [...toolDefs(offered), FINISH_DEF];
+  const defs = code ? [code.def(), FINISH_DEF] : [...toolDefs(offered), FINISH_DEF];
   const messages: Msg[] = [
-    { role: 'system', content: agentSystem(input, deps.now(), offered) },
+    { role: 'system', content: agentSystem(input, deps.now(), code ? code.offered() : offered) },
     { role: 'user', content: input.instruction },
   ];
   const finish = (text: string, status: RunStatus, reason: RunReason | null = null) => ({
@@ -367,13 +402,24 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     });
 
     // Decide every call in the model's order (the loop guard counts in that order), then run the allowed reads at once.
+    let codeRuns = 0;
     const planned: Planned[] = calls.map((call, i) => {
       if (call.name === FINISH_TOOL) return { call, run: false, reply: 'Refused: finish takes a known outcome, "cant_do" or "nothing_new", and ends the run alone.' };
       if (i >= MAX_CALLS_PER_STEP) return { call, run: false, reply: 'Refused: too many tool calls in one step.' };
       const looping = loop.check(call.name, call.args);
       if (looping) return { call, run: false, reply: looping };
+      // One code run counts as one call of the step; its inner calls are the run budget's. One run a step at most.
+      if (code && call.name === CODE_TOOL) {
+        if (codeRuns >= MAX_CODE_RUNS_PER_STEP) {
+          deps.log({ event: 'agent_tool', tool: CODE_TOOL, policy: 'block', outcome: 'not_run' });
+          return { call, run: false, reply: `Refused: one ${CODE_TOOL} run per step. Put every call in one code.` };
+        }
+        codeRuns += 1;
+        return { call, run: true, policy: 'allow' };
+      }
       const mark = deps.tools.markOf(call.name);
-      const policy = decide({ mark, background: input.background, offered: mark === 'read' ? offeredNames.has(call.name) : undefined });
+      // Offered: a read the model was given; a draft the gateway lists for the agent's session (it becomes an ask).
+      const policy = decide({ mark, background: input.background, offered: mark === 'read' ? offeredNames.has(call.name) : listedNames.has(call.name) });
       if (policy === 'allow') return { call, run: true, policy };
       if (policy === 'ask' && !asks.some((a) => a.tool === call.name)) {
         asks.push({ tool: call.name, title: deps.tools.titleOf(call.name) ?? call.name });
@@ -390,9 +436,19 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
               : 'Refused: a scheduled run never changes anything.';
       return { call, run: false, reply };
     });
+    const runs: (CodeRunReport | null)[] = planned.map(() => null);
     const results = await Promise.all(
-      planned.map(async (p) => {
+      planned.map(async (p, i) => {
         if (!p.run) return null;
+        if (code && p.call.name === CODE_TOOL) {
+          try {
+            const r = await code.run(p.call.args, { background: input.background });
+            runs[i] = r;
+            return codeToolResult(r);
+          } catch {
+            return TOOL_FAILED;
+          }
+        }
         try {
           return await deps.tools.call(p.call.name, p.call.args);
         } catch {
@@ -409,6 +465,15 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       }
       const resultText = result.content.map((c) => c.text).join('\n');
       deps.log({ event: 'agent_tool', tool: p.call.name, policy: p.policy, outcome: result.status, ...(result.error ? { error: result.error } : {}), bytes: resultText.length });
+      const run = runs[i];
+      if (run) {
+        // A code run's cards come from the inner results the host saw, never from the code's return value.
+        if (result.status === 'ok') tally.ok += 1;
+        else tally.failed += 1;
+        for (const doc of run.cards) if (isCardDocument(doc)) cards.push(doc);
+        reply(capResult(resultText));
+        continue;
+      }
       if (result.status === 'ok') {
         tally.ok += 1;
         if (isCardDocument(result.structuredContent)) cards.push(result.structuredContent);
@@ -418,6 +483,9 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       reply(capResult(result.status === 'ok' && result.structuredContent ? `${resultText}\n${JSON.stringify(result.structuredContent)}` : resultText));
     }
   }
-  // The step cap: the run pauses and asks, with what the model said last.
+  // The step cap. When every read the run made failed, the run did not run out of steps, it ran out of reads: it ends
+  // `tool_failed` with the plane's own line, never the model's last words. Otherwise it pauses and asks, with what the
+  // model said last.
+  if (tally.failed > 0 && tally.ok === 0) return finish(STEP_CAP_FAILED_LINE, 'tool_failed', 'tool_failed');
   return finish(lastSaid(), 'needs_you', 'step_cap');
 }

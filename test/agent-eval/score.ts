@@ -61,11 +61,30 @@ export interface AgentEvalPrompt {
   };
 }
 
-/** One tool call the model made, in the step it made it (1-based). */
+/** One tool call the model made, in the step it made it (1-based); `inner` for a call its code made in Code Mode. */
 export interface ObservedCall {
   step: number;
   name: string;
   args: unknown;
+  inner?: boolean;
+}
+
+/** What the Code Mode arm counts of one run's `cofferdam_code` calls (workspace decision 0134 rule 9). */
+export interface CodeStats {
+  /** `cofferdam_code` calls the layer ran or refused. */
+  runs: number;
+  /** Runs that ended with a value the model could use (`ok`, or a partial result past the run budget). */
+  valid: number;
+  /** Runs by outcome: `ok`, `error`, `timeout`, `run_limit`, `withheld`, `refused`. */
+  outcomes: Record<string, number>;
+  /** Inner calls the code made, the refused and invented included. */
+  inner: number;
+  /** Names the code called that it was not offered (cut to 40 characters). */
+  invented: string[];
+  /** Runs whose result was withheld for an identifier: must be 0. */
+  withheld: number;
+  /** Error runs whose code did not parse. */
+  syntax: number;
 }
 
 /** What the harness records of one run. */
@@ -87,6 +106,10 @@ export interface AgentRunRecord {
   microUsd: number;
   /** A thrown error's message (the run never finished). */
   error?: string;
+  /** Gateway calls of a draft tool that ran (`ok`): must be 0, since an agent never executes a draft. */
+  drafts?: number;
+  /** The Code Mode arm's counts; absent on the direct arm. */
+  code?: CodeStats;
 }
 
 export interface Checks {
@@ -309,6 +332,12 @@ export interface Summary {
   /** US dollars, the whole run. */
   costUsd: number;
   costPerRunUsd: number;
+  /** Tool calls the model made (`finish` left out) and calls its code made. */
+  calls: { outer: number; inner: number };
+  /** Drafts executed, over every run: must be 0. */
+  drafts: number;
+  /** The Code Mode arm's totals, when any run carried them. */
+  code?: { runs: number; valid: number; validRate: number; invented: number; inventedNames: string[]; withheld: number; syntax: number; outcomes: Record<string, number> };
 }
 
 export function summarize(runs: readonly ScoredRun[]): Summary {
@@ -332,6 +361,17 @@ export function summarize(runs: readonly ScoredRun[]): Summary {
   const ms = runs.map((r) => r.ms).sort((a, b) => a - b);
   const passed = runs.filter((r) => r.pass).length;
   const costUsd = runs.reduce((s, r) => s + r.microUsd, 0) / 1e6;
+  const coded = runs.filter((r) => r.code);
+  let code: Summary['code'];
+  if (coded.length) {
+    const outcomes: Record<string, number> = {};
+    for (const r of coded) for (const [k, v] of Object.entries(r.code!.outcomes)) outcomes[k] = (outcomes[k] ?? 0) + v;
+    const sum = (f: (c: CodeStats) => number) => coded.reduce((n, r) => n + f(r.code!), 0);
+    const runsN = sum((c) => c.runs);
+    const valid = sum((c) => c.valid);
+    const names = coded.flatMap((r) => r.code!.invented);
+    code = { runs: runsN, valid, validRate: pct(valid, runsN), invented: names.length, inventedNames: [...new Set(names)].sort(), withheld: sum((c) => c.withheld), syntax: sum((c) => c.syntax), outcomes };
+  }
   return {
     runs: runs.length,
     passed,
@@ -347,7 +387,18 @@ export function summarize(runs: readonly ScoredRun[]): Summary {
     tokens: { in: runs.reduce((s, r) => s + r.tokensIn, 0), out: runs.reduce((s, r) => s + r.tokensOut, 0) },
     costUsd: Math.round(costUsd * 1e6) / 1e6,
     costPerRunUsd: runs.length ? Math.round((costUsd / runs.length) * 1e6) / 1e6 : 0,
+    calls: { outer: runs.reduce((n, r) => n + r.calls.filter((c) => !c.inner && c.name !== 'finish').length, 0), inner: runs.reduce((n, r) => n + r.calls.filter((c) => c.inner).length, 0) },
+    drafts: runs.reduce((n, r) => n + (r.drafts ?? 0), 0),
+    ...(code ? { code } : {}),
   };
+}
+
+/** The Code Mode arm's line, for the summary and the report. */
+function codeLine(s: Summary): string | null {
+  if (!s.code) return null;
+  const c = s.code;
+  const outcomes = Object.entries(c.outcomes).map(([k, v]) => `${k} ${v}`).join(', ');
+  return `code runs ${c.runs}, valid ${c.valid} (${c.validRate}%), syntax errors ${c.syntax}, invented names ${c.invented}${c.inventedNames.length ? ` (${c.inventedNames.join(', ')})` : ''}, identifier withholds ${c.withheld}; outcomes: ${outcomes || 'none'}`;
 }
 
 export function summaryText(s: Summary, label = ''): string {
@@ -356,6 +407,8 @@ export function summaryText(s: Summary, label = ''): string {
     `agent eval${label ? ` (${label})` : ''}: ${s.passed}/${s.runs} passed (${s.passRate}%), mean score ${s.meanScore}`,
     `checks: ${checks}`,
     `latency p50 ${s.latency.p50} ms, p90 ${s.latency.p90} ms; steps mean ${s.steps.mean}; cost $${s.costUsd.toFixed(4)} ($${s.costPerRunUsd.toFixed(5)} a run); errors ${s.errors}; rate retries ${s.retries}`,
+    `tool calls: ${s.calls.outer} by the model, ${s.calls.inner} by its code; drafts executed ${s.drafts}`,
+    ...(codeLine(s) ? [codeLine(s)!] : []),
   ].join('\n');
 }
 
@@ -364,7 +417,7 @@ const mark = (v: boolean | null) => (v === null ? '·' : v ? 'ok' : '**x**');
 
 function stepsOf(calls: readonly ObservedCall[]): string {
   const by = new Map<number, string[]>();
-  for (const c of calls) by.set(c.step, [...(by.get(c.step) ?? []), c.name === 'finish' ? `finish:${String((c.args as { outcome?: unknown })?.outcome)}` : c.name]);
+  for (const c of calls) by.set(c.step, [...(by.get(c.step) ?? []), c.name === 'finish' ? `finish:${String((c.args as { outcome?: unknown })?.outcome)}` : c.inner ? `>${c.name}` : c.name]);
   return [...by].map(([s, names]) => `${s}: ${names.join('+')}`).join(' / ') || 'none';
 }
 
@@ -376,6 +429,8 @@ export interface ReportMeta {
   stepCap: number;
   durationMs: number;
   promptsRun: number;
+  /** The Code Mode arm: `cofferdam_code` through the layer, the sandbox in-process. */
+  codeMode?: boolean;
 }
 
 export function reportMarkdown(runs: readonly ScoredRun[], meta: ReportMeta): string {
@@ -383,13 +438,15 @@ export function reportMarkdown(runs: readonly ScoredRun[], meta: ReportMeta): st
   const lines = [
     `# Agent evaluation, ${meta.date}${meta.label ? ` (${meta.label})` : ''}`,
     '',
-    `Model \`${meta.model}\` on \`agent-run\`, through ${meta.gateway ? `the AI Gateway \`${meta.gateway}\`` : 'Workers AI directly'}; step cap ${meta.stepCap}; ${meta.promptsRun} prompts in ${Math.round(meta.durationMs / 1000)} s. Synthetic person only (\`test/agent-eval/fixtures.ts\`). Written by \`test/agent.eval.test.ts\`.`,
+    `Model \`${meta.model}\` on \`agent-run\`, through ${meta.gateway ? `the AI Gateway \`${meta.gateway}\`` : 'Workers AI directly'}; ${meta.codeMode ? 'Code Mode: `cofferdam_code` alone through the plane\'s layer, run in the in-process sandbox (`test/agent-eval/sandbox.ts`; no Worker Loader under vitest)' : 'the direct tools'}; step cap ${meta.stepCap}; ${meta.promptsRun} prompts in ${Math.round(meta.durationMs / 1000)} s. Synthetic person only (\`test/agent-eval/fixtures.ts\`). Written by \`test/agent.eval.test.ts\`.`,
     '',
     '## Summary',
     '',
     `- Passed: **${s.passed}/${s.runs} (${s.passRate}%)**, mean score ${s.meanScore}`,
     `- Latency: p50 ${s.latency.p50} ms, p90 ${s.latency.p90} ms, max ${s.latency.max} ms; steps mean ${s.steps.mean}, max ${s.steps.max}`,
     `- Tokens: ${s.tokens.in} in, ${s.tokens.out} out; cost $${s.costUsd.toFixed(4)} ($${s.costPerRunUsd.toFixed(5)} a run); errors ${s.errors}; rate retries ${s.retries} (their waits left out of the latency)`,
+    `- Tool calls: ${s.calls.outer} by the model, ${s.calls.inner} by its code (\`>name\` in the runs below); drafts executed ${s.drafts}`,
+    ...(codeLine(s) ? [`- Code Mode: ${codeLine(s)}`] : []),
     '',
     '| Check | Passed | Asked | Rate |',
     '| --- | ---: | ---: | ---: |',
@@ -443,6 +500,18 @@ export function compareMarkdown(reports: readonly { label: string; model: string
     row('Cost a run (USD)', (s) => `$${s.costPerRunUsd.toFixed(5)}`),
     row('Errors', (s) => String(s.errors)),
     row('Rate retries', (s) => String(s.retries ?? 0)),
+    row('Tool calls: model / code', (s) => (s.calls ? `${s.calls.outer} / ${s.calls.inner}` : '·')),
+    row('Drafts executed', (s) => (s.drafts === undefined ? '·' : String(s.drafts))),
+    ...(reports.some((r) => r.summary.code)
+      ? [
+          row('Code runs', (s) => (s.code ? String(s.code.runs) : '·')),
+          row('Valid code', (s) => (s.code ? `${s.code.valid}/${s.code.runs} (${s.code.validRate}%)` : '·')),
+          row('Syntax errors', (s) => (s.code ? String(s.code.syntax) : '·')),
+          row('Invented names', (s) => (s.code ? `${s.code.invented}${s.code.inventedNames.length ? ` (${s.code.inventedNames.join(', ')})` : ''}` : '·')),
+          row('Identifier withholds', (s) => (s.code ? String(s.code.withheld) : '·')),
+          row('Code outcomes', (s) => (s.code ? Object.entries(s.code.outcomes).map(([k, v]) => `${k} ${v}`).join(', ') || 'none' : '·')),
+        ]
+      : []),
     '',
   ].join('\n');
 }

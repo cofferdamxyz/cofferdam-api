@@ -13,15 +13,20 @@
  * Each method takes the caller's grant claim, which the plane resolves itself
  * (`grants.ts` `resolveGrant`): today the anonymous claim only, so a signed-in
  * tool answers `grant_unverified` until sign-in (build plan E2) exists. The
- * connector never hands the plane a grant to trust.
+ * connector never hands the plane a grant to trust. The connector builds its
+ * tool list per request from `listTools` and adds only its cards' `_meta.ui`
+ * (workspace decision 0134 rule 2, served, not copied). `runCode` is never
+ * offered here or over HTTP (rule 1).
  */
 
+import { catalogueHash, CONTRACT_VERSION, describeSurface as surfaceOf, type Surface, type ToolList } from '@cofferdam/tools';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 
 import type { Env } from '../env.js';
+import { call, defaultToolDeps, list, offeredSpecs } from './gateway.js';
 import { resolveGrant } from './grants.js';
-import { callTool, defaultToolDeps, listTools } from './registry.js';
-import type { CallOrigin, ToolDescriptor, ToolResult } from './types.js';
+import { connectorSession } from './sessions.js';
+import type { CallOrigin, ToolResult } from './types.js';
 
 export interface CallOptions {
   via?: CallOrigin;
@@ -34,20 +39,32 @@ function refused(error: 'grant_unverified' | 'bad_request'): ToolResult {
 }
 
 export class ToolsEntrypoint extends WorkerEntrypoint<Env> {
-  /** The tools the claim's grant may call; an unresolved claim sees none. */
-  listTools(claim: unknown): ToolDescriptor[] {
+  /**
+   * `list` (workspace decision 0134 rules 1 and 7): the tools the claim's grant may call, with the contract's version
+   * and their hash; an unresolved claim sees none, under the same version.
+   */
+  listTools(claim: unknown): ToolList {
     const resolved = resolveGrant(claim);
-    if (!resolved.ok) return [];
-    return listTools({ grant: resolved.grant }, Date.now());
+    if (!resolved.ok) return { version: CONTRACT_VERSION, hash: catalogueHash([]), tools: [] };
+    return list(connectorSession(resolved.grant), Date.now());
   }
 
-  /** One tool call (`registry.ts` `callTool`). */
+  /**
+   * `describeSurface` (rule 1): the exact text a model sees of the surface, filtered to the claim's grant: the
+   * contract's version, the hash of the specs described, the `cofferdam.*` declarations and the prompt. An unresolved
+   * claim is described with no tools.
+   */
+  describeSurface(claim: unknown): Surface {
+    const resolved = resolveGrant(claim);
+    return surfaceOf(resolved.ok ? offeredSpecs(connectorSession(resolved.grant), Date.now()) : []);
+  }
+
+  /** One tool call (`gateway.ts` `call`): a card's call when `via` is exactly "card", else the connector's own. */
   async callTool(claim: unknown, name: unknown, args: unknown, options: CallOptions = {}): Promise<ToolResult> {
     const resolved = resolveGrant(claim);
     if (!resolved.ok) return refused(resolved.error);
     if (typeof name !== 'string') return refused('bad_request');
     const deps = defaultToolDeps((p) => this.ctx.waitUntil(p));
-    const via: CallOrigin = options?.via === 'card' ? 'card' : 'agent';
-    return callTool(this.env, deps, name, args, { grant: resolved.grant, via, confirmed: options?.confirmed === true });
+    return call(this.env, deps, connectorSession(resolved.grant, { via: options?.via, confirmed: options?.confirmed }), name, args);
   }
 }

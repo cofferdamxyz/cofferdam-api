@@ -3,42 +3,64 @@
 
 /**
  * The executor `AgentDO` runs a run through (workspace decision 0133 rules 5 and 7): reserve on the meter, run the
- * agent through the inference seam with the plane's tool registry behind the action gateway, settle. Built from the
+ * agent through the inference seam with the plane's tool gateway behind the action policy, settle. Built from the
  * env inside the object; the tests build the same thing from fakes.
  */
 
 import { getAddress } from 'viem';
 
+import type { RpcTargetClass } from '@cofferdam/tools';
+
+import { codeLayer, codeModeOn } from '../../codemode/layer.js';
+import { envCodeExecutor, type CodeExecutor } from '../../codemode/runner.js';
 import type { Env } from '../../env.js';
-import { checkGrant } from '../../tools/grants.js';
-import { callTool, defaultToolDeps, describe, TOOLS } from '../../tools/registry.js';
+import { defaultToolDeps, list, toolOf } from '../../tools/gateway.js';
+import { agentSession } from '../../tools/sessions.js';
 import type { ToolDeps, ToolOwner } from '../../tools/types.js';
 import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } from '../chatUsageStore.js';
 import { createInference, type Inference } from '../inference/index.js';
 import type { ExecuteInput, ExecuteResult } from './core.js';
 import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
-import { agentGrant, runAgent, type AgentRunUsage, type AgentTools } from './run.js';
+import { runAgent, type AgentRunUsage, type AgentTools } from './run.js';
 
 /**
- * The registry's tools as an agent sees them: the ones its grant may call, the person-scoped reads (`my_schedule`,
- * `my_jobs`, `my_payments`) included because the call carries the agent's owner; any name's mark, for the policy.
+ * The gateway's tools as an agent sees them (workspace decision 0134 rules 3, 4 and 5a): the session is the agent's own
+ * (`agentSession`: its grant, and the owner, so the person-scoped reads `my_schedule`, `my_jobs` and `my_payments` are
+ * listed), the list is the gateway's (`list`), and every call passes through the Code Mode layer (rule 4 as ruled):
+ * with Code Mode off for `agent-run` (no executor) a direct call is `codeLayer(...).direct`, one gateway `call` in the
+ * agent's session with no sandbox; with it on, the model is also given `cofferdam_code`, run by the same layer. Any
+ * name's mark and title come from the catalogue, for the policy and the card.
  *
  * `owner` is the agent's owner as its object knows it (`agentDO.ts`: the account root the object is named by), read at
- * each call, so the executor can set the run's zone and locale on it before the run. It goes on the call
- * (`ToolCall.owner`), never on the grant, and never into an argument, a log line or the model's context.
+ * each call, so the executor can set the run's zone and locale on it before the run. It goes on the session, never on
+ * the grant, and never into an argument, a log line or the model's context.
  */
-export function registryTools(env: Env, deps: ToolDeps, agentId: string, now: () => number, owner: ToolOwner | null = null): AgentTools {
-  const byName = new Map(TOOLS.map((t) => [t.name, t]));
-  const call = () => ({ grant: agentGrant(agentId, now()), via: 'agent' as const, ...(owner?.root ? { owner: { ...owner } } : {}) });
-  return {
-    list: () => {
-      const c = call();
-      return TOOLS.filter((t) => checkGrant(c.grant, t, now()).ok && (!t.needsOwner || c.owner)).map(describe);
-    },
-    markOf: (name) => byName.get(name)?.mark ?? null,
-    titleOf: (name) => byName.get(name)?.title ?? null,
-    call: (name, args) => callTool(env, deps, name, args, call()),
+export function registryTools(
+  env: Env,
+  deps: ToolDeps,
+  agentId: string,
+  now: () => number,
+  owner: ToolOwner | null = null,
+  executor: CodeExecutor | null = null,
+): AgentTools {
+  const session = () => agentSession({ agentId, now: now(), owner });
+  // Reads only, as the direct path offers; without an executor the layer is off and builds no sandbox.
+  const layer = codeLayer({ env, deps, op: 'agent-run', session, codeMode: executor != null, executor, filter: (s) => s.mark === 'read' });
+  const tools: AgentTools = {
+    list: () => list(session(), now()).tools,
+    markOf: (name) => toolOf(name)?.mark ?? null,
+    titleOf: (name) => toolOf(name)?.title ?? null,
+    call: (name, args) => layer.direct(name, args),
   };
+  if (!layer.codeMode) return tools;
+  // Code Mode on for `agent-run` (0134 rules 4 and 5a): the same session as a host-side closure; each inner call is a
+  // gateway call with `via: 'code'` under the run's own fresh budget.
+  tools.code = {
+    offered: () => layer.specs().map((s) => ({ name: s.name, title: s.title })),
+    def: () => layer.functions()[0],
+    run: (args, opts) => layer.code(args, opts),
+  };
+  return tools;
 }
 
 /** The tool owner for an agent's object: the root, lower-cased, with no zone or locale until a run sets them. */
@@ -115,14 +137,27 @@ export function envReservations(env: Env, owner: string): ReservationPort | null
   };
 }
 
-export function envExecutor(env: Env, owner: string, agentId: string, waitUntil: (p: Promise<unknown>) => void, log: (f: Record<string, unknown>) => void) {
+/**
+ * The env's executor. `RpcTarget` is the runtime's class, which only the Worker can pass (`agentDO.ts`); with it, the
+ * `LOADER` binding and `CODEMODE` listing `agent-run`, the agent writes code (the Gemma check is the run's, on the
+ * model it resolves).
+ */
+export function envExecutor(
+  env: Env,
+  owner: string,
+  agentId: string,
+  waitUntil: (p: Promise<unknown>) => void,
+  log: (f: Record<string, unknown>) => void,
+  RpcTarget: RpcTargetClass | null = null,
+) {
   const now = () => Date.now();
   const person = owner ? toolOwnerOf(owner) : null;
+  const executor = codeModeOn(env, 'agent-run') ? envCodeExecutor(env, RpcTarget) : null;
   return createExecutor(owner, {
     inference: createInference(env),
     usage: env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO) : null,
     hold: envReservations(env, owner),
-    tools: registryTools(env, defaultToolDeps(waitUntil), agentId, now, person),
+    tools: registryTools(env, defaultToolDeps(waitUntil), agentId, now, person, executor),
     owner: person,
     now,
     log,

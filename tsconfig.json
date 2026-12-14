@@ -17,6 +17,11 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowSyntheticDefaultImports": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@cofferdam/tools": ["../cofferdam-tools/packages/tools/src/index.ts"],
+      "@cofferdam/tools/*": ["../cofferdam-tools/packages/tools/src/*.ts"]
+    },
     "types": ["@cloudflare/workers-types"]
   },
   "include": ["src/**/*.ts", "xmtp/**/*.ts"],

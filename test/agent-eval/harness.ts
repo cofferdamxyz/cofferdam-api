@@ -9,13 +9,17 @@
 
 import 'temporal-polyfill/global';
 
+import { CATALOGUE } from '@cofferdam/tools';
+
+import type { CodeRunReport } from '../../src/codemode/layer.js';
 import type { Env } from '../../src/env.js';
 import { registryTools, toolOwnerOf } from '../../src/services/agents/execute.js';
 import { runAgent, toolCallsOf, type AgentRunUsage } from '../../src/services/agents/run.js';
 import { createInference, type AiBinding, type InferenceEnv } from '../../src/services/inference/index.js';
 import type { ToolDeps } from '../../src/tools/types.js';
 import { fixtureSources, LOCALES, nowIn, OWNER_ROOT, ZONES } from './fixtures.js';
-import type { AgentEvalPrompt, AgentRunRecord, ObservedCall } from './score.js';
+import { inProcessExecutor } from './sandbox.js';
+import type { AgentEvalPrompt, AgentRunRecord, CodeStats, ObservedCall } from './score.js';
 
 const ENV = { ENVIRONMENT: 'development' } as unknown as Env;
 
@@ -37,8 +41,14 @@ export function gatewayFetch(accountId: string, gatewayId: string, gatewayToken:
   };
 }
 
-/** The tool deps an evaluation run reads through: the fixtures' person, no model, no store, no ledger. */
-function evalDeps(prompt: AgentEvalPrompt, zone: string, now: number): ToolDeps {
+/** The draft-marked tools of the catalogue: a gateway call to one that answers ok is a draft executed. */
+const DRAFTS = new Set(CATALOGUE.filter((s) => s.mark === 'draft').map((s) => s.name));
+
+/**
+ * The tool deps an evaluation run reads through: the fixtures' person, no model, no store, no ledger. `log` sees the
+ * gateway's `tool_call` lines (tool and outcome only), from which a draft executed is counted.
+ */
+function evalDeps(prompt: AgentEvalPrompt, zone: string, now: number, log: (f: Record<string, unknown>) => void = () => {}): ToolDeps {
   return {
     now: () => now,
     inference: () => null,
@@ -47,7 +57,7 @@ function evalDeps(prompt: AgentEvalPrompt, zone: string, now: number): ToolDeps 
     ledger: () => null,
     person: () => fixtureSources(zone, prompt.fixture ?? 'week'),
     waitUntil: () => {},
-    log: () => {},
+    log,
   };
 }
 
@@ -57,6 +67,13 @@ export interface RunPromptOptions {
   /** The first back-off, doubled at each try (2 s by default). */
   backoffMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  /**
+   * The Code Mode arm (`AGENT_EVAL_CODEMODE=1`, workspace decision 0134 rule 9): the agent is offered `cofferdam_code`
+   * through the plane's layer, its code run by the in-process sandbox (`sandbox.ts`), since no `LOADER` exists under
+   * vitest. Each inner call is recorded as an observed call of the step (`inner: true`), so the scorer reads the
+   * tools, arguments and parallel reads the code made.
+   */
+  codeMode?: boolean;
 }
 
 const isRateLimited = (err: unknown) => err instanceof Error && /answered 429\b/.test(err.message);
@@ -97,7 +114,37 @@ export async function runPrompt(prompt: AgentEvalPrompt, ai: AiBinding, env: Inf
     },
   } as typeof inference;
   const owner = { ...toolOwnerOf(OWNER_ROOT), zone, locale: LOCALES[prompt.language] };
-  const tools = registryTools(ENV, evalDeps(prompt, zone, now), 'eval', () => now, owner);
+  let drafts = 0;
+  const log = (f: Record<string, unknown>) => {
+    if (f.event === 'tool_call' && f.status === 'ok' && typeof f.tool === 'string' && DRAFTS.has(f.tool)) drafts += 1;
+  };
+  const code: CodeStats | null = opts.codeMode ? { runs: 0, valid: 0, outcomes: {}, inner: 0, invented: [], withheld: 0, syntax: 0 } : null;
+  let offeredNames = new Set<string>();
+  const executor = code
+    ? inProcessExecutor(({ name, args }) => {
+        code.inner += 1;
+        if (!offeredNames.has(name)) code.invented.push(name.slice(0, 40));
+        calls.push({ step, name, args, inner: true });
+      })
+    : null;
+  const tools = registryTools(ENV, evalDeps(prompt, zone, now, log), 'eval', () => now, owner, executor);
+  if (code) {
+    if (!tools.code) throw new Error('the Code Mode arm needs registryTools to offer cofferdam_code');
+    const base = tools.code;
+    offeredNames = new Set(base.offered().map((t) => t.name));
+    tools.code = {
+      ...base,
+      run: async (args, o) => {
+        const r: CodeRunReport = await base.run(args, o);
+        code.runs += 1;
+        code.outcomes[r.outcome] = (code.outcomes[r.outcome] ?? 0) + 1;
+        if (r.answered) code.valid += 1;
+        if (r.outcome === 'withheld') code.withheld += 1;
+        if (r.outcome === 'error' && /SyntaxError/.test(r.text)) code.syntax += 1;
+        return r;
+      },
+    };
+  }
   const usage: AgentRunUsage = { model: await inference.model('agent-run'), calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0, microUsd: 0 };
   const routine = prompt.trigger === 'routine';
   const t0 = Date.now();
@@ -120,8 +167,10 @@ export async function runPrompt(prompt: AgentEvalPrompt, ai: AiBinding, env: Inf
       tokensIn: usage.tokensIn,
       tokensOut: usage.tokensOut,
       microUsd: usage.microUsd ?? 0,
+      drafts,
+      ...(code ? { code } : {}),
     };
   } catch (err) {
-    return { id: prompt.id, status: null, reason: null, answer: '', cards: [], calls, steps: usage.calls, ms: Date.now() - t0 - waited, retries, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, microUsd: usage.microUsd ?? 0, error: err instanceof Error ? err.message : String(err) };
+    return { id: prompt.id, status: null, reason: null, answer: '', cards: [], calls, steps: usage.calls, ms: Date.now() - t0 - waited, retries, tokensIn: usage.tokensIn, tokensOut: usage.tokensOut, microUsd: usage.microUsd ?? 0, drafts, ...(code ? { code } : {}), error: err instanceof Error ? err.message : String(err) };
   }
 }

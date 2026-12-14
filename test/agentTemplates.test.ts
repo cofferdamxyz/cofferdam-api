@@ -16,7 +16,7 @@ import { createAgentRoutes, type AgentPort, type AgentPorts, type HubPort } from
 import { buildRunCard } from '../src/services/agents/card.js';
 import { AgentCore, type ExecuteInput, type ExecuteResult } from '../src/services/agents/core.js';
 import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../src/services/agents/run.js';
-import { agentKey, agentKeyring, open, parseAgentSecret, seal, sealContext, sealedKeyId } from '../src/services/agents/seal.js';
+import { AGENT_KEY_MIN_CHARS, agentKey, agentKeyring, open, parseAgentSecret, seal, sealContext, sealedKeyId } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
   hasHubAgent,
@@ -254,6 +254,15 @@ describe('sealed blobs carry a key id', () => {
     expect(parseAgentSecret(`1=${OTHER},1=${SECRET}`)).toBeNull();
     // A part that is not a ring entry makes the whole string one secret (a passphrase with a comma).
     expect(parseAgentSecret(`${OTHER},${SECRET}`)).toEqual([{ kid: 1, secret: `${OTHER},${SECRET}` }]);
+    // A malformed ring is refused, never read as one long secret named key 1 (which would seal under a guess).
+    expect(parseAgentSecret(`2=${OTHER},1=${SECRET},`)).toBeNull();
+    expect(parseAgentSecret(`2=${OTHER},1=short`)).toBeNull();
+    expect(parseAgentSecret(`2=${OTHER},${SECRET}`)).toBeNull();
+    expect(parseAgentSecret(`0=${OTHER}`)).toBeNull();
+    expect(parseAgentSecret(`1000=${OTHER}`)).toBeNull();
+    expect(parseAgentSecret(`2=${'x'.repeat(AGENT_KEY_MIN_CHARS - 1)}`)).toBeNull();
+    expect(agentKeyring(`2=${OTHER},1=${SECRET},`)).toBeNull();
+    expect(agentKey(`2=${OTHER},1=${SECRET},`)).toBeNull();
     expect(sealedKeyId('v3.x')).toBeNull();
     expect(sealedKeyId('v2.x.abc')).toBeNull();
   });

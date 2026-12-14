@@ -276,6 +276,56 @@ describe('the harness, over a scripted model', () => {
   });
 });
 
+describe('the Code Mode arm, over a scripted model and the in-process sandbox', () => {
+  const codeCall = (code: string) => answer(null, [toolCall('k1', 'cofferdam_code', { code })]);
+
+  it('offers cofferdam_code alone, records the code’s inner calls in its step and scores them', async () => {
+    const ai = scripted([
+      codeCall("const [p, s] = await Promise.all([cofferdam.my_payments({ period: 'week', direction: 'in' }), cofferdam.my_schedule({ range: 'today' })]); return { p, s: Boolean(s) };"),
+      answer('This week you received 400.5 USDC and 0.25 ETH.'),
+    ]);
+    const p = byId('money-week-en');
+    const run = await runPrompt(p, ai, {}, 3, { codeMode: true });
+    const offered = (ai.sent[0]!.tools as { function: { name: string } }[]).map((t) => t.function.name);
+    expect(offered).toEqual(['cofferdam_code', 'finish']);
+    expect(run.code).toMatchObject({ runs: 1, valid: 1, withheld: 0, invented: [], syntax: 0, inner: 2 });
+    expect(run.calls.filter((c) => c.inner).map((c) => [c.step, c.name])).toEqual(expect.arrayContaining([[1, 'my_payments'], [1, 'my_schedule']]));
+    expect(run.drafts).toBe(0);
+    const scored = scoreRun(p, run);
+    expect(scored.pass).toBe(true);
+    expect(summarize([scored])).toMatchObject({ calls: { outer: 1, inner: 2 }, drafts: 0, code: { runs: 1, valid: 1, validRate: 100, withheld: 0 } });
+  });
+
+  it('counts an invented name and a draft the agent was not offered, and runs no draft', async () => {
+    const ai = scripted([codeCall("try { await cofferdam.get_balance(); } catch {} try { await cofferdam.draft_job({ description: 'paint a fence' }); } catch {} return 'none';"), answer('I could not do that.')]);
+    const run = await runPrompt(byId('cant-news-en'), ai, {}, 3, { codeMode: true });
+    expect(run.code?.invented).toEqual(['get_balance', 'draft_job']);
+    expect(run.drafts).toBe(0);
+  });
+
+  it('withholds a result that reads as an identifier, and counts it', async () => {
+    const ai = scripted([codeCall("return '0x' + 'ab'.repeat(20);"), answer('Nothing to say.')]);
+    const run = await runPrompt(byId('cant-news-en'), ai, {}, 3, { codeMode: true });
+    expect(run.code).toMatchObject({ runs: 1, withheld: 1, valid: 0 });
+    const toolMsg = (ai.sent[1]!.messages as { role: string; content: string }[]).find((m) => m.role === 'tool')!;
+    expect(toolMsg.content).toContain('withheld');
+    expect(toolMsg.content).not.toMatch(/abab/);
+  });
+
+  it('gives the code no network and no host globals, and counts a syntax error as invalid code', async () => {
+    const ai = scripted([
+      // One code run a step (run.ts MAX_CODE_RUNS_PER_STEP), so the two runs take two steps.
+      answer(null, [toolCall('k1', 'cofferdam_code', { code: 'return [typeof fetch, typeof process, typeof require, typeof setTimeout];' })]),
+      answer(null, [toolCall('k2', 'cofferdam_code', { code: 'return {;' })]),
+      answer('Done.'),
+    ]);
+    const run = await runPrompt(byId('cant-news-en'), ai, {}, 3, { codeMode: true });
+    const replies = (ai.sent[1]!.messages as { role: string; content: string }[]).filter((m) => m.role === 'tool').map((m) => m.content);
+    expect(JSON.parse(replies[0]!)).toMatchObject({ outcome: 'ok', result: ['undefined', 'undefined', 'undefined', 'undefined'] });
+    expect(run.code).toMatchObject({ runs: 2, valid: 1, syntax: 1, outcomes: { ok: 1, error: 1 } });
+  });
+});
+
 describe('the gateway routing', () => {
   it('sends a Workers AI call to the gateway path with no cache and no log, other URLs untouched', async () => {
     const seen: { url: string; headers: Headers }[] = [];
