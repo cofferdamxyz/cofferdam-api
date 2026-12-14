@@ -1,0 +1,654 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/// <reference lib="esnext.temporal" />
+
+/**
+ * The worker's schedule (workspace docs/product/assignments.md §2.1, §2.4, §2.5, §3 and §6; decision 0133 rule 4): one
+ * `WorkerScheduleDO` per schedule key holds that worker's Assignments, the append-only override log of each, and
+ * decides every accept and every plan change against the worker's firm time in the same step, so the first commitment
+ * wins (§3.2 rule 1).
+ *
+ * - **What it holds.** An Assignment's schedule rules (the pattern, zone, start, end or estimate, preparation, rest,
+ *   timing, mode, exclusive), its place (`remote` or `onsite`, no cell yet), its state, and its `detail`: ciphertext the
+ *   phone sealed, with its SHA-256, never opened here. Never an account, a handle, a nullifier, a name or free text in
+ *   clear; the issuer is a kind and, for a hirer, the hirer's own schedule key.
+ * - **The log** (§2.5). Each entry carries `seq`, `prev` (the SHA-256 of the entry before it; the first's is the hash
+ *   of the base Assignment), its own hash, the kind, the target, the effect, the author's side and the time. Entries
+ *   are never edited or deleted: a proposal and its answer are separate entries (`accept`, `reject`), and undoing one
+ *   is a later `supersede`. An entry is in effect when the Assignment is the worker's own (`self`), or when the other
+ *   side accepted it, and no `supersede` withdrew it.
+ * - **The check** (§3.1, §3.2). An accept, a busy self entry and an accepted plan are refused when their committed
+ *   intervals overlap another firm Assignment's (`accepted` or `active`, or a self entry marked busy); offers hold no
+ *   time. A refusal names the worker's own Assignments it hits, for the worker only.
+ *
+ * Facts with evidence (§2.5, Plans and facts), offer deadlines, `active`/`completed` written by an alarm, the
+ * settlement alarms and the retention sweep (§6) are not built: `active` and `completed` are answered from the clock.
+ *
+ * This module holds the SQL (run on `node:sqlite` by the tests) and the client; the class is `workerScheduleDO.ts`,
+ * which imports `cloudflare:workers`.
+ */
+
+import { sha256, toHex } from 'viem';
+
+import { clashes, committedIntervals, type Interval } from './conflict.js';
+import { expand, ScheduleError, type Block, type DutyPattern, type ScheduleInput, type ScheduleOverride, type Window } from './expand.js';
+
+export type IssuerKind = 'self' | 'hirer' | 'company';
+export type AssignmentState =
+  | 'offered'
+  | 'accepted'
+  | 'active'
+  | 'completed'
+  | 'declined'
+  | 'expired'
+  | 'withdrawn'
+  | 'cancelled'
+  | 'terminated';
+export type Side = 'worker' | 'issuer';
+export type Place = 'remote' | 'onsite';
+
+/** The plan kinds an entry may carry (§2.5); `accept`, `reject` and `supersede` answer or withdraw one. */
+export type PlanKind = 'moveStart' | 'moveEnd' | 'cancelBlock' | 'addBlock' | 'leave' | 'absence' | 'extendTerm' | 'shortenTerm';
+export type EntryKind = PlanKind | 'accept' | 'reject' | 'supersede';
+
+/** An Assignment as written: the schedule rules and what the plane keeps beside them. */
+export interface AssignmentDraft {
+  schedule: ScheduleInput;
+  mode: 'contractor' | 'employment';
+  place: Place;
+  /** A self entry commits time only when busy (§3.2 rule 7); ignored for any other issuer. */
+  busy?: boolean;
+  /** Base64 of the sealed detail, or absent. */
+  detail?: string;
+}
+
+/** A plan's effect, as the wire carries it: an override without its `seq`. */
+export type PlanEffect =
+  | { kind: 'moveStart' | 'moveEnd'; target: string; to: string; carryForward?: boolean }
+  | { kind: 'cancelBlock'; target: string }
+  | { kind: 'addBlock'; start: string; end: string }
+  | { kind: 'leave' | 'absence'; target: string; from?: string; to?: string; paid?: boolean }
+  | { kind: 'extendTerm' | 'shortenTerm'; to: string };
+
+export interface LogEntry {
+  seq: number;
+  prev: string;
+  hash: string;
+  kind: EntryKind;
+  /** A block's key for a plan; the answered or withdrawn entry's `seq` for `accept`, `reject`, `supersede`. */
+  target: string | null;
+  effect: PlanEffect | null;
+  side: Side;
+  at: number;
+}
+
+export interface PendingEntry {
+  seq: number;
+  kind: PlanKind;
+  side: Side;
+  at: number;
+  effect: PlanEffect;
+}
+
+export interface AssignmentView {
+  id: string;
+  issuer: IssuerKind;
+  state: AssignmentState;
+  place: Place;
+  mode: 'contractor' | 'employment';
+  timing: 'exact' | 'flexible';
+  zone: string;
+  pattern: DutyPattern['kind'];
+  busy?: true;
+  detail?: string;
+  detailHash?: string;
+  /** The log's head: the last entry's hash, or the base Assignment's. */
+  head: string;
+  blocks: Block[];
+  pending: PendingEntry[];
+}
+
+export interface ClashView {
+  /** The worker's own Assignment the change hits. */
+  assignment: string;
+  /** The overlap, UTC milliseconds. */
+  start: number;
+  end: number;
+}
+
+export type ScheduleResult<T> = ({ ok: true } & T) | { ok: false; error: ScheduleRefusal; clashes?: ClashView[]; message?: string };
+
+export type ScheduleRefusal =
+  | 'not_found'
+  | 'not_offered'
+  | 'schedule_clash'
+  | 'bad_schedule'
+  | 'not_pending'
+  | 'own_entry'
+  | 'assignment_limit'
+  | 'log_limit';
+
+/** The slice of `ctx.storage.sql` the schedule uses. */
+export interface ScheduleSql {
+  exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] };
+}
+
+/** Assignments one worker's object holds before it refuses more (past ones included, until the retention sweep). */
+export const MAX_ASSIGNMENTS = 500;
+/** Log entries per Assignment. */
+export const MAX_LOG_ENTRIES = 1000;
+/** The widest window a list expands, UTC milliseconds: three months and a little. */
+export const MAX_WINDOW_MS = 100 * 86_400_000;
+/** The longest sealed detail, in base64 characters (6 KiB of ciphertext). */
+export const MAX_DETAIL_CHARS = 8192;
+/** The whole time line, for an accept's own expansion (bounded by the Assignment itself). */
+const EVERYTHING: Window = { from: Date.UTC(1970, 0, 1), to: Date.UTC(2200, 0, 1) };
+/** How far another Assignment's blocks can reach into a window through its preparation days (14) and rest (168 h). */
+const REACH_MS = 22 * 86_400_000;
+
+const FIRM: readonly AssignmentState[] = ['accepted', 'active'];
+
+export function migrateScheduleTables(sql: ScheduleSql): void {
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS assignments (
+       id TEXT PRIMARY KEY,
+       issuer TEXT NOT NULL,
+       issuer_key TEXT,
+       schedule TEXT NOT NULL,
+       mode TEXT NOT NULL,
+       place TEXT NOT NULL,
+       busy INTEGER NOT NULL DEFAULT 0,
+       state TEXT NOT NULL,
+       detail TEXT,
+       detail_hash TEXT,
+       base_hash TEXT NOT NULL,
+       created_at INTEGER NOT NULL,
+       updated_at INTEGER NOT NULL
+     )`,
+  );
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS log (
+       assignment_id TEXT NOT NULL,
+       seq INTEGER NOT NULL,
+       prev TEXT NOT NULL,
+       hash TEXT NOT NULL,
+       kind TEXT NOT NULL,
+       target TEXT,
+       effect TEXT,
+       side TEXT NOT NULL,
+       at INTEGER NOT NULL,
+       PRIMARY KEY (assignment_id, seq)
+     )`,
+  );
+}
+
+/** `asg_` and 128 random bits, base64url. */
+export function newAssignmentId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return `asg_${btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+}
+
+/** JSON with keys sorted at every level, so a hash names the content and not the order it was written in. */
+export function canonical(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+}
+
+const hashOf = (value: unknown): string => sha256(toHex(new TextEncoder().encode(canonical(value))));
+
+/** The SHA-256 of a base64 ciphertext's bytes, `0x` hex; null when it is not base64. */
+export function detailHashOf(detail: string): string | null {
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(detail) || detail.length % 4 !== 0) return null;
+  try {
+    const bin = atob(detail);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return sha256(bytes);
+  } catch {
+    return null;
+  }
+}
+
+interface Row {
+  id: string;
+  issuer: IssuerKind;
+  issuerKey: string | null;
+  schedule: ScheduleInput;
+  mode: 'contractor' | 'employment';
+  place: Place;
+  busy: boolean;
+  state: AssignmentState;
+  detail: string | null;
+  detailHash: string | null;
+  baseHash: string;
+}
+
+function rowOf(r: Record<string, unknown>): Row {
+  return {
+    id: String(r.id),
+    issuer: String(r.issuer) as IssuerKind,
+    issuerKey: r.issuer_key == null ? null : String(r.issuer_key),
+    schedule: JSON.parse(String(r.schedule)) as ScheduleInput,
+    mode: String(r.mode) as Row['mode'],
+    place: String(r.place) as Place,
+    busy: Number(r.busy) === 1,
+    state: String(r.state) as AssignmentState,
+    detail: r.detail == null ? null : String(r.detail),
+    detailHash: r.detail_hash == null ? null : String(r.detail_hash),
+    baseHash: String(r.base_hash),
+  };
+}
+
+function readRow(sql: ScheduleSql, id: string): Row | null {
+  const r = sql.exec('SELECT * FROM assignments WHERE id = ?', id).toArray()[0];
+  return r ? rowOf(r) : null;
+}
+
+function readLog(sql: ScheduleSql, id: string): LogEntry[] {
+  return sql
+    .exec('SELECT seq, prev, hash, kind, target, effect, side, at FROM log WHERE assignment_id = ? ORDER BY seq', id)
+    .toArray()
+    .map((r) => ({
+      seq: Number(r.seq),
+      prev: String(r.prev),
+      hash: String(r.hash),
+      kind: String(r.kind) as EntryKind,
+      target: r.target == null ? null : String(r.target),
+      effect: r.effect == null ? null : (JSON.parse(String(r.effect)) as PlanEffect),
+      side: String(r.side) as Side,
+      at: Number(r.at),
+    }));
+}
+
+const isPlan = (k: EntryKind): k is PlanKind => k !== 'accept' && k !== 'reject' && k !== 'supersede';
+
+/** The plans in effect and the proposals still open, from the log alone. */
+export function effective(issuer: IssuerKind, log: readonly LogEntry[]): { overrides: ScheduleOverride[]; pending: PendingEntry[] } {
+  const answered = new Map<number, 'accept' | 'reject'>();
+  const withdrawn = new Set<number>();
+  for (const e of log) {
+    const target = Number(e.target);
+    if (e.kind === 'accept' || e.kind === 'reject') answered.set(target, e.kind);
+    if (e.kind === 'supersede') withdrawn.add(target);
+  }
+  const overrides: ScheduleOverride[] = [];
+  const pending: PendingEntry[] = [];
+  for (const e of log) {
+    if (!isPlan(e.kind) || !e.effect || withdrawn.has(e.seq)) continue;
+    const answer = answered.get(e.seq);
+    if (issuer === 'self' || answer === 'accept') overrides.push({ ...e.effect, seq: e.seq } as ScheduleOverride);
+    else if (!answer) pending.push({ seq: e.seq, kind: e.kind, side: e.side, at: e.at, effect: e.effect });
+  }
+  return { overrides, pending };
+}
+
+/** The state as the clock reads it: an accepted Assignment is active once its first block starts, completed after its last. */
+function stateAt(row: Row, blocks: readonly Block[], now: number): AssignmentState {
+  if (row.state !== 'accepted' || !blocks.length) return row.state;
+  if (now >= blocks[blocks.length - 1]!.end) return 'completed';
+  if (now >= blocks[0]!.start) return 'active';
+  return 'accepted';
+}
+
+const firm = (row: Row): boolean => FIRM.includes(row.state) && (row.issuer !== 'self' || row.busy);
+
+/** The time an Assignment commits under the given overrides, over its whole term. */
+function commitsOf(row: Row, overrides: readonly ScheduleOverride[]): Interval[] {
+  return committedIntervals(row.schedule, expand(row.schedule, overrides, EVERYTHING));
+}
+
+/** Every clash between `mine` and the worker's other firm Assignments. */
+function clashesWith(sql: ScheduleSql, exceptId: string, mine: readonly Interval[]): ClashView[] {
+  if (!mine.length) return [];
+  const from = Math.min(...mine.map((i) => i.start)) - REACH_MS;
+  const to = Math.max(...mine.map((i) => i.end)) + REACH_MS;
+  const out: ClashView[] = [];
+  const rows = sql.exec(`SELECT * FROM assignments WHERE state IN ('accepted', 'active') AND id <> ?`, exceptId).toArray().map(rowOf);
+  for (const other of rows) {
+    if (!firm(other)) continue;
+    let theirs: Interval[];
+    try {
+      const { overrides } = effective(other.issuer, readLog(sql, other.id));
+      theirs = committedIntervals(other.schedule, expand(other.schedule, overrides, { from, to }));
+    } catch {
+      // An Assignment that no longer expands blocks nothing rather than everything; the worker sees it in the list.
+      continue;
+    }
+    for (const c of clashes(mine, theirs)) out.push({ assignment: other.id, start: c.start, end: c.end });
+  }
+  return out.sort((a, b) => a.start - b.start);
+}
+
+function countAssignments(sql: ScheduleSql): number {
+  return Number(sql.exec('SELECT COUNT(*) AS n FROM assignments').toArray()[0]?.n ?? 0);
+}
+
+function insert(sql: ScheduleSql, row: Omit<Row, 'baseHash'>, now: number): string {
+  const baseHash = hashOf({
+    id: row.id,
+    issuer: row.issuer,
+    issuerKey: row.issuerKey,
+    schedule: row.schedule,
+    mode: row.mode,
+    place: row.place,
+    busy: row.busy,
+    detailHash: row.detailHash,
+  });
+  sql.exec(
+    `INSERT INTO assignments (id, issuer, issuer_key, schedule, mode, place, busy, state, detail, detail_hash, base_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    row.id,
+    row.issuer,
+    row.issuerKey,
+    JSON.stringify(row.schedule),
+    row.mode,
+    row.place,
+    row.busy ? 1 : 0,
+    row.state,
+    row.detail,
+    row.detailHash,
+    baseHash,
+    now,
+    now,
+  );
+  return baseHash;
+}
+
+function setState(sql: ScheduleSql, id: string, state: AssignmentState, now: number): void {
+  sql.exec('UPDATE assignments SET state = ?, updated_at = ? WHERE id = ?', state, now, id);
+}
+
+function append(sql: ScheduleSql, row: Row, log: readonly LogEntry[], entry: Omit<LogEntry, 'seq' | 'prev' | 'hash'>): LogEntry {
+  const last = log[log.length - 1];
+  const seq = (last?.seq ?? 0) + 1;
+  const prev = last?.hash ?? row.baseHash;
+  const hash = hashOf({ seq, prev, kind: entry.kind, target: entry.target, effect: entry.effect, side: entry.side, at: entry.at });
+  sql.exec(
+    'INSERT INTO log (assignment_id, seq, prev, hash, kind, target, effect, side, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    row.id,
+    seq,
+    prev,
+    hash,
+    entry.kind,
+    entry.target,
+    entry.effect ? JSON.stringify(entry.effect) : null,
+    entry.side,
+    entry.at,
+  );
+  return { seq, prev, hash, ...entry };
+}
+
+function scheduleError(err: unknown): { ok: false; error: 'bad_schedule'; message: string } {
+  if (err instanceof ScheduleError) return { ok: false, error: 'bad_schedule', message: `${err.code}: ${err.message}` };
+  throw err;
+}
+
+/** Whether the schedule expands at all, bounded and within the block limit: null, or the refusal. */
+export function checkSchedule(schedule: ScheduleInput): string | null {
+  try {
+    expand(schedule, [], EVERYTHING);
+    return null;
+  } catch (err) {
+    if (err instanceof ScheduleError) return `${err.code}: ${err.message}`;
+    throw err;
+  }
+}
+
+/**
+ * The worker's own entry (§2.4: straight to `accepted`). A busy one commits time and is refused on a clash; a private
+ * one commits none and is answered with the clashes it would have, as a warning. Run inside one transaction.
+ */
+export function addSelfEntry(sql: ScheduleSql, draft: AssignmentDraft, id: string, now: number): ScheduleResult<{ id: string; warnings: ClashView[] }> {
+  if (countAssignments(sql) >= MAX_ASSIGNMENTS) return { ok: false, error: 'assignment_limit' };
+  const busy = draft.busy === true;
+  const row: Omit<Row, 'baseHash'> = {
+    id,
+    issuer: 'self',
+    issuerKey: null,
+    schedule: draft.schedule,
+    mode: draft.mode,
+    place: draft.place,
+    busy,
+    state: 'accepted',
+    detail: draft.detail ?? null,
+    detailHash: draft.detail ? detailHashOf(draft.detail) : null,
+  };
+  let found: ClashView[];
+  try {
+    const mine = committedIntervals(draft.schedule, expand(draft.schedule, [], EVERYTHING));
+    found = clashesWith(sql, id, mine);
+  } catch (err) {
+    return scheduleError(err);
+  }
+  if (busy && found.length) return { ok: false, error: 'schedule_clash', clashes: found };
+  insert(sql, row, now);
+  return { ok: true, id, warnings: busy ? [] : found };
+}
+
+/** An issuer's offer (§2.4): it holds no time and is never checked here (§3.2 rule 2). Run inside one transaction. */
+export function addOffer(
+  sql: ScheduleSql,
+  draft: AssignmentDraft,
+  issuer: { kind: 'hirer' | 'company'; key: string },
+  id: string,
+  now: number,
+): ScheduleResult<{ id: string }> {
+  if (countAssignments(sql) >= MAX_ASSIGNMENTS) return { ok: false, error: 'assignment_limit' };
+  const bad = checkSchedule(draft.schedule);
+  if (bad) return { ok: false, error: 'bad_schedule', message: bad };
+  insert(
+    sql,
+    {
+      id,
+      issuer: issuer.kind,
+      issuerKey: issuer.key,
+      schedule: draft.schedule,
+      mode: draft.mode,
+      place: draft.place,
+      busy: false,
+      state: 'offered',
+      detail: draft.detail ?? null,
+      detailHash: draft.detail ? detailHashOf(draft.detail) : null,
+    },
+    now,
+  );
+  return { ok: true, id };
+}
+
+/** The worker accepts an offer: checked against every firm Assignment and committed in the same step (§3.2 rule 1). */
+export function acceptOffer(sql: ScheduleSql, id: string, now: number): ScheduleResult<{ id: string; state: AssignmentState }> {
+  const row = readRow(sql, id);
+  if (!row) return { ok: false, error: 'not_found' };
+  if (row.state !== 'offered') return { ok: false, error: 'not_offered' };
+  let found: ClashView[];
+  try {
+    found = clashesWith(sql, id, commitsOf(row, effective(row.issuer, readLog(sql, id)).overrides));
+  } catch (err) {
+    return scheduleError(err);
+  }
+  if (found.length) return { ok: false, error: 'schedule_clash', clashes: found };
+  setState(sql, id, 'accepted', now);
+  return { ok: true, id, state: 'accepted' };
+}
+
+/** The worker declines an offer; it never held time. */
+export function declineOffer(sql: ScheduleSql, id: string, now: number): ScheduleResult<{ id: string; state: AssignmentState }> {
+  const row = readRow(sql, id);
+  if (!row) return { ok: false, error: 'not_found' };
+  if (row.state !== 'offered') return { ok: false, error: 'not_offered' };
+  setState(sql, id, 'declined', now);
+  return { ok: true, id, state: 'declined' };
+}
+
+/**
+ * A plan change (§2.5). On the worker's own entry it takes effect at once and, when the entry is busy, is refused on a
+ * clash (§3.2 rule 4); on an issuer's Assignment it is a proposal the other side answers. Either way it must expand.
+ */
+export function proposeChange(sql: ScheduleSql, id: string, side: Side, effect: PlanEffect, now: number): ScheduleResult<{ seq: number; head: string; pending: boolean }> {
+  const row = readRow(sql, id);
+  if (!row) return { ok: false, error: 'not_found' };
+  if (row.issuer === 'self' && side !== 'worker') return { ok: false, error: 'not_found' };
+  const log = readLog(sql, id);
+  if (log.length >= MAX_LOG_ENTRIES) return { ok: false, error: 'log_limit' };
+  const { overrides } = effective(row.issuer, log);
+  const next = [...overrides, { ...effect, seq: (log[log.length - 1]?.seq ?? 0) + 1 } as ScheduleOverride];
+  let found: ClashView[] = [];
+  try {
+    const commits = commitsOf(row, next);
+    if (row.issuer === 'self' && firm(row)) found = clashesWith(sql, id, commits);
+  } catch (err) {
+    return scheduleError(err);
+  }
+  if (found.length) return { ok: false, error: 'schedule_clash', clashes: found };
+  const target = 'target' in effect ? effect.target : null;
+  const entry = append(sql, row, log, { kind: effect.kind, target, effect, side, at: now });
+  sql.exec('UPDATE assignments SET updated_at = ? WHERE id = ?', now, id);
+  return { ok: true, seq: entry.seq, head: entry.hash, pending: row.issuer !== 'self' };
+}
+
+/**
+ * The answer to the other side's proposal. Accepting a plan on a firm Assignment is checked first: a plan never
+ * creates a clash (§3.2 rule 4). A side never answers its own proposal.
+ */
+export function answerChange(sql: ScheduleSql, id: string, seq: number, side: Side, accept: boolean, now: number): ScheduleResult<{ seq: number; head: string }> {
+  const row = readRow(sql, id);
+  if (!row) return { ok: false, error: 'not_found' };
+  const log = readLog(sql, id);
+  if (log.length >= MAX_LOG_ENTRIES) return { ok: false, error: 'log_limit' };
+  const { overrides, pending } = effective(row.issuer, log);
+  const proposal = pending.find((p) => p.seq === seq);
+  if (!proposal) return { ok: false, error: 'not_pending' };
+  if (proposal.side === side) return { ok: false, error: 'own_entry' };
+  if (accept) {
+    let found: ClashView[] = [];
+    try {
+      const commits = commitsOf(row, [...overrides, { ...proposal.effect, seq } as ScheduleOverride]);
+      if (firm(row)) found = clashesWith(sql, id, commits);
+    } catch (err) {
+      return scheduleError(err);
+    }
+    if (found.length) return { ok: false, error: 'schedule_clash', clashes: found };
+  }
+  const entry = append(sql, row, log, { kind: accept ? 'accept' : 'reject', target: String(seq), effect: null, side, at: now });
+  sql.exec('UPDATE assignments SET updated_at = ? WHERE id = ?', now, id);
+  return { ok: true, seq: entry.seq, head: entry.hash };
+}
+
+/**
+ * The worker's Assignments with their blocks in the window: offers and firm ones, and the worker's private entries;
+ * declined, withdrawn, expired and cancelled ones are left out. One that no longer expands is answered with no blocks.
+ */
+export function listSchedule(sql: ScheduleSql, window: Window, now: number): AssignmentView[] {
+  const rows = sql
+    .exec(`SELECT * FROM assignments WHERE state IN ('offered', 'accepted', 'active', 'completed', 'terminated') ORDER BY created_at`)
+    .toArray()
+    .map(rowOf);
+  const out: AssignmentView[] = [];
+  for (const row of rows) {
+    const log = readLog(sql, row.id);
+    const { overrides, pending } = effective(row.issuer, log);
+    let blocks: Block[] = [];
+    let state = row.state;
+    try {
+      blocks = expand(row.schedule, overrides, window).blocks;
+      state = stateAt(row, expand(row.schedule, overrides, EVERYTHING).blocks, now);
+    } catch {
+      // An Assignment that no longer expands is answered with no blocks.
+    }
+    const view: AssignmentView = {
+      id: row.id,
+      issuer: row.issuer,
+      state,
+      place: row.place,
+      mode: row.mode,
+      timing: row.schedule.timing ?? 'exact',
+      zone: row.schedule.zone,
+      pattern: row.schedule.pattern.kind,
+      head: log[log.length - 1]?.hash ?? row.baseHash,
+      blocks,
+      pending,
+    };
+    if (row.issuer === 'self' && row.busy) view.busy = true;
+    if (row.detail) view.detail = row.detail;
+    if (row.detailHash) view.detailHash = row.detailHash;
+    out.push(view);
+  }
+  return out;
+}
+
+/** The log of one Assignment, for the worker's copy of its head and the tests. */
+export function logOf(sql: ScheduleSql, id: string): LogEntry[] {
+  return readLog(sql, id);
+}
+
+/** Whether the log's chain of hashes holds from the base Assignment to its head. */
+export function verifyLog(sql: ScheduleSql, id: string): boolean {
+  const row = readRow(sql, id);
+  if (!row) return false;
+  let prev = row.baseHash;
+  for (const e of readLog(sql, id)) {
+    if (e.prev !== prev) return false;
+    if (hashOf({ seq: e.seq, prev: e.prev, kind: e.kind, target: e.target, effect: e.effect, side: e.side, at: e.at }) !== e.hash) return false;
+    prev = e.hash;
+  }
+  return true;
+}
+
+// ── The client: what the routes call, one object per schedule key ─────────────────────────────────────────────────
+
+/** What the routes need of a worker's schedule; the object implements it, the tests run it on node:sqlite. */
+export interface WorkerSchedule {
+  list(window: Window, now: number): Promise<AssignmentView[]>;
+  addSelf(draft: AssignmentDraft, id: string, now: number): Promise<ScheduleResult<{ id: string; warnings: ClashView[] }>>;
+  offer(draft: AssignmentDraft, issuer: { kind: 'hirer' | 'company'; key: string }, id: string, now: number): Promise<ScheduleResult<{ id: string }>>;
+  accept(id: string, now: number): Promise<ScheduleResult<{ id: string; state: AssignmentState }>>;
+  decline(id: string, now: number): Promise<ScheduleResult<{ id: string; state: AssignmentState }>>;
+  propose(id: string, side: Side, effect: PlanEffect, now: number): Promise<ScheduleResult<{ seq: number; head: string; pending: boolean }>>;
+  answer(id: string, seq: number, side: Side, accept: boolean, now: number): Promise<ScheduleResult<{ seq: number; head: string }>>;
+}
+
+/** The store's functions over one SQL handle, each in a transaction the caller provides. */
+export function scheduleOn(sql: ScheduleSql, transaction: <T>(fn: () => T) => T = (fn) => fn()): WorkerSchedule {
+  return {
+    list: (window, now) => Promise.resolve(listSchedule(sql, window, now)),
+    addSelf: (draft, id, now) => Promise.resolve(transaction(() => addSelfEntry(sql, draft, id, now))),
+    offer: (draft, issuer, id, now) => Promise.resolve(transaction(() => addOffer(sql, draft, issuer, id, now))),
+    accept: (id, now) => Promise.resolve(transaction(() => acceptOffer(sql, id, now))),
+    decline: (id, now) => Promise.resolve(transaction(() => declineOffer(sql, id, now))),
+    propose: (id, side, effect, now) => Promise.resolve(transaction(() => proposeChange(sql, id, side, effect, now))),
+    answer: (id, seq, side, accept, now) => Promise.resolve(transaction(() => answerChange(sql, id, seq, side, accept, now))),
+  };
+}
+
+// ── The schedule key (§2.1) ───────────────────────────────────────────────────────────────────────────────────────
+
+/** The shortest key accepted: `openssl rand -base64 32` prints 44 characters. */
+export const ASSIGNMENT_KEY_MIN_CHARS = 32;
+/** Domain separation, versioned. */
+const SCHEDULE_KEY_DOMAIN = 'cofferdam-schedule-key-v1';
+
+/** `ASSIGNMENT_KEY`, or null when it is unset or too short. */
+export function assignmentKey(raw: string | undefined): string | null {
+  return typeof raw === 'string' && raw.length >= ASSIGNMENT_KEY_MIN_CHARS ? raw : null;
+}
+
+/**
+ * The worker's schedule key: HMAC-SHA-256 of the Work pseudonym under `ASSIGNMENT_KEY` (§2.1), so the engine derives it
+ * from a listing with no stored link, and neither the key nor the pseudonym alone rebuilds it. `S` and 43 base64url
+ * characters.
+ */
+export async function scheduleKeyOf(key: string, pseudonym: string): Promise<string> {
+  const enc = new TextEncoder();
+  const hmac = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${SCHEDULE_KEY_DOMAIN}\u0000${pseudonym}`)));
+  let s = '';
+  for (const b of mac) s += String.fromCharCode(b);
+  return `S${btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+}

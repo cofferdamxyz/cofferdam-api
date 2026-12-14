@@ -27,6 +27,7 @@ export { OnrampDO } from './services/onrampDO.js';
 export { VaultHandoffDO } from './services/vaultHandoffDO.js';
 export { VaultQuotaDO } from './services/vaultQuotaDO.js';
 export { AccountSuccessionDO } from './services/accountSuccessionDO.js';
+export { WorkerScheduleDO } from './services/schedule/workerScheduleDO.js';
 // The tool layer's named entrypoint for the connector's service binding (workspace build plan B3).
 export { ToolsEntrypoint } from './tools/entrypoint.js';
 export { AttachmentKeysEntrypoint } from './routes/attachmentKeysEntrypoint.js';
@@ -66,6 +67,7 @@ import { handlesRoutes, redactHandlePath } from './routes/handles.js';
 import { handlesWriteRoutes } from './routes/handlesWrite.js';
 import { handlesSuccessionRoutes } from './routes/handlesSuccession.js';
 import { handshakeRoutes } from './routes/handshake.js';
+import { scheduleRoutes } from './routes/schedule.js';
 import { runHandlesCron } from './services/handles/cron.js';
 import { identityLogLine, scrubIdentifiers } from './services/identityLog.js';
 
@@ -187,6 +189,7 @@ app.route('/v1/work', offerRoutes);
 app.route('/v1/jobs', jobsRoutes);
 app.route('/v1/jobs', escrowRoutes);
 app.route('/v1/jobs', jobRequestRoutes);
+app.route('/v1/assignments', scheduleRoutes);
 app.route('/v1/vault', vaultRoutes);
 app.route('/v1/messages/attachments', attachmentRoutes);
 app.route('/v1/testnet', testnetRoutes);
