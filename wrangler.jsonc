@@ -78,9 +78,10 @@
     // here beside any other ENVIRONMENT. KYC_UNIQUENESS_ENABLED stays unset
     // (0103 question 16).
     "KYC_ENABLED": "false",
-    // Agents (workspace decision 0133 rules 5 to 7; src/routes/agents.ts): /v1/agents is a 404 until "true". It also
-    // needs the secret AGENT_KEY (503 agent_key_unprovisioned without it) and the migration v13-agents.
-    "AGENTS_ENABLED": "false",
+    // Agents (workspace decision 0133 rules 5 to 7; src/routes/agents.ts): /v1/agents is a 404 while "false". It also
+    // needs the secret AGENT_KEY (503 agent_key_unprovisioned without it) and the migration v13-agents. On since
+    // 2026-12-14 (the founder); "false" again stops every run and alarm (an alarm then retries every 15 minutes).
+    "AGENTS_ENABLED": "true",
     "KYC_ENFORCEMENT": "false",
     // App Integrity (workspace decisions 0078 and 0080 step 2;
     // src/routes/integrity.ts): off. INTEGRITY_IOS_APP_IDS,
