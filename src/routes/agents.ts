@@ -1,0 +1,402 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * `/v1/agents`: a person's agents (workspace decision 0133 rules 5 to 7; one Durable Object per agent, as Coworkers
+ * keeps its bots). A 404 unless `AGENTS_ENABLED` is exactly `"true"` (`"false"` in `wrangler.jsonc`).
+ *
+ *   GET    /v1/agents?account=0x…                 the agents and the plan's caps
+ *   POST   /v1/agents                             { account, name, instruction, routine?, push? }
+ *   GET    /v1/agents/:id?account=0x…
+ *   PATCH  /v1/agents/:id                         { account, name?, instruction?, routine?, push? }
+ *   DELETE /v1/agents/:id?account=0x…
+ *   POST   /v1/agents/:id/run                     { account }: one run now, answered as its `agent_run` card
+ *   GET    /v1/agents/:id/results?account=0x…     the last 20 cards, newest first
+ *
+ * `routine` is `{ cron, zone, enabled }` or null; `push` is the phone's sealed push address (decision 0131) or null.
+ *
+ * The gate is the chat's: `CHAT_IP_RL` first, then a fast `csa1:` session pinned to the account (a v2 token with its
+ * `DPoP` proof, or a v1 bearer token while those last), an active High on the account, remembered five minutes
+ * (`authorityMemo`), the account's root (decision 0114; a moved account answers `409 account_moved`), then `CHAT_RL`
+ * on `agents:<account>`. Development never admits a request without a token: these routes keep state per account.
+ * Then: `503 agents_unprovisioned` without both objects bound, `503 agent_key_unprovisioned` without `AGENT_KEY`.
+ *
+ * Every request is read strictly (no unknown key; a name of at most 60 characters, an instruction of at most 2,000,
+ * neither carrying an address-like identifier). The plan's caps answer `403 agent_limit`, `403 routine_limit` and a
+ * routine's `400 too_frequent` or `400 over_plan`; a run's meter `429 fair_use_cap` or `503 ai_budget_reached`.
+ * No log line carries a name, an instruction, a result or the account.
+ */
+
+import { Hono, type Context } from 'hono';
+import { getAddress } from 'viem';
+
+import type { Env } from '../env.js';
+import { accountRootOf, rootRefusal } from '../services/accountSuccession.js';
+import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorityCheck.js';
+import { TIER } from '../services/ceremony.js';
+import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
+import type { AgentResult, AgentView, CoreError, CreateInput, UpdateInput } from '../services/agents/core.js';
+import type { AgentRunCard, RunTrigger } from '../services/agents/card.js';
+import type { MeterRefusal } from '../services/agents/meter.js';
+import { planFor, type AgentPlan } from '../services/agents/plans.js';
+import { checkRoutine, RoutineError, type Routine } from '../services/agents/routine.js';
+import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../services/agents/run.js';
+import { agentKey } from '../services/agents/seal.js';
+import type { HubAgent } from '../services/agents/store.js';
+import { isSealedAddress } from '../services/notify.js';
+import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
+import type { PasskeySession } from '../services/sessionAttestation.js';
+import { checkSession, isRefusal } from '../services/sessionGate.js';
+import { findIdentifier } from '../tools/identifiers.js';
+
+type C = Context<{ Bindings: Env }>;
+
+/** The account's hub, as the routes call it. */
+export interface HubPort {
+  list(): Promise<HubAgent[]>;
+  add(id: string, now: number, max: number): Promise<'ok' | 'agent_limit'>;
+  has(id: string): Promise<boolean>;
+  remove(id: string): Promise<boolean>;
+  setRoutine(id: string, on: boolean, max: number): Promise<'ok' | 'routine_limit' | 'not_found'>;
+}
+
+/** One agent's object, as the routes call it. */
+export interface AgentPort {
+  create(input: CreateInput): Promise<AgentView | CoreError>;
+  get(): Promise<AgentView | CoreError>;
+  update(patch: UpdateInput): Promise<AgentView | CoreError>;
+  remove(): Promise<boolean>;
+  results(limit?: number): Promise<AgentResult[] | CoreError>;
+  run(trigger: RunTrigger): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError>;
+}
+
+export interface AgentPorts {
+  hub(root: string): HubPort;
+  agent(root: string, id: string): AgentPort;
+}
+
+export interface AgentRouteDeps {
+  attestationMaxAgeMs: number;
+  now(): number;
+  authorityCheck(env: Env, att: PasskeySession): Promise<AuthorityCheck>;
+  authorityMemo: AuthorityMemo;
+  /** The objects, or null when either namespace is unbound (default: from the env). */
+  ports?(env: Env): AgentPorts | null;
+  /** The account's root (default: the succession store). */
+  rootOf?(env: Env, account: string): Promise<string>;
+  replayStore?(env: Env): ReplayStore | null;
+}
+
+export function envAgentPorts(env: Env): AgentPorts | null {
+  const hubs = env.AGENT_HUB_DO;
+  const agents = env.AGENT_DO;
+  if (!hubs || !agents) return null;
+  return {
+    hub: (root) => hubs.getByName(root) as unknown as HubPort,
+    agent: (root, id) => agents.getByName(`${root}:${id}`) as unknown as AgentPort,
+  };
+}
+
+export const defaultAgentRouteDeps: AgentRouteDeps = {
+  attestationMaxAgeMs: 60 * 60 * 1000,
+  now: () => Date.now(),
+  authorityCheck: (env, att) => checkOnChainAuthority(att, env),
+  authorityMemo: createAuthorityMemo(),
+  ports: envAgentPorts,
+};
+
+const log = (fields: Record<string, unknown>) => console.log(JSON.stringify(fields));
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const AGENT_ID = /^[a-f0-9]{20}$/;
+// eslint-disable-next-line no-control-regex -- refusing control characters is the point
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+
+class BadRequest extends Error {
+  constructor(
+    message: string,
+    readonly error: string = 'bad_request',
+  ) {
+    super(message);
+  }
+}
+
+async function overLimit(rl: RateLimit | undefined, key: string): Promise<boolean> {
+  if (!rl) return false;
+  try {
+    return !(await rl.limit({ key })).success;
+  } catch {
+    return false;
+  }
+}
+
+function text(v: unknown, field: string, max: number): string {
+  if (typeof v !== 'string') throw new BadRequest(`${field} must be a string`);
+  const t = v.trim();
+  if (!t || t.length > max) throw new BadRequest(`${field} must be 1 to ${max} characters`);
+  if (CONTROL.test(t)) throw new BadRequest(`${field} has control characters`);
+  if (findIdentifier(t)) throw new BadRequest(`${field} must not carry an address or another long identifier`, 'identifier_in_input');
+  return t;
+}
+
+function routineInput(v: unknown, plan: AgentPlan, now: number): Routine | null {
+  if (v === null) return null;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new BadRequest('routine must be an object or null');
+  const r = v as Record<string, unknown>;
+  for (const k of Object.keys(r)) if (!['cron', 'zone', 'enabled'].includes(k)) throw new BadRequest(`unknown key routine.${k}`);
+  if (typeof r.cron !== 'string' || typeof r.zone !== 'string' || typeof r.enabled !== 'boolean') {
+    throw new BadRequest('routine needs cron, zone and enabled');
+  }
+  try {
+    return checkRoutine({ cron: r.cron, zone: r.zone, enabled: r.enabled }, { maxRunsPerDay: plan.maxRunsPerDay }, now);
+  } catch (err) {
+    if (err instanceof RoutineError) throw new BadRequest(err.message, err.code);
+    throw err;
+  }
+}
+
+function pushInput(v: unknown): string | null {
+  if (v === null) return null;
+  if (!isSealedAddress(v)) throw new BadRequest('push must be a sealed push address or null');
+  return v;
+}
+
+function strictKeys(b: Record<string, unknown>, allowed: string[]): void {
+  for (const k of Object.keys(b)) if (!allowed.includes(k)) throw new BadRequest(`unknown key ${k}`);
+}
+
+async function jsonBody(c: C): Promise<Record<string, unknown>> {
+  const len = Number(c.req.header('content-length') ?? 0);
+  if (len > 16_384) throw new BadRequest('the body is too large');
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new BadRequest('invalid JSON body');
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequest('the body must be an object');
+  return raw as Record<string, unknown>;
+}
+
+const CORE_STATUS: Record<CoreError, { status: 404 | 409 | 503; error: string }> = {
+  not_found: { status: 404, error: 'not_found' },
+  agent_key_unprovisioned: { status: 503, error: 'agent_key_unprovisioned' },
+  unreadable: { status: 409, error: 'agent_unreadable' },
+  busy: { status: 409, error: 'agent_busy' },
+};
+
+const isCoreError = (v: unknown): v is CoreError => typeof v === 'string';
+
+const planView = (plan: AgentPlan) => ({ id: plan.id, maxAgents: plan.maxAgents, maxRoutines: plan.maxRoutines, maxRunsPerDay: plan.maxRunsPerDay });
+
+export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) {
+  const routes = new Hono<{ Bindings: Env }>();
+  const portsOf = (env: Env) => (deps.ports ?? envAgentPorts)(env);
+  const rootOf = (env: Env, account: string) => (deps.rootOf ?? accountRootOf)(env, account);
+
+  async function authority(env: Env, att: PasskeySession): Promise<AuthorityCheck> {
+    const remembered = await deps.authorityMemo.get(att);
+    if (remembered) return remembered;
+    const check = await deps.authorityCheck(env, att);
+    if (check.status === 'active' && check.tier === TIER.High) await deps.authorityMemo.put(att, check);
+    return check;
+  }
+
+  /** The gate: the answer to send, or the account's root and its ports. */
+  async function gate(c: C, raw: unknown): Promise<Response | { root: string; ports: AgentPorts; plan: AgentPlan }> {
+    if (typeof raw !== 'string' || !ADDRESS.test(raw)) return c.json({ ok: false, error: 'bad_request', message: 'account must be a 0x address' }, 400);
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip && (await overLimit(c.env.CHAT_IP_RL, `agents-ip:${ip}`))) {
+      return c.json({ ok: false, error: 'rate_limited', message: 'too many requests from this network; retry shortly' }, 429);
+    }
+    const account = getAddress(raw);
+    const result = await checkSession(
+      { env: c.env, authorization: c.req.header('authorization'), proof: c.req.header('dpop'), method: c.req.method, url: c.req.url },
+      { account, requiredTier: 'fast', v1MaxAgeMs: deps.attestationMaxAgeMs, now: deps.now(), replay: (deps.replayStore ?? envReplayStore)(c.env) },
+    );
+    if (isRefusal(result)) return c.json(result.body, result.status);
+    const check = await authority(c.env, result.session);
+    if (check.status === 'check_failed') return c.json({ ok: false, error: 'authority_check_unavailable', message: check.message }, 503);
+    if (check.status !== 'active' || check.tier !== TIER.High) {
+      return c.json({ ok: false, error: 'attestation_rejected', message: `the token's key is not an active High authority on ${account}` }, 401);
+    }
+    const moved = await rootRefusal(c.env, account);
+    if (moved) return c.json(moved.body, moved.status);
+    if (await overLimit(c.env.CHAT_RL, `agents:${account.toLowerCase()}`)) {
+      return c.json({ ok: false, error: 'rate_limited', message: 'slow down a little; retry shortly' }, 429);
+    }
+    const ports = portsOf(c.env);
+    if (!ports) return c.json({ ok: false, error: 'agents_unprovisioned' }, 503);
+    if (!agentKey(c.env.AGENT_KEY)) return c.json({ ok: false, error: 'agent_key_unprovisioned' }, 503);
+    let root: string;
+    try {
+      root = (await rootOf(c.env, account)).toLowerCase();
+    } catch {
+      return c.json({ ok: false, error: 'succession_unavailable' }, 503);
+    }
+    return { root, ports, plan: planFor(root) };
+  }
+
+  const fail = (c: C, err: unknown) => {
+    if (err instanceof BadRequest) return c.json({ ok: false, error: err.error, message: err.message }, 400);
+    throw err;
+  };
+  const coreFail = (c: C, e: CoreError) => c.json({ ok: false, error: CORE_STATUS[e].error }, CORE_STATUS[e].status);
+
+  // Off unless switched on: the whole family answers as a route that does not exist.
+  routes.use('*', async (c, next) => {
+    if (c.env.AGENTS_ENABLED !== 'true') return c.json({ ok: false, error: 'not_found' }, 404);
+    await next();
+    return undefined;
+  });
+
+  routes.get('/', async (c) => {
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const list = await g.ports.hub(g.root).list();
+    const agents = [];
+    for (const a of list) {
+      const view = await g.ports.agent(g.root, a.id).get();
+      if (isCoreError(view)) {
+        if (view === 'not_found') continue;
+        agents.push({ id: a.id, error: CORE_STATUS[view].error });
+      } else {
+        agents.push(view);
+      }
+    }
+    return c.json({ ok: true, agents, plan: planView(g.plan) });
+  });
+
+  routes.post('/', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = await jsonBody(c);
+    } catch (err) {
+      return fail(c, err);
+    }
+    const g = await gate(c, body.account);
+    if (g instanceof Response) return g;
+    let input: { name: string; instruction: string; routine: Routine | null; push: string | null };
+    try {
+      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push']);
+      input = {
+        name: text(body.name, 'name', NAME_MAX_CHARS),
+        instruction: text(body.instruction, 'instruction', INSTRUCTION_MAX_CHARS),
+        routine: body.routine === undefined ? null : routineInput(body.routine, g.plan, deps.now()),
+        push: body.push === undefined ? null : pushInput(body.push),
+      };
+    } catch (err) {
+      return fail(c, err);
+    }
+    const id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+    const hub = g.ports.hub(g.root);
+    if ((await hub.add(id, deps.now(), g.plan.maxAgents)) === 'agent_limit') {
+      return c.json({ ok: false, error: 'agent_limit', limit: g.plan.maxAgents }, 403);
+    }
+    if (input.routine?.enabled && (await hub.setRoutine(id, true, g.plan.maxRoutines)) !== 'ok') {
+      await hub.remove(id);
+      return c.json({ ok: false, error: 'routine_limit', limit: g.plan.maxRoutines }, 403);
+    }
+    const view = await g.ports.agent(g.root, id).create({ id, owner: g.root, stepCap: g.plan.stepCap, ...input });
+    if (isCoreError(view)) {
+      await hub.remove(id);
+      return coreFail(c, view);
+    }
+    log({ event: 'agent_created', routine: Boolean(input.routine?.enabled) });
+    return c.json({ ok: true, agent: view }, 201);
+  });
+
+  /** The path's agent, when the root's hub lists it. */
+  async function owned(c: C, g: { root: string; ports: AgentPorts }): Promise<AgentPort | Response> {
+    const id = c.req.param('id') ?? '';
+    if (!AGENT_ID.test(id) || !(await g.ports.hub(g.root).has(id))) return c.json({ ok: false, error: 'not_found' }, 404);
+    return g.ports.agent(g.root, id);
+  }
+
+  routes.get('/:id', async (c) => {
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const view = await agent.get();
+    return isCoreError(view) ? coreFail(c, view) : c.json({ ok: true, agent: view });
+  });
+
+  routes.patch('/:id', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = await jsonBody(c);
+    } catch (err) {
+      return fail(c, err);
+    }
+    const g = await gate(c, body.account);
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const patch: UpdateInput = {};
+    try {
+      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push']);
+      if (body.name !== undefined) patch.name = text(body.name, 'name', NAME_MAX_CHARS);
+      if (body.instruction !== undefined) patch.instruction = text(body.instruction, 'instruction', INSTRUCTION_MAX_CHARS);
+      if (body.routine !== undefined) patch.routine = routineInput(body.routine, g.plan, deps.now());
+      if (body.push !== undefined) patch.push = pushInput(body.push);
+    } catch (err) {
+      return fail(c, err);
+    }
+    const id = c.req.param('id');
+    if (patch.routine !== undefined) {
+      const on = Boolean(patch.routine?.enabled);
+      const set = await g.ports.hub(g.root).setRoutine(id, on, g.plan.maxRoutines);
+      if (set === 'routine_limit') return c.json({ ok: false, error: 'routine_limit', limit: g.plan.maxRoutines }, 403);
+      if (set === 'not_found') return c.json({ ok: false, error: 'not_found' }, 404);
+    }
+    const view = await agent.update(patch);
+    return isCoreError(view) ? coreFail(c, view) : c.json({ ok: true, agent: view });
+  });
+
+  routes.delete('/:id', async (c) => {
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    // The object first: a hub entry without its object is listed as gone; an object without its entry is unreachable.
+    await agent.remove();
+    await g.ports.hub(g.root).remove(c.req.param('id'));
+    log({ event: 'agent_deleted' });
+    return c.json({ ok: true });
+  });
+
+  routes.post('/:id/run', async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = await jsonBody(c);
+      strictKeys(body, ['account']);
+    } catch (err) {
+      return fail(c, err);
+    }
+    const g = await gate(c, body.account);
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const out = await agent.run('manual');
+    if (isCoreError(out)) return coreFail(c, out);
+    if (!out.ok) {
+      const r = out.refusal;
+      if (r.resetsAt) c.header('retry-after', String(Math.max(1, Math.ceil((Date.parse(r.resetsAt) - deps.now()) / 1000))));
+      return c.json({ ok: false, error: r.error, ...(r.resetsAt ? { resetsAt: r.resetsAt } : {}) }, r.status);
+    }
+    return c.json({ ok: true, result: out.card });
+  });
+
+  routes.get('/:id/results', async (c) => {
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const results = await agent.results();
+    return isCoreError(results) ? coreFail(c, results) : c.json({ ok: true, results });
+  });
+
+  return routes;
+}
+
+export const agentRoutes = createAgentRoutes();

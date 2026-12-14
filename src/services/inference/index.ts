@@ -43,7 +43,8 @@ export type InferenceOp =
   | 'work-decide'
   | 'work-parse'
   | 'work-document'
-  | 'work-job-profile';
+  | 'work-job-profile'
+  | 'agent-run';
 
 export type InferenceModelVar =
   | 'CHAT_ROUTER_MODEL'
@@ -62,7 +63,8 @@ export type InferenceModelVar =
   | 'WORK_PARSE_MODEL'
   | 'WORK_DOCUMENT_MODEL'
   | 'WORK_DECIDE_MODEL'
-  | 'WORK_JOB_PROFILE_MODEL';
+  | 'WORK_JOB_PROFILE_MODEL'
+  | 'AGENT_RUN_MODEL';
 
 export interface OpSpec {
   /** The model when neither KV nor the environment pins one. */
@@ -145,6 +147,10 @@ export const OPS: Record<InferenceOp, OpSpec> = {
   // follows the request's length (`jobProfile.ts` `effortFor`): low for a short request, where it read regional titles
   // a little better, off for a pasted vacancy, where low matched no better at five times the time.
   'work-job-profile': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', envVar: 'WORK_JOB_PROFILE_MODEL', timeoutMs: 45_000 },
+  // One step of an agent's run (workspace decision 0133 rules 5 to 7; `services/agents/run.ts`): today's Thinking
+  // model, DeepSeek V4.1 Flash at low effort, with the plane's read tools offered. Not a document op, so it goes through
+  // the strict gateway, whose DLP is the second shield on an instruction the person typed. The Thinking tier's window.
+  'agent-run': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', envVar: 'AGENT_RUN_MODEL', timeoutMs: 45_000 },
 };
 
 /**

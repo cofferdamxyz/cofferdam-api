@@ -24,6 +24,8 @@ import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
 import type { VaultQuotaDO } from './services/vaultQuotaDO.js';
 import type { AccountSuccessionDO } from './services/accountSuccessionDO.js';
+import type { AgentDO } from './services/agents/agentDO.js';
+import type { AgentHubDO } from './services/agents/hubDO.js';
 
 export interface Env {
   // ── vars ────────────────────────────────────────────────────────
@@ -793,6 +795,22 @@ export interface Env {
    */
   PUSH_EVENTS?: PushEventsBinding;
   // PROVER: Service<ProverRpc>;  // Sessions 4-5
+
+  // ── Agents (workspace decision 0133 rules 5 to 7; routes/agents.ts, services/agents/) ──
+  /** `/v1/agents/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
+  AGENTS_ENABLED?: string;
+  /** One object per account root: its agents and the plan's cap, and the run reservations (`plane:global` for the plane's). Migration `v13-agents`. */
+  AGENT_HUB_DO?: DurableObjectNamespace<AgentHubDO>;
+  /** One object per agent, named `<root>:<id>`: its sealed instruction, routine, last 20 results. Migration `v13-agents`. */
+  AGENT_DO?: DurableObjectNamespace<AgentDO>;
+  /**
+   * The secret an agent's name, instruction and results are sealed under at rest (AES-256-GCM, a key derived with
+   * HKDF-SHA-256; at least 32 characters). Unset, the routes answer `503 agent_key_unprovisioned`. Rotating it makes
+   * every stored agent unreadable.
+   */
+  AGENT_KEY?: string;
+  /** One step of an agent's run (`services/agents/run.ts`); unset, DeepSeek V4.1 Flash, today's Thinking model. */
+  AGENT_RUN_MODEL?: string;
 
   // ── Durable Object namespaces (provisioned in later sessions) ───
   // SESSION_DO: DurableObjectNamespace;

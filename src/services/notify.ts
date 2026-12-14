@@ -9,7 +9,7 @@
  */
 
 /** The kinds the relay knows (its `EVENT_KINDS`). */
-export type PushKind = 'job_offer' | 'job_chosen' | 'job_award_ending' | 'job_unfilled';
+export type PushKind = 'job_offer' | 'job_chosen' | 'job_award_ending' | 'job_unfilled' | 'agent_result';
 export type PushOutcome = 'delivered' | 'gone' | 'retry' | 'rejected';
 
 /** The relay's `Events` entrypoint as the binding exposes it. */

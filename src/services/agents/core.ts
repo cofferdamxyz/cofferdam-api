@@ -1,0 +1,324 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * One agent's behaviour, behind `AgentDO` (workspace decision 0133 rule 6 (a)): its sealed row, its routine on the
+ * object's alarm, its runs and its last results. Pure apart from the seams it is given, so the tests run it on
+ * `node:sqlite` with a fake clock, alarm and executor.
+ *
+ *  - A run is refused while another runs (`busy`, at most `RUN_LEASE_MS`), so the alarm and Run now never overlap.
+ *  - A routine's run that the alarm reaches more than ten minutes late is skipped and recorded `skipped` (`missed`);
+ *    the next run is planned after now either way, never caught up.
+ *  - A routine's run that fails counts toward `MAX_FAILURES`; the tenth in a row turns the routine off. A meter
+ *    refusal is recorded `skipped` and counts nothing: the allowance comes back at the month's turn.
+ *  - A finished routine run pushes `agent_result` to the phone's sealed address when it gave one; the push carries the
+ *    kind and the agent's id, never the result.
+ */
+
+import { buildRunCard, type AgentRunCard, type RunTrigger } from './card.js';
+import type { MeterRefusal } from './meter.js';
+import { alarmDecision, MAX_FAILURES, nextRun, parseCron, type Routine } from './routine.js';
+import { open, seal, sealContext } from './seal.js';
+import {
+  addResult,
+  clearAgent,
+  listResults,
+  readAgentRow,
+  writeAgentRow,
+  type AgentRow,
+  type AgentSql,
+} from './store.js';
+
+/** How long a started run holds the agent before another may start (a run that crashed frees it after this). */
+export const RUN_LEASE_MS = 10 * 60_000;
+
+export type ExecuteResult = { ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal };
+
+export interface ExecuteInput {
+  agentId: string;
+  name: string;
+  instruction: string;
+  background: boolean;
+  stepCap: number;
+  trigger: RunTrigger;
+}
+
+export interface AgentCoreDeps {
+  sql: AgentSql;
+  /** The object's name, `<root>:<id>`, bound into every sealed blob. */
+  objectName: string;
+  key: CryptoKey | null;
+  now(): number;
+  setAlarm(at: number | null): Promise<void>;
+  /** Meter, run and settle one run; throws when the run itself failed. */
+  execute(input: ExecuteInput): Promise<ExecuteResult>;
+  /** The hub's record of whether the routine is on, when the core turns it off. */
+  routineOff(): Promise<void>;
+  notify?(push: string, agentId: string): Promise<void>;
+  log(fields: Record<string, unknown>): void;
+}
+
+export interface AgentView {
+  id: string;
+  name: string;
+  instruction: string;
+  routine: Routine | null;
+  nextRunAt: string | null;
+  failures: number;
+  stepCap: number;
+  pushOn: boolean;
+  running: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastRunAt: string | null;
+}
+
+export interface AgentResult {
+  at: string;
+  trigger: string;
+  status: string;
+  card: AgentRunCard | null;
+}
+
+export type CoreError = 'not_found' | 'agent_key_unprovisioned' | 'unreadable' | 'busy';
+
+export interface CreateInput {
+  id: string;
+  owner: string;
+  name: string;
+  instruction: string;
+  routine: Routine | null;
+  stepCap: number;
+  push: string | null;
+}
+
+export interface UpdateInput {
+  name?: string;
+  instruction?: string;
+  /** null removes the routine. */
+  routine?: Routine | null;
+  push?: string | null;
+  stepCap?: number;
+}
+
+const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
+
+function routineOf(row: AgentRow): Routine | null {
+  if (!row.routine) return null;
+  try {
+    const r = JSON.parse(row.routine) as Routine;
+    return typeof r.cron === 'string' && typeof r.zone === 'string' ? { cron: r.cron, zone: r.zone, enabled: r.enabled === true } : null;
+  } catch {
+    return null;
+  }
+}
+
+export class AgentCore {
+  constructor(private readonly deps: AgentCoreDeps) {}
+
+  private ctx(field: 'name' | 'instruction' | 'result') {
+    return sealContext(this.deps.objectName, field);
+  }
+
+  /** The next run of an enabled routine after `after`, or null. */
+  private planNext(routine: Routine | null, after: number): number | null {
+    if (!routine?.enabled) return null;
+    return nextRun(parseCron(routine.cron), routine.zone, after);
+  }
+
+  private async view(row: AgentRow): Promise<AgentView | CoreError> {
+    const key = this.deps.key;
+    if (!key) return 'agent_key_unprovisioned';
+    const [name, instruction] = await Promise.all([open(key, row.nameSealed, this.ctx('name')), open(key, row.instructionSealed, this.ctx('instruction'))]);
+    if (name == null || instruction == null) return 'unreadable';
+    const now = this.deps.now();
+    return {
+      id: row.id,
+      name,
+      instruction,
+      routine: routineOf(row),
+      nextRunAt: iso(row.nextRunAt),
+      failures: row.failures,
+      stepCap: row.stepCap,
+      pushOn: row.push != null,
+      running: row.runningSince != null && now - row.runningSince < RUN_LEASE_MS,
+      createdAt: iso(row.createdAt)!,
+      updatedAt: iso(row.updatedAt)!,
+      lastRunAt: iso(row.lastRunAt),
+    };
+  }
+
+  async create(input: CreateInput): Promise<AgentView | CoreError> {
+    const key = this.deps.key;
+    if (!key) return 'agent_key_unprovisioned';
+    const now = this.deps.now();
+    const nextRunAt = this.planNext(input.routine, now);
+    const row: AgentRow = {
+      id: input.id,
+      owner: input.owner,
+      nameSealed: await seal(key, input.name, this.ctx('name')),
+      instructionSealed: await seal(key, input.instruction, this.ctx('instruction')),
+      routine: input.routine ? JSON.stringify(input.routine) : null,
+      nextRunAt,
+      failures: 0,
+      stepCap: input.stepCap,
+      push: input.push,
+      runningSince: null,
+      createdAt: now,
+      updatedAt: now,
+      lastRunAt: null,
+    };
+    writeAgentRow(this.deps.sql, row);
+    await this.deps.setAlarm(nextRunAt);
+    return this.view(row);
+  }
+
+  async get(): Promise<AgentView | CoreError> {
+    const row = readAgentRow(this.deps.sql);
+    return row ? this.view(row) : 'not_found';
+  }
+
+  async update(patch: UpdateInput): Promise<AgentView | CoreError> {
+    const key = this.deps.key;
+    if (!key) return 'agent_key_unprovisioned';
+    const row = readAgentRow(this.deps.sql);
+    if (!row) return 'not_found';
+    const now = this.deps.now();
+    const next: AgentRow = { ...row, updatedAt: now };
+    if (patch.name !== undefined) next.nameSealed = await seal(key, patch.name, this.ctx('name'));
+    if (patch.instruction !== undefined) next.instructionSealed = await seal(key, patch.instruction, this.ctx('instruction'));
+    if (patch.push !== undefined) next.push = patch.push;
+    if (patch.stepCap !== undefined) next.stepCap = patch.stepCap;
+    if (patch.routine !== undefined) {
+      next.routine = patch.routine ? JSON.stringify(patch.routine) : null;
+      // A routine turned on again starts its count of failures afresh.
+      if (patch.routine?.enabled) next.failures = 0;
+      next.nextRunAt = this.planNext(patch.routine, now);
+      await this.deps.setAlarm(next.nextRunAt);
+    }
+    writeAgentRow(this.deps.sql, next);
+    return this.view(next);
+  }
+
+  async remove(): Promise<boolean> {
+    const had = readAgentRow(this.deps.sql) != null;
+    clearAgent(this.deps.sql);
+    await this.deps.setAlarm(null);
+    return had;
+  }
+
+  async results(limit?: number): Promise<AgentResult[] | CoreError> {
+    const key = this.deps.key;
+    if (!key) return 'agent_key_unprovisioned';
+    if (!readAgentRow(this.deps.sql)) return 'not_found';
+    return Promise.all(
+      listResults(this.deps.sql, limit).map(async (r) => {
+        const text = await open(key, r.sealed, this.ctx('result'));
+        let card: AgentRunCard | null;
+        try {
+          card = text ? (JSON.parse(text) as AgentRunCard) : null;
+        } catch {
+          card = null;
+        }
+        return { at: iso(r.at)!, trigger: r.trigger, status: r.status, card };
+      }),
+    );
+  }
+
+  private async record(card: AgentRunCard): Promise<void> {
+    const key = this.deps.key!;
+    addResult(this.deps.sql, {
+      at: Date.parse(card.at),
+      trigger: card.trigger,
+      status: card.status,
+      sealed: await seal(key, JSON.stringify(card), this.ctx('result')),
+    });
+  }
+
+  /**
+   * One run. Answers the card, a meter refusal (recorded as a skipped card when a routine made it), or a core error.
+   */
+  async run(trigger: RunTrigger): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError> {
+    const key = this.deps.key;
+    if (!key) return 'agent_key_unprovisioned';
+    const row = readAgentRow(this.deps.sql);
+    if (!row) return 'not_found';
+    const now = this.deps.now();
+    if (row.runningSince != null && now - row.runningSince < RUN_LEASE_MS) return 'busy';
+    const background = trigger === 'routine';
+    const [name, instruction] = await Promise.all([open(key, row.nameSealed, this.ctx('name')), open(key, row.instructionSealed, this.ctx('instruction'))]);
+    if (name == null || instruction == null) {
+      const card = buildRunCard({ agentId: row.id, title: 'Agent', text: '', status: 'failed', reason: 'unreadable', trigger, at: now });
+      await this.record(card);
+      return 'unreadable';
+    }
+    writeAgentRow(this.deps.sql, { ...row, runningSince: now });
+    let card: AgentRunCard;
+    let failed = false;
+    let refusal: MeterRefusal | null = null;
+    try {
+      const out = await this.deps.execute({ agentId: row.id, name, instruction, background, stepCap: row.stepCap, trigger });
+      if (out.ok) {
+        card = out.card;
+      } else {
+        refusal = out.refusal;
+        const reason = refusal.error === 'fair_use_cap' || refusal.error === 'ai_budget_reached' ? refusal.error : null;
+        card = buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason, trigger, at: this.deps.now() });
+      }
+    } catch (err) {
+      failed = true;
+      this.deps.log({ event: 'agent_run_failed', trigger, reason: err instanceof Error ? err.name : 'error' });
+      card = buildRunCard({ agentId: row.id, title: name, text: '', status: 'failed', reason: 'model_failed', trigger, at: this.deps.now() });
+    }
+    // A refused manual run is the route's answer, not a result; a routine's is kept so the person sees why.
+    if (!(refusal && !background)) await this.record(card);
+    const after = readAgentRow(this.deps.sql) ?? row;
+    const failures = background && failed ? after.failures + 1 : background && !refusal ? 0 : after.failures;
+    writeAgentRow(this.deps.sql, { ...after, runningSince: null, lastRunAt: refusal ? after.lastRunAt : this.deps.now(), failures });
+    this.deps.log({ event: 'agent_run', trigger, status: card.status, ...(card.reason ? { reason: card.reason } : {}), cards: card.cards.length, asks: card.asks.length });
+    if (background && !refusal && after.push && this.deps.notify) {
+      try {
+        await this.deps.notify(after.push, row.id);
+      } catch {
+        // a push never fails the run
+      }
+    }
+    return refusal ? { ok: false, refusal } : { ok: true, card };
+  }
+
+  /** The routine's alarm: run (or skip a missed run), then plan the next one; off after the tenth failure in a row. */
+  async alarm(): Promise<void> {
+    const row = readAgentRow(this.deps.sql);
+    if (!row) return;
+    const routine = routineOf(row);
+    if (!routine?.enabled || row.nextRunAt == null) return;
+    const now = this.deps.now();
+    if (row.nextRunAt > now) {
+      await this.deps.setAlarm(row.nextRunAt);
+      return;
+    }
+    if (alarmDecision(row.nextRunAt, now) === 'missed') {
+      this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason: 'missed' });
+      if (this.deps.key) {
+        const name = (await open(this.deps.key, row.nameSealed, this.ctx('name'))) ?? 'Agent';
+        await this.record(buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason: 'missed', trigger: 'routine', at: now }));
+      }
+    } else {
+      await this.run('routine');
+    }
+    const after = readAgentRow(this.deps.sql);
+    if (!after) return;
+    const current = routineOf(after);
+    if (current?.enabled && after.failures >= MAX_FAILURES) {
+      writeAgentRow(this.deps.sql, { ...after, routine: JSON.stringify({ ...current, enabled: false }), nextRunAt: null });
+      await this.deps.setAlarm(null);
+      this.deps.log({ event: 'agent_routine_off', reason: 'failures' });
+      await this.deps.routineOff();
+      return;
+    }
+    const nextRunAt = this.planNext(current, Math.max(now, this.deps.now()));
+    writeAgentRow(this.deps.sql, { ...after, nextRunAt });
+    await this.deps.setAlarm(nextRunAt);
+  }
+}
+

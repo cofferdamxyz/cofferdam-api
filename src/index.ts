@@ -27,6 +27,8 @@ export { OnrampDO } from './services/onrampDO.js';
 export { VaultHandoffDO } from './services/vaultHandoffDO.js';
 export { VaultQuotaDO } from './services/vaultQuotaDO.js';
 export { AccountSuccessionDO } from './services/accountSuccessionDO.js';
+export { AgentHubDO } from './services/agents/hubDO.js';
+export { AgentDO } from './services/agents/agentDO.js';
 // The tool layer's named entrypoint for the connector's service binding (workspace build plan B3).
 export { ToolsEntrypoint } from './tools/entrypoint.js';
 export { AttachmentKeysEntrypoint } from './routes/attachmentKeysEntrypoint.js';
@@ -35,6 +37,7 @@ import { logger } from 'hono/logger';
 import { BaseError } from 'viem';
 import type { Env } from './env.js';
 import { activityRoutes } from './routes/activity.js';
+import { agentRoutes } from './routes/agents.js';
 import { chatRoutes } from './routes/chat.js';
 import { attesterRoutes } from './routes/attester.js';
 import { ceremonyRoutes } from './routes/ceremony.js';
@@ -198,6 +201,8 @@ app.route('/v1/integrity', integrityRoutes);
 app.route('/v1/pepper', pepperRoutes);
 // The same, on ONRAMP_ENABLED.
 app.route('/v1/onramp', onrampRoutes);
+// The same, on AGENTS_ENABLED (workspace decision 0133 rules 5 to 7).
+app.route('/v1/agents', agentRoutes);
 app.route('/v1/handles', handlesRoutes);
 app.route('/v1/handles', handlesWriteRoutes);
 app.route('/v1/handles', handlesSuccessionRoutes);
