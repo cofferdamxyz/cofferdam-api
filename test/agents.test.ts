@@ -331,7 +331,7 @@ describe('a run', () => {
     let t = 0;
     const inference = fakeInference([{ calls: [{ name: 'explain' }] }, { content: 'Here is what I have.' }]);
     const tools = fakeTools();
-    const call = tools.call;
+    const call = tools.call.bind(tools);
     tools.call = async (n, a) => ((t += 6 * 60_000), call(n, a));
     const out = await runAgent({ inference, tools, now: () => t, log: () => {} }, input());
     expect(inference.seen[1]!.tools).toBeUndefined();
