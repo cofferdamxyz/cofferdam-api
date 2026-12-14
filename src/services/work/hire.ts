@@ -65,7 +65,7 @@ import { failureCode, type ExecutorOptions } from './executor.js';
 import { estimatedUsage, usageOrEstimate, withCalls, type WorkCall } from './fields.js';
 import { INTENT_MAX_CHARS, parseIntent, type IntentFields } from './intent.js';
 import { h3CenterChildAt, isH3Cell, REGION, type Scope } from './listings.js';
-import { ISO_DAY, readStart, type JobStart } from './start.js';
+import { ISO_DAY, readLength, readStart, type JobStart } from './start.js';
 import { MAX_REGIONS, recall, type RecallDeps, type RecallIntent, type RecallOutcome } from './recall.js';
 import { candidatesFor, CLIENT_EMBED_MODELS, embedTexts, requestFallback, snap, type Candidate, type RegistryDeps } from './registry.js';
 
@@ -156,7 +156,8 @@ export interface HirePlan {
   /**
    * The job draft's other settings (workspace decision 0065; the founder, 2026-10-31: the chat's card and the MCP
    * connector set the same job): the start the hirer's words name, read against `today` (`start.ts`; null when the
-   * words name neither a day nor a time, or without `today`), whether the job may run Instant (today exactly when it is
+   * words name neither a day nor a time nor a length, or without `today`), with the job's length in hours when they
+   * name one (`hours`, `readLength`), whether the job may run Instant (today exactly when it is
    * Instant: every requirement it states is gated), and whether its budget is under the smallest contract, which the job
    * cannot be funded below, though it is counted.
    */
@@ -349,7 +350,10 @@ async function planWith(deps: PlanDeps, req: HirerRequest, sentence: string, cal
   const missing: HirePlan['missing'] = [];
   if (fields.budgetUsd == null) missing.push('budget');
   if (fields.when == null) missing.push('when');
-  const start = readStart(fields.when, req.today, req.lang);
+  // The length, when the words say it (the `when` span first, then the sentence the gate admitted): the card's Length.
+  const said = readStart(fields.when, req.today, req.lang);
+  const hours = readLength(fields.when) ?? readLength(req.sentence);
+  const start: JobStart | null = hours !== null ? { ...(said ?? { date: null, time: null }), hours } : said;
   const draft = { start, instantAllowed: !curated, belowMinimum };
   return { ok: true, plan: { fields, scope, scopeP: checked.scopeP, needs, certificate, language, intent, missing, ...draft }, calls };
 }

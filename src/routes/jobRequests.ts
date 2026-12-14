@@ -6,7 +6,8 @@
  * decision 0064, amended 2026-12-11; the founder's rulings of 2026-12-11; `services/work/jobRequests.ts`):
  *
  * - `POST /v1/jobs/request` (the hirer, models): a funded job. Its escrow is read on Base first (the factory's, Funded,
- *   funded by the session's account, under these terms, not awarded); then recall runs as `POST /v1/jobs/intent`
+ *   funded by the session's account, under these terms, not awarded), and the terms' time against it (the same start,
+ *   an end within the check-out window, a start not yet past: `escrows/termsTime.ts`); then recall runs as `POST /v1/jobs/intent`
  *   does, and the best tier-1 finalists get the wave's offers. Asked again, the job already there is answered.
  * - `POST /v1/jobs/request/status` (the hirer): the job as it stands; once the window chose, the chosen worker's account
  *   and inbox for the award (`awardJobEscrow` on the phone), until Base shows the award, which deletes them.
@@ -30,6 +31,7 @@ import { accountRootOf } from '../services/accountSuccession.js';
 import { envNotifier, isSealedAddress } from '../services/notify.js';
 import { escrowFactoryAddress } from '../services/escrows/chain.js';
 import { readJobEscrow, type JobEscrow } from '../services/escrows/read.js';
+import { checkTermsTime } from '../services/escrows/termsTime.js';
 import { checkHirerRequest, hirerQuery, type HireOutcome, type HirerRequest } from '../services/work/hire.js';
 import { D1JobRequestStore, hirerTag, isAddress, isInboxId, isOfferId, jobIdOf, newOfferId, WAVE_SIZE, type NewOffer } from '../services/work/jobRequests.js';
 import { parseRemoteCountries } from '../services/work/recall.js';
@@ -146,6 +148,10 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     if (e.termsHash !== termsHash) return c.json({ ok: false, error: 'escrow_terms' }, 422);
     if (e.funder.toLowerCase() !== account.toLowerCase()) return c.json({ ok: false, error: 'escrow_not_yours' }, 403);
     if (e.state !== 'Funded' || e.awardedWorker !== ZERO) return c.json({ ok: false, error: 'escrow_state', state: e.state }, 409);
+    // The time the terms say is the time the escrow holds, the end within its check-out window, and the start still ahead:
+    // nobody is offered a job whose time has gone (the hirer's Get your money back stays open until the check-in deadline).
+    const time = checkTermsTime(input.terms, e, Math.floor(deps.now() / 1000));
+    if (time) return c.json({ ok: false, error: time }, time === 'start_passed' ? 409 : 422);
 
     const stores = allStores((deps.stores ?? envWorkStores)(c.env));
     if (typeof stores === 'string') return c.json({ ok: false, error: UNPROVISIONED[stores] }, 503);

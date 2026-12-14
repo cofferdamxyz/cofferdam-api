@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { readStart } from '../src/services/work/start.js';
+import { readLength, readStart } from '../src/services/work/start.js';
 
 // Sunday 1 November 2026, where the job is.
 const TODAY = '2026-11-01';
@@ -70,5 +70,42 @@ describe("a job's start, read from its words and the local day", () => {
     expect(readStart('tomorrow', '2026-12-31', 'en')).toEqual(at('2027-01-01'));
     expect(readStart('dia 2', '2026-11-30', 'pt')).toEqual(at('2026-12-02'));
     expect(readStart('el 31', '2026-11-30', 'es')).toEqual(at('2026-12-31'));
+  });
+});
+
+describe("a job's length, read from its words", () => {
+  it('reads a stated length in the three languages', () => {
+    expect(readLength('for 3 hours')).toBe(3);
+    expect(readLength('need help for about 2 hrs on Saturday')).toBe(2);
+    expect(readLength('for an hour')).toBe(1);
+    expect(readLength('a 4-hour shift')).toBe(4);
+    expect(readLength('6 hour shift tomorrow')).toBe(6);
+    expect(readLength('por 4 horas')).toBe(4);
+    expect(readLength('durante duas horas')).toBe(2);
+    expect(readLength('turno de 8 horas')).toBe(8);
+    expect(readLength('8 horas de trabalho')).toBe(8);
+    expect(readLength('durante tres horas')).toBe(3);
+  });
+
+  it('reads a clock range, a time past noon included', () => {
+    expect(readLength('tomorrow from 9am to 1pm')).toBe(4);
+    expect(readLength('9am-5pm')).toBe(8);
+    expect(readLength('9:30am - 11am')).toBe(2);
+    expect(readLength('amanhã das 9 às 13h')).toBe(4);
+    expect(readLength('das 14h às 18h')).toBe(4);
+    expect(readLength('desde las 8 hasta las 12')).toBe(4);
+    expect(readLength('de 9h a 13h')).toBe(4);
+    expect(readLength('from 9:00 to 5')).toBe(8);
+  });
+
+  it('gives nothing rather than a guess', () => {
+    expect(readLength('in 2 hours')).toBeNull();
+    expect(readLength('em 3 horas')).toBeNull();
+    expect(readLength('de 15 a 20 de novembro')).toBeNull();
+    expect(readLength('de 10 a 20 dólares')).toBeNull();
+    expect(readLength('budget 150 dollars')).toBeNull();
+    expect(readLength('for 30 hours')).toBeNull();
+    expect(readLength('tomorrow at 9')).toBeNull();
+    expect(readLength(null)).toBeNull();
   });
 });

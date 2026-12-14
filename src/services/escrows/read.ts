@@ -28,6 +28,10 @@ export interface JobEscrow {
   funder: Address;
   termsHash: Hex;
   awardedWorker: Address;
+  /** The policy's start, unix seconds (0: the escrow's creation), and its windows in seconds (`SPOT_ESCROW_RULES.md` Rule C). */
+  jobStartTime: bigint;
+  checkInTimeout: number;
+  checkOutTimeout: number;
 }
 
 export type EscrowNodeReads = Pick<PublicClient, 'readContract'>;
@@ -72,5 +76,16 @@ export async function readJobEscrow(
     args: [token, policy, escrowSalt(p[9])],
   })) as Address;
   if (getAddress(predicted) !== getAddress(escrow)) return { ok: false, reason: 'factory' };
-  return { ok: true, escrow: { state, funder: getAddress(p[0]), termsHash: p[9].toLowerCase() as Hex, awardedWorker: getAddress(awardedWorker) } };
+  return {
+    ok: true,
+    escrow: {
+      state,
+      funder: getAddress(p[0]),
+      termsHash: p[9].toLowerCase() as Hex,
+      awardedWorker: getAddress(awardedWorker),
+      jobStartTime: policy.jobStartTime,
+      checkInTimeout: policy.checkInTimeout,
+      checkOutTimeout: policy.checkOutTimeout,
+    },
+  };
 }

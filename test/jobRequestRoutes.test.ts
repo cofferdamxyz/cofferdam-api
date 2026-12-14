@@ -78,7 +78,7 @@ async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: ()
         : Promise.resolve(
             o.escrow === 'factory'
               ? { ok: false as const, reason: 'factory' as const }
-              : { ok: true as const, escrow: { state: 'Funded', funder: fxAccount, termsHash: HASH, awardedWorker: ZERO, ...o.escrow } as JobEscrow },
+              : { ok: true as const, escrow: { state: 'Funded', funder: fxAccount, termsHash: HASH, awardedWorker: ZERO, jobStartTime: 0n, checkInTimeout: 86_400, checkOutTimeout: 86_400, ...o.escrow } as JobEscrow },
           ),
   };
   const { hirer, worker } = createJobRequestRoutes(deps);
@@ -147,6 +147,36 @@ describe('POST /v1/jobs/request', () => {
     // Only Instant terms in this slice.
     const curated = { ...request, terms: TERMS.replace('instant', 'curated') };
     expect((await (await app()).post('/v1/jobs/request', curated)).status).toBe(400);
+  });
+});
+
+describe("the hirer: the job's time, as the terms say it and the escrow holds it", () => {
+  // The fixture's clock: the session's issue time plus five seconds.
+  const timed = (startS: number, endS: number | null) => {
+    const iso = (s: number) => new Date(s * 1000).toISOString();
+    const terms = JSON.stringify({ cofferdam: 'terms', v: 1, task: 'Fix a sink', mode: 'instant', start: iso(startS), end: endS === null ? null : iso(endS) });
+    return { terms, termsHash: keccak256(stringToHex(terms)).toLowerCase() as Hex };
+  };
+  const nowS = () => Math.floor((issuedAt + 5_000) / 1000);
+
+  it('offers a job whose start is ahead and matches the escrow, its end inside the check-out window', async () => {
+    const start = nowS() + 3_600;
+    const t = timed(start, start + 4 * 3_600);
+    const a = await app({ escrow: { termsHash: t.termsHash, jobStartTime: BigInt(start) } });
+    await a.publish(draft({ pseudonym: 'p-plumber' }));
+    expect((await a.post('/v1/jobs/request', { ...request, terms: t.terms })).status).toBe(201);
+  });
+
+  it('refuses a start that is not the escrow, an end out of the window, and a start already past', async () => {
+    const start = nowS() + 3_600;
+    const other = timed(start, null);
+    expect((await (await app({ escrow: { termsHash: other.termsHash, jobStartTime: BigInt(start + 60) } })).post('/v1/jobs/request', { ...request, terms: other.terms })).body).toEqual({ ok: false, error: 'terms_time' });
+    const long = timed(start, start + 25 * 3_600);
+    expect(await (await app({ escrow: { termsHash: long.termsHash, jobStartTime: BigInt(start) } })).post('/v1/jobs/request', { ...request, terms: long.terms })).toEqual({ status: 422, body: { ok: false, error: 'length' } });
+    const backwards = timed(start, start);
+    expect((await (await app({ escrow: { termsHash: backwards.termsHash, jobStartTime: BigInt(start) } })).post('/v1/jobs/request', { ...request, terms: backwards.terms })).body).toMatchObject({ error: 'length' });
+    const gone = timed(nowS() - 60, null);
+    expect(await (await app({ escrow: { termsHash: gone.termsHash, jobStartTime: BigInt(nowS() - 60) } })).post('/v1/jobs/request', { ...request, terms: gone.terms })).toEqual({ status: 409, body: { ok: false, error: 'start_passed' } });
   });
 });
 
