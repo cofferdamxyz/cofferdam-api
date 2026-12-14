@@ -8,9 +8,10 @@
  * `AgentHubDO`, one per account root (and one named `plane:global`): the agent list (ids, when made, whether its
  * routine is on; never a name or an instruction) against the plan's caps, and the run reservations.
  *
- * `AgentDO`, one per agent, named `<root>:<id>`: the agent's one row (its name and instruction sealed, its routine,
- * the next run, the failures in a row, the step cap, the phone's sealed push address) and its last
- * `RESULTS_KEPT` results, each card sealed.
+ * `AgentDO`, one per agent, named `<root>:<id>`: the agent's one row (its name, instruction and place, the person's
+ * locale and time zone, sealed; its routine, the next run, the failures in a row, the step cap, the phone's sealed push
+ * address) and its last `RESULTS_KEPT` results, each card sealed. `place_sealed` came after `v13-agents` was deployed,
+ * so `migrateAgentTables` adds it to a table made before it.
  */
 
 import { RESERVATION_TTL_MS } from './meter.js';
@@ -128,9 +129,12 @@ export function migrateAgentTables(sql: AgentSql): void {
        running_since INTEGER,
        created_at INTEGER NOT NULL,
        updated_at INTEGER NOT NULL,
-       last_run_at INTEGER
+       last_run_at INTEGER,
+       place_sealed TEXT
      )`,
   );
+  const cols = sql.exec('PRAGMA table_info(agent)').toArray().map((r) => String(r.name));
+  if (!cols.includes('place_sealed')) sql.exec('ALTER TABLE agent ADD COLUMN place_sealed TEXT');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS results (
        seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -159,6 +163,8 @@ export interface AgentRow {
   createdAt: number;
   updatedAt: number;
   lastRunAt: number | null;
+  /** JSON of `{ locale, zone }`, sealed; null when the phone never sent them. */
+  placeSealed: string | null;
 }
 
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
@@ -181,19 +187,20 @@ export function readAgentRow(sql: AgentSql): AgentRow | null {
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
     lastRunAt: numOrNull(r.last_run_at),
+    placeSealed: strOrNull(r.place_sealed),
   };
 }
 
 export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
   sql.exec(
-    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (one) DO UPDATE SET
        id = excluded.id, owner = excluded.owner, name_sealed = excluded.name_sealed,
        instruction_sealed = excluded.instruction_sealed, routine = excluded.routine, next_run_at = excluded.next_run_at,
        failures = excluded.failures, step_cap = excluded.step_cap, push = excluded.push,
        running_since = excluded.running_since, created_at = excluded.created_at, updated_at = excluded.updated_at,
-       last_run_at = excluded.last_run_at`,
+       last_run_at = excluded.last_run_at, place_sealed = excluded.place_sealed`,
     row.id,
     row.owner,
     row.nameSealed,
@@ -207,6 +214,7 @@ export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
     row.createdAt,
     row.updatedAt,
     row.lastRunAt,
+    row.placeSealed ?? null,
   );
 }
 

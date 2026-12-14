@@ -147,10 +147,11 @@ export const OPS: Record<InferenceOp, OpSpec> = {
   // follows the request's length (`jobProfile.ts` `effortFor`): low for a short request, where it read regional titles
   // a little better, off for a pasted vacancy, where low matched no better at five times the time.
   'work-job-profile': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', envVar: 'WORK_JOB_PROFILE_MODEL', timeoutMs: 45_000 },
-  // One step of an agent's run (workspace decision 0133 rules 5 to 7; `services/agents/run.ts`): today's Thinking
-  // model, DeepSeek V4.1 Flash at low effort, with the plane's read tools offered. Not a document op, so it goes through
-  // the strict gateway, whose DLP is the second shield on an instruction the person typed. The Thinking tier's window.
-  'agent-run': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1017', envVar: 'AGENT_RUN_MODEL', timeoutMs: 45_000 },
+  // One step of an agent's run (workspace decision 0133 rules 5 to 7; `services/agents/run.ts`): DeepSeek V4.1 Flash's
+  // 1214 snapshot at low effort, with the plane's read tools offered. Pinned ahead of the Thinking tier, which stays on
+  // 1017 until Cloudflare aliases 1017 to 1214 on 2026-12-28. Not a document op, so it goes through the strict gateway,
+  // whose DLP is the second shield on an instruction the person typed. The Thinking tier's window.
+  'agent-run': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', envVar: 'AGENT_RUN_MODEL', timeoutMs: 45_000 },
 };
 
 /**
@@ -162,13 +163,18 @@ export const OPS: Record<InferenceOp, OpSpec> = {
  * input is cheaper on the reasoning models ($0.006 / M on DeepSeek V4.1 Flash,
  * $0.26 / M on `glm-5.3`, $0.03 / M on `glm-5.3-flash`), which the meter sees
  * through the neurons a model reports: these rates price a call only when its
- * model reported none (`services/chatUsageStore.ts`, `usageDelta`).
+ * model reported none (`services/chatUsageStore.ts`, `usageDelta`). `cachedInput`,
+ * where given, prices the cached prompt tokens a call reports
+ * (`prompt_tokens_details.cached_tokens`) when it reported no neurons; only the
+ * agents' meter reads it (`services/agents/run.ts`, `callMicroUsd`).
  */
-export const MODEL_PRICES: Record<string, { input: number; output: number }> = {
+export const MODEL_PRICES: Record<string, { input: number; output: number; cachedInput?: number }> = {
   '@cf/google/gemma-4-26b-a4b-it': { input: 0.1, output: 0.3 },
   '@cf/cloudflare/clef-flash': { input: 0.038, output: 0 },
   // The Thinking tier's model (workspace decision 0047, amended 2026-10-21); read 2026-10-21.
   '@cf/deepseek-ai/deepseek-v4.1-flash-1017': { input: 0.3, output: 1.2 },
+  // Its 1214 snapshot, the agents' model (`agent-run`), at the same prices; 1017 is aliased to it on 2026-12-28.
+  '@cf/deepseek-ai/deepseek-v4.1-flash-1214': { input: 0.3, output: 1.2, cachedInput: 0.006 },
   // The Thinking tier's model until 2026-10-21, kept for a pin; read 2026-10-20.
   '@cf/zai-org/glm-5.3': { input: 1.4, output: 4.4 },
   '@cf/zai-org/glm-5.3-flash': { input: 0.15, output: 0.5 },

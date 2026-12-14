@@ -5,7 +5,7 @@
  * `AgentDO`: one SQLite-backed Durable Object per agent (Coworkers' BotAgent; workspace decision 0133), named
  * `<root>:<id>`, so a request can reach only the agents of the root its session resolved to. It holds the agent's
  * sealed row and last results and runs its routine on the object's alarm. The behaviour is `AgentCore` (`core.ts`);
- * the SQL is in `store.ts`; this class wires the env: the sealing key, the executor, the hub and the push notifier.
+ * the SQL is in `store.ts`; this class wires the env: the sealing key ring, the executor, the hub and the push notifier.
  * With `AGENTS_ENABLED` off it runs nothing, its alarm included, which looks again every fifteen minutes.
  */
 
@@ -17,7 +17,7 @@ import type { RunTrigger } from './card.js';
 import { AgentCore, type CreateInput, type UpdateInput } from './core.js';
 import { envExecutor } from './execute.js';
 import { planFor } from './plans.js';
-import { agentKey } from './seal.js';
+import { agentKeyring } from './seal.js';
 import { migrateAgentTables, readAgentRow } from './store.js';
 
 const log = (fields: Record<string, unknown>) => console.log(JSON.stringify(fields));
@@ -39,7 +39,7 @@ export class AgentDO extends DurableObject<Env> {
     const row = readAgentRow(sql);
     const owner = identity?.owner ?? row?.owner ?? '';
     const id = identity?.id ?? row?.id ?? '';
-    const keyP = agentKey(this.env.AGENT_KEY);
+    const keyP = agentKeyring(this.env.AGENT_KEY);
     const notifier = envNotifier(this.env);
     return new AgentCore({
       sql,

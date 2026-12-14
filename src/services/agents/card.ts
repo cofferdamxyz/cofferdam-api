@@ -9,7 +9,10 @@
  * `agent_run` v1:
  *  - `title` (the agent's name) and `lines`, the run's answer cut into at most `RUN_CARD_LIMITS.lines` short lines;
  *  - `status`: `done`, `needs_you` (a write the agent wanted, or its step cap reached: the person decides), `failed`
- *    (the model or a tool failed) or `skipped` (a routine run the meter or the clock skipped);
+ *    (the model failed), `skipped` (a routine run the meter, the clock or a run already going skipped), `cant_do` (the
+ *    agent lacks the tool or the permission the instruction needs; its lines say what it can do instead),
+ *    `nothing_new` (a routine found nothing worth telling) or `tool_failed` (the tools it needed failed, so it has no
+ *    answer). A refusal is never `done`. The statuses are shared with `cofferdam-common`'s `AGENT_RUN_STATUSES`;
  *  - `needsYou`: true for `needs_you`, so a host can badge it without reading `status`;
  *  - `asks`: the writes the agent wanted and did not make (a tool name and its title), each a step the person opens;
  *  - `cards`: the documents of the read tools it called that draw as cards (`{ card, v, … }`), at most four;
@@ -19,7 +22,8 @@
  * Nothing here executes (decision 0024). The plane builds it with `buildRunCard`, the one pure builder.
  */
 
-export type RunStatus = 'done' | 'needs_you' | 'failed' | 'skipped';
+export const RUN_STATUSES = ['done', 'needs_you', 'failed', 'skipped', 'cant_do', 'nothing_new', 'tool_failed'] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
 export type RunTrigger = 'manual' | 'routine';
 export type RunReason =
   | 'step_cap'
@@ -29,7 +33,9 @@ export type RunReason =
   | 'fair_use_cap'
   | 'ai_budget_reached'
   | 'missed'
-  | 'unreadable';
+  | 'unreadable'
+  /** A routine's run that met a run already going (Run now), recorded skipped. */
+  | 'busy';
 
 export interface RunAsk {
   tool: string;

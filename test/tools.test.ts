@@ -17,7 +17,7 @@ import { GLOBAL_USAGE_NAME, monthOf, type ChatMonthUsage } from '../src/services
 import { draftJob, gapsOf, JOB_DRAFT_SCHEMA } from '../src/tools/draftJob.js';
 import { factsFor, publishedFacts } from '../src/tools/explain.js';
 import { checkGrant, resolveGrant, type Grant } from '../src/tools/grants.js';
-import { appLink, HAND_OFF_INTENTS } from '../src/tools/handOff.js';
+import { appLink, HAND_OFF_INTENTS, handOff } from '../src/tools/handOff.js';
 import { findIdentifier, streetAddress } from '../src/tools/identifiers.js';
 import type { LedgerReader, PlanView, UnlockBalance, UsageView } from '../src/tools/ledger.js';
 import { callTool, listTools, TOOLS } from '../src/tools/registry.js';
@@ -118,7 +118,7 @@ describe('the registry', () => {
       expect(t.name).toMatch(/^[a-z]+(_[a-z]+)*$/);
       expect(['model', 'none']).toContain(t.budget);
     }
-    expect(TOOLS.map((t) => t.name)).toEqual(['draft_job', 'explain', 'hand_off', 'get_unlocks', 'get_plan', 'get_usage']);
+    expect(TOOLS.map((t) => t.name)).toEqual(['draft_job', 'explain', 'hand_off', 'get_unlocks', 'get_plan', 'get_usage', 'my_schedule', 'my_jobs', 'my_payments']);
   });
 
   it('says in every description what the tool never does', () => {
@@ -147,7 +147,7 @@ describe('the registry', () => {
 
   it('lists draft_job and explain to an anonymous caller, and every tool to a signed-in member of a company', () => {
     expect(listTools({ grant: anon }, NOW).map((d) => d.name)).toEqual(['draft_job', 'explain']);
-    expect(listTools({ grant: person() }, NOW).map((d) => d.name)).toEqual(TOOLS.map((t) => t.name));
+    expect(listTools({ grant: person() }, NOW).map((d) => d.name)).toEqual(TOOLS.filter((t) => !t.needsOwner).map((t) => t.name));
     expect(listTools({ grant: person({ companyAnchor: null }) }, NOW).map((d) => d.name)).toEqual(['draft_job', 'explain', 'hand_off']);
     expect(listTools({ grant: person({ scopes: ['read'] }) }, NOW).map((d) => d.name)).not.toContain('draft_job');
   });
@@ -396,6 +396,9 @@ describe('explain, hand_off and the ledger stubs', () => {
     const r = await w.call('hand_off', { intent: 'send' }, { grant: person() });
     expect(r.structuredContent).toEqual({ card: 'hand_off', v: 1, intent: 'send', title: HAND_OFF_INTENTS.send, link: appLink('send') });
     expect((await w.call('hand_off', { intent: 'transfer_all' }, { grant: person() })).error).toBe('bad_request');
+    // The intent is a typed enum, so a weaker model is told it is a string from the list, never free text.
+    expect(handOff.inputSchema.properties?.intent).toMatchObject({ type: 'string', enum: Object.keys(HAND_OFF_INTENTS) });
+    expect((await w.call('hand_off', { intent: 'Please fund the job' }, { grant: person() })).error).toBe('bad_request');
     expect((await w.call('hand_off', { intent: 'send', amount: 10 }, { grant: person() })).error).toBe('bad_request');
   });
 

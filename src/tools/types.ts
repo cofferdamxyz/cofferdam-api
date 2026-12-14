@@ -18,6 +18,7 @@ import type { WorkCall } from '../services/work/fields.js';
 import type { WorkStores } from '../services/work/stores.js';
 import type { Grant } from './grants.js';
 import type { LedgerReader } from './ledger.js';
+import type { PersonSources } from './person.js';
 import type { JsonSchema } from './schema.js';
 
 /**
@@ -48,8 +49,23 @@ export type CallOrigin = 'agent' | 'card';
 /** Who may call a tool: anyone (0085 phase 1: `draft_job` and `explain`), a signed-in caller, or one acting for a company. */
 export type ToolAudience = 'anonymous' | 'signed_in' | 'company';
 
+/**
+ * Whose data a person-scoped tool reads (workspace decision 0133; the agents review's item 1): the agent's owner, set
+ * by the plane from the agent's own object (`services/agents/execute.ts`), never from the model, the arguments or a
+ * claim, and never on the grant. `root` is the account root the agent's object is named by; it stays on the plane: no
+ * tool answers it, logs it or hands it to a model. `zone` and `locale` are the person's, sent by the app and kept with
+ * the agent, so "today" and "this week" are theirs; null when the agent has none (then UTC).
+ */
+export interface ToolOwner {
+  root: string;
+  zone: string | null;
+  locale: string | null;
+}
+
 export interface ToolCall {
   grant: Grant;
+  /** The agent's owner, for an agent's own call only (`via: 'agent'`); a card's call never carries one. */
+  owner?: ToolOwner;
   /** Who made the call (default `agent`). */
   via?: CallOrigin;
   /**
@@ -70,6 +86,8 @@ export interface ToolDeps {
   usageStore(env: Env): ChatUsageStore | null;
   /** The unlock ledger and plans (Session B, build plan B4 and D1), or null until it is wired. */
   ledger(env: Env): LedgerReader | null;
+  /** The person-scoped reads (`person.ts`); absent, the env's (`envPersonSources`). */
+  person?(env: Env): PersonSources;
   /** Work that may finish after the answer (the meter's writes). */
   waitUntil(p: Promise<unknown>): void;
   /** One JSON line: never arguments, text or a result's content. */
@@ -81,6 +99,8 @@ export interface ToolContext {
   env: Env;
   deps: ToolDeps;
   grant: Grant;
+  /** The agent's owner, only on an agent's own call; a person-scoped tool refuses without it. */
+  owner?: ToolOwner;
 }
 
 /** A tool's own answer: its `structuredContent` and the text form for hosts with no cards. */
@@ -103,6 +123,7 @@ export type ToolErrorCode =
   | 'scope_missing'
   | 'grant_expired'
   | 'company_required'
+  | 'owner_required'
   // limits
   | 'rate_limited'
   | 'ai_budget_reached'
@@ -120,6 +141,11 @@ export interface ToolDef<I = unknown, O = unknown> {
   budget: BudgetClass;
   card: CardType | null;
   audience: ToolAudience;
+  /**
+   * True for a tool that reads the person's own data (`my_schedule`, `my_jobs`, `my_payments`): it is listed and run
+   * only for a call that carries the agent's owner (`ToolCall.owner`), and refuses `owner_required` otherwise.
+   */
+  needsOwner?: true;
   inputSchema: JsonSchema;
   outputSchema: JsonSchema;
   run(ctx: ToolContext, input: I): Promise<ToolOutcome<O>>;

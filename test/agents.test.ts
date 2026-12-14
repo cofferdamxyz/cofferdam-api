@@ -52,7 +52,7 @@ import type { ToolDescriptor, ToolResult } from '../src/tools/types.js';
 
 const SECRET = 'a-test-secret-that-is-long-enough-1234';
 const ROOT = '0x' + 'ab'.repeat(20);
-const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1017';
+const DEEPSEEK = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
 const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString().slice(0, 16));
 
 export function sqlite(): AgentSql {
@@ -191,13 +191,14 @@ describe('routines', () => {
 });
 
 describe('the gateway’s policy', () => {
-  it('runs reads, asks for writes, never writes in the background, and treats an unknown tool as a write', () => {
+  it('runs offered reads, asks for writes, never writes in the background, and blocks an unknown tool', () => {
     expect(decide({ mark: 'read', background: false })).toBe('allow');
     expect(decide({ mark: 'read', background: true })).toBe('allow');
     expect(decide({ mark: 'draft', background: false })).toBe('ask');
     expect(decide({ mark: 'draft', background: true })).toBe('block');
-    expect(decide({ mark: null, background: false })).toBe('ask');
+    expect(decide({ mark: null, background: false })).toBe('block');
     expect(decide({ mark: null, background: true })).toBe('block');
+    expect(decide({ mark: 'read', background: false, offered: false })).toBe('block');
   });
 });
 
@@ -302,9 +303,9 @@ describe('a run', () => {
     const inference = fakeInference([{ calls: [{ name: 'explain', args: { topic: 'escrow' } }], neurons: 10 }, { content: 'Escrow holds the pay.', neurons: 5 }]);
     const out = await runAgent({ inference, tools: fakeTools(called), now: () => 0, log: (f) => logs.push(f) }, input());
     expect(called).toEqual(['explain']);
-    expect((inference.seen[0]!.tools as { function: { name: string } }[]).map((t) => t.function.name)).toEqual(['explain']);
+    expect((inference.seen[0]!.tools as { function: { name: string } }[]).map((t) => t.function.name)).toEqual(['explain', 'finish']);
     expect(out.card).toMatchObject({ status: 'done', lines: ['Escrow holds the pay.'], cards: [{ card: 'hand_off' }] });
-    expect(out.usage).toEqual({ model: DEEPSEEK, calls: 2, tokensIn: 200, tokensOut: 40, neurons: 15 });
+    expect(out.usage).toEqual({ model: DEEPSEEK, calls: 2, tokensIn: 200, tokensOut: 40, neurons: 15, microUsd: 165 });
     expect(logs).toEqual([{ event: 'agent_tool', tool: 'explain', policy: 'allow', outcome: 'ok', bytes: 17 }]);
     expect(JSON.stringify(logs)).not.toContain('escrow');
   });
@@ -321,13 +322,15 @@ describe('a run', () => {
     const logs: Record<string, unknown>[] = [];
     const inference = fakeInference([{ calls: [{ name: 'draft_job' }, { name: 'send_money' }] }, { content: 'Done.' }]);
     const out = await runAgent({ inference, tools: fakeTools(), now: () => 0, log: (f) => logs.push(f) }, input({ background: true, trigger: 'routine' }));
-    expect(out.card).toMatchObject({ status: 'done', asks: [] });
+    // Only refusals and no read: a refusal is never `done`.
+    expect(out.card).toMatchObject({ status: 'cant_do', asks: [] });
     expect(logs.map((l) => [l.tool, l.policy])).toEqual([
       ['draft_job', 'block'],
       ['unknown', 'block'],
     ]);
     const toolMsgs = (inference.seen[1]!.messages as { role: string; content: string }[]).filter((m) => m.role === 'tool');
-    expect(toolMsgs.every((m) => /never changes anything/.test(m.content))).toBe(true);
+    expect(toolMsgs[0]!.content).toMatch(/never changes anything/);
+    expect(toolMsgs[1]!.content).toMatch(/no tool called that/);
   });
 
   it('pauses at the step cap and asks', async () => {
@@ -392,7 +395,7 @@ describe('the meter', () => {
     createRunMeter({ account: ROOT as `0x${string}`, month: '2026-12', now: () => Date.UTC(2026, 11, 14), limits: { cap, budget }, usage, hold, log: () => {} });
 
   it('estimates the worst case and refuses a model with no price', async () => {
-    expect(estimate).toBe(3 * (6_000 * 0.3 + 1_200 * 1.2));
+    expect(estimate).toBe(3 * (3_000 * 0.3 + 1_200 * 1.2));
     expect(estimateRunMicroUsd('@cf/acme/unknown', 3)).toBeNull();
     expect(await meter(new MemoryUsage(), memoryHold(), null, null).reserve('r', '@cf/acme/unknown', 3)).toMatchObject({ error: 'unpriced_model', status: 503 });
   });
@@ -401,12 +404,12 @@ describe('the meter', () => {
     const usage = new MemoryUsage();
     const hold = memoryHold();
     const m = meter(usage, hold, 60_000, 500_000_000);
-    await usage.record(ROOT, '2026-12', { ...runDelta({ model: DEEPSEEK, calls: 1, tokensIn: 0, tokensOut: 0, neurons: 4_500 }, 0) });
-    expect(await m.reserve('r1', DEEPSEEK, 3)).toEqual({ ok: true }); // 49,500 used + 9,720 ≤ 60,000
+    await usage.record(ROOT, '2026-12', { ...runDelta({ model: DEEPSEEK, calls: 1, tokensIn: 0, tokensOut: 0, neurons: 5_200 }, 0) });
+    expect(await m.reserve('r1', DEEPSEEK, 3)).toEqual({ ok: true }); // 57,200 used + 2,340 (one step) ≤ 60,000
     const second = await m.reserve('r2', DEEPSEEK, 3);
     expect(second).toMatchObject({ ok: false, status: 429, error: 'fair_use_cap', resetsAt: '2027-01-01T00:00:00.000Z' });
     // The refused one gave its global place back.
-    expect(heldMicroUsd(hold.sql, 'global')).toBe(estimate);
+    expect(heldMicroUsd(hold.sql, 'global')).toBe(estimate / 3);
     const broke = meter(usage, memoryHold(), null, 1_000);
     expect(await broke.reserve('r3', DEEPSEEK, 3)).toMatchObject({ status: 503, error: 'ai_budget_reached' });
   });
@@ -460,12 +463,36 @@ describe('the meter', () => {
     const acc: AgentRunUsage = { model: '', calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
     const twice = { model: good.model, run: async (op: InferenceOp, i: Record<string, unknown>) => (acc.calls === 0 ? good.run(op, i) : Promise.reject(new Error('boom'))) };
     await expect(runAgent({ inference: twice, tools: fakeTools(), now: () => 0, log: () => {} }, input(), acc)).rejects.toThrow('boom');
-    expect(acc).toEqual({ model: DEEPSEEK, calls: 1, tokensIn: 100, tokensOut: 20, neurons: 50 });
+    expect(acc).toEqual({ model: DEEPSEEK, calls: 1, tokensIn: 100, tokensOut: 20, neurons: 50, microUsd: 550 });
     await expect(
       createExecutor(ROOT, { usage, hold, tools: fakeTools(), now: () => Date.UTC(2026, 11, 14), log: () => {}, cap: 60_000, budget: null, strictGateway: true, inference: flaky as never })(input()),
     ).rejects.toThrow('boom');
     expect(usage.rows.get(ROOT)).toMatchObject({ estimatedMicroUsd: 550 });
     expect(usage.rows.get('global')).toMatchObject({ estimatedMicroUsd: 550 });
+    expect(heldMicroUsd(hold.sql, 'account') + heldMicroUsd(hold.sql, 'global')).toBe(0);
+  });
+
+  it('reserves every later step before its model call, so a run cannot pass the cap', async () => {
+    const usage = new MemoryUsage();
+    const hold = memoryHold();
+    const cap = 6_000;
+    let n = 0;
+    // A model that never stops asking for a read, each with new arguments so the loop guard never ends it.
+    const endless = {
+      model: async () => DEEPSEEK,
+      run: async () => ({
+        choices: [{ message: { content: '', tool_calls: [{ id: `c${n}`, type: 'function', function: { name: 'explain', arguments: JSON.stringify({ n: n++ }) } }] } }],
+        usage: { prompt_tokens: 100, completion_tokens: 20, neurons: 100 },
+      }),
+    };
+    const out = await createExecutor(ROOT, { usage, hold, tools: fakeTools(), now: () => Date.UTC(2026, 11, 14), log: () => {}, cap, budget: null, strictGateway: true, inference: endless as never })(
+      input({ stepCap: 20 }),
+    );
+    expect(out).toMatchObject({ ok: true, card: { status: 'skipped', reason: 'fair_use_cap' } });
+    expect(n).toBeGreaterThan(1);
+    expect(n).toBeLessThan(20);
+    expect(usage.rows.get(ROOT)!.estimatedMicroUsd).toBe(n * 1_100);
+    expect(usage.rows.get(ROOT)!.estimatedMicroUsd).toBeLessThanOrEqual(cap);
     expect(heldMicroUsd(hold.sql, 'account') + heldMicroUsd(hold.sql, 'global')).toBe(0);
   });
 });
@@ -532,6 +559,32 @@ describe('an agent', () => {
     expect(await first).toMatchObject({ ok: true, card: { lines: ['Two new jobs.'] } });
     expect(JSON.stringify(sql.exec('SELECT * FROM results').toArray())).not.toContain('Two new jobs');
     expect(await core.results()).toMatchObject([{ trigger: 'manual', status: 'done', card: { lines: ['Two new jobs.'] } }]);
+  });
+
+  it('gives a manual run the person’s kept zone and locale, so its prompt is in their day', async () => {
+    const seen: Record<string, unknown>[] = [];
+    const executor = createExecutor(ROOT, {
+      usage: new MemoryUsage(),
+      hold: memoryHold(),
+      tools: fakeTools(),
+      now: () => Date.UTC(2026, 11, 14, 20, 30),
+      log: () => {},
+      cap: 60_000,
+      budget: null,
+      strictGateway: true,
+      inference: fakeInference([{ content: 'Nothing today.', neurons: 50 }], seen) as never,
+    });
+    const runs: ExecuteInput[] = [];
+    const { core } = await makeCore({ execute: async (i) => (runs.push(i), executor(i)) });
+    await core.create({ id: 'a1', owner: ROOT, name: 'Day', instruction: 'What is on today?', routine: null, stepCap: 3, push: null, place: { locale: 'ja-JP', zone: 'Asia/Tokyo' } });
+    expect(await core.run('manual')).toMatchObject({ ok: true, card: { status: 'done' } });
+    expect(runs[0]).toMatchObject({ trigger: 'manual', zone: 'Asia/Tokyo', locale: 'ja-JP' });
+    const system = String((seen[0]!.messages as { content: string }[])[0]!.content);
+    // 20:30 UTC on the 14th is 05:30 on Tuesday the 15th in Tokyo.
+    expect(system).toContain('Tuesday, December 15, 2026');
+    expect(system).toContain('time zone Asia/Tokyo');
+    expect(system).toContain('(ja-JP)');
+    expect(system).toContain('explain (Explain)');
   });
 
   it('answers a refused manual run without keeping it, and keeps a refused routine run as skipped', async () => {

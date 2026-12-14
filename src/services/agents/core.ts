@@ -9,17 +9,24 @@
  *  - A run is refused while another runs (`busy`, at most `RUN_LEASE_MS`), so the alarm and Run now never overlap.
  *  - A routine's run that the alarm reaches more than ten minutes late is skipped and recorded `skipped` (`missed`);
  *    the next run is planned after now either way, never caught up.
- *  - A routine's run that fails counts toward `MAX_FAILURES`; the tenth in a row turns the routine off. A meter
- *    refusal is recorded `skipped` and counts nothing: the allowance comes back at the month's turn.
+ *  - A routine's run that meets a run already going (Run now) is recorded `skipped` (`busy`) and counts nothing.
+ *  - A routine's run that fails, is refused (`cant_do`) or finds its tools failing (`tool_failed`) counts toward
+ *    `MAX_FAILURES`; the tenth in a row turns the routine off. A meter refusal is recorded `skipped` and counts
+ *    nothing: the allowance comes back at the month's turn. `done`, `needs_you` and `nothing_new` start the count
+ *    afresh.
  *  - A run whose agent was deleted while it ran keeps nothing and writes nothing, so a deleted routine stays gone.
- *  - A finished routine run pushes `agent_result` to the phone's sealed address when it gave one; the push carries the
- *    kind and the agent's id, never the result.
+ *  - A routine run that is `done` or `needs_you` pushes `agent_result` to the phone's sealed address when it gave one;
+ *    `nothing_new`, a refusal, a failure and a skip push nothing. The push carries the kind and the agent's id, never
+ *    the result.
+ *  - The run's input carries the person's locale and IANA zone, kept with the agent as the phone sent them on create
+ *    or update (sealed, like the instruction), for the system prompt's "today" and the tools' days; without a kept
+ *    zone, the routine's.
  */
 
-import { buildRunCard, type AgentRunCard, type RunTrigger } from './card.js';
+import { buildRunCard, type AgentRunCard, type RunStatus, type RunTrigger } from './card.js';
 import type { MeterRefusal } from './meter.js';
 import { alarmDecision, MAX_FAILURES, nextRun, parseCron, type Routine } from './routine.js';
-import { open, seal, sealContext } from './seal.js';
+import { open, seal, sealContext, type SealKey } from './seal.js';
 import {
   addResult,
   clearAgent,
@@ -42,13 +49,23 @@ export interface ExecuteInput {
   background: boolean;
   stepCap: number;
   trigger: RunTrigger;
+  /** The person's IANA zone, when known (the system prompt's "today", the tools' days); else UTC. */
+  zone?: string | null;
+  /** The person's locale, when known (the answer's language when the instruction leaves it open). */
+  locale?: string | null;
 }
+
+/** Routine statuses that count toward the failure streak. */
+const FAILING: readonly RunStatus[] = ['failed', 'cant_do', 'tool_failed'];
+/** Routine statuses worth a push. */
+const PUSHED: readonly RunStatus[] = ['done', 'needs_you'];
 
 export interface AgentCoreDeps {
   sql: AgentSql;
   /** The object's name, `<root>:<id>`, bound into every sealed blob. */
   objectName: string;
-  key: CryptoKey | null;
+  /** The sealing key, or the key ring when `AGENT_KEY` holds several (`seal.ts`). */
+  key: SealKey | null;
   now(): number;
   setAlarm(at: number | null): Promise<void>;
   /** Meter, run and settle one run; throws when the run itself failed. */
@@ -59,10 +76,18 @@ export interface AgentCoreDeps {
   log(fields: Record<string, unknown>): void;
 }
 
+/** The person's locale (BCP 47) and IANA time zone, as the phone sent them; either may be unknown. */
+export interface AgentPlace {
+  locale: string | null;
+  zone: string | null;
+}
+
 export interface AgentView {
   id: string;
   name: string;
   instruction: string;
+  locale: string | null;
+  zone: string | null;
   routine: Routine | null;
   nextRunAt: string | null;
   failures: number;
@@ -91,6 +116,7 @@ export interface CreateInput {
   routine: Routine | null;
   stepCap: number;
   push: string | null;
+  place?: AgentPlace | null;
 }
 
 export interface UpdateInput {
@@ -100,6 +126,8 @@ export interface UpdateInput {
   routine?: Routine | null;
   push?: string | null;
   stepCap?: number;
+  /** null forgets both. */
+  place?: AgentPlace | null;
 }
 
 const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
@@ -114,11 +142,32 @@ function routineOf(row: AgentRow): Routine | null {
   }
 }
 
+function placeOf(text: string | null): AgentPlace {
+  if (!text) return { locale: null, zone: null };
+  try {
+    const p = JSON.parse(text) as Partial<AgentPlace>;
+    return { locale: typeof p.locale === 'string' ? p.locale : null, zone: typeof p.zone === 'string' ? p.zone : null };
+  } catch {
+    return { locale: null, zone: null };
+  }
+}
+
 export class AgentCore {
   constructor(private readonly deps: AgentCoreDeps) {}
 
-  private ctx(field: 'name' | 'instruction' | 'result') {
+  private ctx(field: 'name' | 'instruction' | 'place' | 'result') {
     return sealContext(this.deps.objectName, field);
+  }
+
+  /** The place sealed for the row, or null when there is nothing to keep. */
+  private async sealPlace(key: SealKey, place: AgentPlace | null | undefined): Promise<string | null> {
+    if (!place || (place.locale == null && place.zone == null)) return null;
+    return seal(key, JSON.stringify({ locale: place.locale, zone: place.zone }), this.ctx('place'));
+  }
+
+  /** The kept place; a blob that does not open reads as unknown, never as a failed agent. */
+  private async openPlace(key: SealKey, row: AgentRow): Promise<AgentPlace> {
+    return placeOf(row.placeSealed ? await open(key, row.placeSealed, this.ctx('place')) : null);
   }
 
   /** The next run of an enabled routine after `after`, or null. */
@@ -132,11 +181,14 @@ export class AgentCore {
     if (!key) return 'agent_key_unprovisioned';
     const [name, instruction] = await Promise.all([open(key, row.nameSealed, this.ctx('name')), open(key, row.instructionSealed, this.ctx('instruction'))]);
     if (name == null || instruction == null) return 'unreadable';
+    const place = await this.openPlace(key, row);
     const now = this.deps.now();
     return {
       id: row.id,
       name,
       instruction,
+      locale: place.locale,
+      zone: place.zone,
       routine: routineOf(row),
       nextRunAt: iso(row.nextRunAt),
       failures: row.failures,
@@ -168,6 +220,7 @@ export class AgentCore {
       createdAt: now,
       updatedAt: now,
       lastRunAt: null,
+      placeSealed: await this.sealPlace(key, input.place),
     };
     writeAgentRow(this.deps.sql, row);
     await this.deps.setAlarm(nextRunAt);
@@ -190,6 +243,7 @@ export class AgentCore {
     if (patch.instruction !== undefined) next.instructionSealed = await seal(key, patch.instruction, this.ctx('instruction'));
     if (patch.push !== undefined) next.push = patch.push;
     if (patch.stepCap !== undefined) next.stepCap = patch.stepCap;
+    if (patch.place !== undefined) next.placeSealed = await this.sealPlace(key, patch.place);
     if (patch.routine !== undefined) {
       next.routine = patch.routine ? JSON.stringify(patch.routine) : null;
       // A routine turned on again starts its count of failures afresh.
@@ -258,7 +312,9 @@ export class AgentCore {
     let failed = false;
     let refusal: MeterRefusal | null = null;
     try {
-      const out = await this.deps.execute({ agentId: row.id, name, instruction, background, stepCap: row.stepCap, trigger });
+      const place = await this.openPlace(key, row);
+      const zone = place.zone ?? routineOf(row)?.zone ?? null;
+      const out = await this.deps.execute({ agentId: row.id, name, instruction, background, stepCap: row.stepCap, trigger, zone, locale: place.locale });
       if (out.ok) {
         card = out.card;
       } else {
@@ -279,10 +335,11 @@ export class AgentCore {
     }
     // A refused manual run is the route's answer, not a result; a routine's is kept so the person sees why.
     if (!(refusal && !background)) await this.record(card);
-    const failures = background && failed ? after.failures + 1 : background && !refusal ? 0 : after.failures;
+    const counted = background && !refusal && card.status !== 'skipped';
+    const failures = !counted ? after.failures : failed || FAILING.includes(card.status) ? after.failures + 1 : 0;
     writeAgentRow(this.deps.sql, { ...after, runningSince: null, lastRunAt: refusal ? after.lastRunAt : this.deps.now(), failures });
     this.deps.log({ event: 'agent_run', trigger, status: card.status, ...(card.reason ? { reason: card.reason } : {}), cards: card.cards.length, asks: card.asks.length });
-    if (background && !refusal && after.push && this.deps.notify) {
+    if (background && !refusal && PUSHED.includes(card.status) && after.push && this.deps.notify) {
       try {
         await this.deps.notify(after.push, row.id);
       } catch {
@@ -320,8 +377,13 @@ export class AgentCore {
         const name = (await open(this.deps.key, row.nameSealed, this.ctx('name'))) ?? 'Agent';
         await this.record(buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason: 'missed', trigger: 'routine', at: now }));
       }
-    } else {
-      await this.run('routine');
+    } else if ((await this.run('routine')) === 'busy') {
+      // Run now is going: this run is not made, and not caught up; the person sees why.
+      this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason: 'busy' });
+      if (this.deps.key) {
+        const name = (await open(this.deps.key, row.nameSealed, this.ctx('name'))) ?? 'Agent';
+        await this.record(buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason: 'busy', trigger: 'routine', at: now }));
+      }
     }
     const after = readAgentRow(this.deps.sql);
     if (!after) return;

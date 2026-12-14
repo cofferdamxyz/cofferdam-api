@@ -2,18 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * One agent run (workspace decision 0133 rules 5 and 6 (a)): the instruction under a fixed system prompt, through the
- * inference seam on `agent-run` (today's Thinking model at low effort, the strict gateway), with the plane's read
+ * One agent run (workspace decision 0133 rules 5 and 6 (a)): the instruction under a system prompt that carries the
+ * person's date, zone and locale and a capability line written from the tools the agent actually has, through the
+ * inference seam on `agent-run` (DeepSeek V4.1 Flash 1214 at low effort, the strict gateway), with the plane's read
  * tools offered. Each tool call the model makes passes the action gateway:
  *
  *  1. the grant: the agent's own grant (`agentGrant`: a signed-in person's read scope, no company, ten minutes),
  *     checked again by the registry's `callTool`;
- *  2. the plan: the run's reservation was taken before this function is called (`meter.ts`);
+ *  2. the plan: the first step's reservation was taken before this function is called, and each later step reserves
+ *     its own before its model call (`deps.reserveStep`, `meter.ts`); a refusal ends the run `skipped` with the reason;
  *  3. the policy (`policy.ts` `decide`): `allow` runs it, `ask` puts it on the card as a step for the person, `block`
- *     tells the model it was refused; an unknown tool counts as a write, and a routine never writes;
+ *     tells the model it was refused; a tool the registry does not have is `block`, never a step, so an invented name
+ *     never reaches the card; a routine never writes;
  *  4. the audit: one `agent_tool` line, the tool, the policy, the outcome and the result's size;
  *  5. the outcome: a read's result goes back to the model, capped (`capResult`), and its card document, when it has
  *     one, onto the run's card.
+ *
+ * The allowed reads of one step run at once (`Promise.all`); their results go back in the order the model asked, each
+ * under its `tool_call_id`. The run ends honestly: the model calls the pseudo-tool `finish` with `cant_do` (it lacks a
+ * tool or permission; its line says what it can do instead) or `nothing_new` (a routine found nothing worth telling);
+ * a run whose every tool call failed is `tool_failed`; one whose only calls were refused is `cant_do`; an empty answer
+ * is `failed`. A refusal is never `done`.
  *
  * `LoopGuard` refuses a call repeated past five times; `TurnBudget` nudges and, past five minutes, takes the tools
  * away for the last step; the step cap (the plan's) ends the run as `needs_you`. The text of the instruction, the
@@ -22,29 +31,99 @@
 
 import type { Grant } from '../../tools/grants.js';
 import type { ToolDescriptor, ToolResult } from '../../tools/types.js';
-import type { Inference } from '../inference/index.js';
-import { buildRunCard, isCardDocument, type AgentRunCard, type RunAsk, type RunTrigger } from './card.js';
+import { MICRO_USD_PER_NEURON } from '../chatUsageStore.js';
+import { MODEL_PRICES, modelCostMicroUsd, type Inference } from '../inference/index.js';
+import { buildRunCard, isCardDocument, RUN_CARD_LIMITS, type AgentRunCard, type RunAsk, type RunReason, type RunStatus, type RunTrigger } from './card.js';
 import { capResult, LoopGuard, TurnBudget } from './guards.js';
-import { decide } from './policy.js';
+import type { MeterRefusal } from './meter.js';
+import { decide, type Policy } from './policy.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
 export const AGENT_MAX_TOKENS = 1_200;
-/** What one step's input is assumed to be at most, for the reservation (the prompt, the instruction, tool results). */
-export const AGENT_STEP_INPUT_TOKENS = 6_000;
+/**
+ * The first step's input at most, for its reservation: the system prompt and capability line (about 450 tokens), the
+ * tool list with `finish` (about 1,100 for today's five reads) and the longest instruction (2,000 characters, at most
+ * about 700). Later steps reserve from what they actually send (`estimateInputTokens`).
+ */
+export const AGENT_STEP_INPUT_TOKENS = 3_000;
 /** Tool calls one step may make; the rest are refused. */
 export const MAX_CALLS_PER_STEP = 4;
 export const INSTRUCTION_MAX_CHARS = 2_000;
 export const NAME_MAX_CHARS = 60;
+/** The pseudo-tool the model ends a run with when it has no ordinary answer. Never a registry tool. */
+export const FINISH_TOOL = 'finish';
+/** The outcomes `finish` takes. */
+export const FINISH_OUTCOMES = ['cant_do', 'nothing_new'] as const;
+export type FinishOutcome = (typeof FINISH_OUTCOMES)[number];
 
+/** The fixed part of the system prompt; `agentSystem` adds the date, zone, locale and capability line. */
 export const AGENT_SYSTEM = [
-  'You are a Cofferdam agent: a scheduled helper that runs one instruction the person wrote and reports back on a card.',
-  'You may call only the tools you are given. They read; none of them changes anything.',
+  'You are a Cofferdam agent: a helper that runs one instruction the person wrote and reports back on a card.',
+  'You may call only the tools you are given. They read; none of them changes anything. Call the reads you need together in one step.',
   'You never send, pay, sign, accept, post or change anything yourself. When the instruction asks for that, say in one line what you would do and the person will decide.',
-  'Never invent facts, figures, people or results. If a tool gave nothing, say so.',
-  'Answer in at most eight short lines, plain text, no Markdown tables. Reply in the language of the instruction.',
+  'You never see wallet addresses, transaction hashes, counterparties or single transactions; money is totals the plane computed. Never ask for them.',
+  'Never invent facts, figures, people or results. If a tool gave nothing, say so. If a tool failed, say what you could not check.',
+  `If the instruction needs something your tools cannot do, call ${FINISH_TOOL} with outcome "cant_do" and a line that says what you cannot do and what you can do instead.`,
+  `If this is a scheduled check and nothing is worth telling, call ${FINISH_TOOL} with outcome "nothing_new" and a short line.`,
+  'Otherwise answer in at most eight short lines, plain text, no Markdown tables.',
 ].join('\n');
 
-/** The grant an agent's tool calls carry: the person's read scope only, no company, never an address. */
+export interface AgentPlace {
+  /** The person's IANA time zone; UTC when absent or unknown. */
+  zone?: string | null;
+  /** The person's locale (BCP 47), for the language of the answer when the instruction does not say. */
+  locale?: string | null;
+}
+
+/** The zone, when the runtime knows it; else UTC. */
+function zoneOf(zone: string | null | undefined): string {
+  if (typeof zone !== 'string' || !zone || zone.length > 64) return 'UTC';
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: zone }).resolvedOptions().timeZone;
+  } catch {
+    return 'UTC';
+  }
+}
+
+const LOCALE_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
+
+/** The capability line: what the agent can read, from the tools it was offered, and what it cannot do. */
+export function capabilityLine(tools: Pick<ToolDescriptor, 'name' | 'title'>[]): string {
+  const reads = tools.filter((t) => t.name !== FINISH_TOOL).map((t) => `${t.name} (${t.title})`);
+  const can = reads.length > 0 ? `You can read: ${reads.join('; ')}.` : 'You have no tools: you can only answer from the instruction.';
+  return `${can} Nothing else: you cannot browse the web, read messages, read single transactions or change anything.`;
+}
+
+/** The system prompt of one run: the fixed rules, then today in the person's zone, their locale and the capabilities. */
+export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDescriptor, 'name' | 'title'>[]): string {
+  const zone = zoneOf(place.zone);
+  const today = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(new Date(now));
+  const locale = typeof place.locale === 'string' && LOCALE_RE.test(place.locale) ? place.locale : null;
+  return [
+    AGENT_SYSTEM,
+    `Now: ${today}, in the person's time zone ${zone}. "Today", "this week" and "next" are the person's, in that zone; weeks start on Monday.`,
+    locale
+      ? `Reply in the language of the instruction; when it is unclear, in the person's language (${locale}).`
+      : 'Reply in the language of the instruction.',
+    capabilityLine(tools),
+  ].join('\n');
+}
+
+/**
+ * The grant an agent's tool calls carry: the person's read scope only, no company, never an address. Its `personId`
+ * names the agent, not the person: whose data a person-scoped tool reads is the agent's owner, which the executor puts
+ * on the call (`ToolCall.owner`, `execute.ts` `registryTools`) from the agent's own object, never on the grant, so no
+ * grant, rate-limit key or log line carries the account root.
+ */
 export function agentGrant(agentId: string, now: number): Grant {
   return { kind: 'person', personId: `agent:${agentId}`, companyAnchor: null, role: null, scopes: ['read'], expiresAt: now + 10 * 60_000 };
 }
@@ -64,9 +143,14 @@ export interface AgentRunDeps {
   tools: AgentTools;
   now(): number;
   log(fields: Record<string, unknown>): void;
+  /**
+   * Reserves the next step before its model call (`meter.ts` `RunMeter.reserveStep`): what the run has spent so far
+   * and the step's estimated input. Absent, later steps are not reserved (the first step's reservation still is).
+   */
+  reserveStep?(spentMicroUsd: number, inputTokens: number): Promise<{ ok: true } | MeterRefusal>;
 }
 
-export interface AgentRunInput {
+export interface AgentRunInput extends AgentPlace {
   agentId: string;
   name: string;
   instruction: string;
@@ -82,6 +166,11 @@ export interface AgentRunUsage {
   tokensOut: number;
   /** Summed over every call when each reported neurons; null when any did not (then priced by tokens). */
   neurons: number | null;
+  /**
+   * What the calls cost in micro-dollars, call by call: from a call's neurons when it reported some, else from its
+   * tokens (cached prompt tokens at the cached rate). Set by `runAgent`; the meter prefers it (`runDelta`).
+   */
+  microUsd?: number;
 }
 
 export interface AgentRunOutcome {
@@ -115,7 +204,7 @@ export function toolCallsOf(res: unknown): ToolCallOut[] {
         args = { _unparsed: true };
       }
     }
-    return [{ id: typeof call.id === 'string' ? call.id : `call_${i}`, name, args }];
+    return [{ id: typeof call.id === 'string' && call.id ? call.id : `call_${i}`, name, args }];
   });
 }
 
@@ -126,14 +215,75 @@ export function textOf(res: unknown): string {
   return typeof text === 'string' ? text : '';
 }
 
-function usageOf(res: unknown): { in: number; out: number; neurons: number | null } {
-  const u = ((res ?? {}) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; neurons?: unknown } }).usage ?? {};
+export interface CallUsage {
+  in: number;
+  out: number;
+  /** Prompt tokens the provider served from its cache, when it said. */
+  cached: number;
+  /** Null when the call reported none, or reported zero while it reported tokens (then it is priced by tokens). */
+  neurons: number | null;
+}
+
+export function usageOf(res: unknown): CallUsage {
+  const u =
+    ((res ?? {}) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; neurons?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } } })
+      .usage ?? {};
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
-  return { in: n(u.prompt_tokens), out: n(u.completion_tokens), neurons: typeof u.neurons === 'number' && u.neurons >= 0 ? u.neurons : null };
+  const tokensIn = n(u.prompt_tokens);
+  const tokensOut = n(u.completion_tokens);
+  const raw = typeof u.neurons === 'number' && Number.isFinite(u.neurons) && u.neurons >= 0 ? u.neurons : null;
+  // Zero neurons for a call that read or wrote tokens is a missing report, not a free call.
+  const neurons = raw === 0 && tokensIn + tokensOut > 0 ? null : raw;
+  return { in: tokensIn, out: tokensOut, cached: Math.min(n(u.prompt_tokens_details?.cached_tokens), tokensIn), neurons };
+}
+
+/** One call's cost in micro-dollars: its neurons when it reported some, else its tokens at the model's prices. */
+export function callMicroUsd(model: string, u: CallUsage): number {
+  if (u.neurons != null) return Math.round(u.neurons * MICRO_USD_PER_NEURON);
+  const price = MODEL_PRICES[model];
+  if (!price) return modelCostMicroUsd(model, u.in, u.out);
+  const cached = price.cachedInput != null ? u.cached : 0;
+  return Math.round((u.in - cached) * price.input + cached * (price.cachedInput ?? price.input) + u.out * price.output);
+}
+
+/** What the next step will send, in tokens, counted generously (three characters a token) from the request itself. */
+export function estimateInputTokens(messages: Msg[], tools: unknown[]): number {
+  return Math.ceil((JSON.stringify(messages).length + JSON.stringify(tools).length) / 3);
 }
 
 const toolDefs = (tools: ToolDescriptor[]) =>
   tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
+
+const FINISH_DEF = {
+  type: 'function',
+  function: {
+    name: FINISH_TOOL,
+    description:
+      'End the run without an ordinary answer. outcome "cant_do": the instruction needs a tool or a permission you do not have; line says what you cannot do and what you can do instead. outcome "nothing_new": a scheduled check found nothing worth telling; line says so in a few words. To answer normally, reply with text and never call this. It changes nothing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        outcome: { type: 'string', enum: [...FINISH_OUTCOMES] },
+        line: { type: 'string', maxLength: RUN_CARD_LIMITS.lineChars },
+      },
+      required: ['outcome', 'line'],
+      additionalProperties: false,
+    },
+  },
+} as const;
+
+/** `finish`'s arguments, or null when they are not a known outcome. */
+function finishOf(args: unknown): { outcome: FinishOutcome; line: string } | null {
+  const a = (args ?? {}) as { outcome?: unknown; line?: unknown };
+  if (!(FINISH_OUTCOMES as readonly unknown[]).includes(a.outcome)) return null;
+  return { outcome: a.outcome as FinishOutcome, line: typeof a.line === 'string' ? a.line.trim() : '' };
+}
+
+type Planned =
+  | { call: ToolCallOut; run: false; reply: string }
+  | { call: ToolCallOut; run: true; policy: Policy };
+
+const TOOL_FAILED: ToolResult = { status: 'error', content: [{ type: 'text', text: 'The tool failed.' }], isError: true, error: 'unavailable', card: null };
 
 /**
  * `acc`, when given, is the caller's accumulator, counted in place call by call, so the caller can settle what a run
@@ -141,30 +291,53 @@ const toolDefs = (tools: ToolDescriptor[]) =>
  */
 export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: AgentRunUsage): Promise<AgentRunOutcome> {
   const model = await deps.inference.model('agent-run');
-  const offered = deps.tools.list().filter((t) => t.mark === 'read');
+  const offered = deps.tools.list().filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL);
+  const offeredNames = new Set(offered.map((t) => t.name));
   const usage: AgentRunUsage = acc ?? { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
   usage.model = model;
+  usage.microUsd ??= 0;
   const loop = new LoopGuard();
   const budget = new TurnBudget();
   budget.start(deps.now());
   const asks: RunAsk[] = [];
   const cards: Record<string, unknown>[] = [];
+  const tally = { ok: 0, failed: 0, refused: 0 };
+  const defs = [...toolDefs(offered), FINISH_DEF];
   const messages: Msg[] = [
-    { role: 'system', content: AGENT_SYSTEM },
+    { role: 'system', content: agentSystem(input, deps.now(), offered) },
     { role: 'user', content: input.instruction },
   ];
-  const finish = (text: string, status: AgentRunCard['status'], reason: AgentRunCard['reason'] = null) => ({
+  const finish = (text: string, status: RunStatus, reason: RunReason | null = null) => ({
     card: buildRunCard({ agentId: input.agentId, title: input.name, text, status, reason, asks, cards, trigger: input.trigger, at: deps.now() }),
     usage,
   });
+  /** The run's end on an ordinary answer: honest about what happened to its tool calls. */
+  const answered = (text: string) => {
+    if (asks.length > 0) return finish(text, 'needs_you', 'write_wanted');
+    if (tally.failed > 0 && tally.ok === 0) return finish(text, 'tool_failed', 'tool_failed');
+    if (tally.refused > 0 && tally.ok === 0) return finish(text, 'cant_do');
+    if (!text) return finish(text, 'failed', 'model_failed');
+    return finish(text, 'done');
+  };
+  const lastSaid = () => {
+    const last = [...messages].reverse().find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content);
+    return typeof last?.content === 'string' ? last.content : '';
+  };
 
   for (let step = 0; step < input.stepCap; step++) {
     const nudge = budget.check(deps.now());
     if (nudge) messages.push({ role: 'user', content: nudge.note });
-    const toolsOff = nudge?.kind === 'stop' || offered.length === 0;
+    const toolsOff = nudge?.kind === 'stop';
+    if (step > 0 && deps.reserveStep) {
+      const held = await deps.reserveStep(usage.microUsd ?? 0, estimateInputTokens(messages, toolsOff ? [] : defs));
+      if (!held.ok) {
+        const reason: RunReason = held.error === 'fair_use_cap' || held.error === 'ai_budget_reached' ? held.error : 'model_failed';
+        return finish(lastSaid(), reason === 'model_failed' ? 'failed' : 'skipped', reason);
+      }
+    }
     const res = await deps.inference.run('agent-run', {
       messages,
-      ...(toolsOff ? {} : { tools: toolDefs(offered) }),
+      ...(toolsOff ? {} : { tools: defs }),
       max_completion_tokens: AGENT_MAX_TOKENS,
       reasoning_effort: 'low',
     });
@@ -173,56 +346,78 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     usage.tokensIn += u.in;
     usage.tokensOut += u.out;
     usage.neurons = usage.neurons == null || u.neurons == null ? null : usage.neurons + u.neurons;
+    usage.microUsd = (usage.microUsd ?? 0) + callMicroUsd(model, u);
 
     const calls = toolsOff ? [] : toolCallsOf(res);
     const text = textOf(res).trim();
-    if (calls.length === 0) {
-      return asks.length > 0 ? finish(text, 'needs_you', 'write_wanted') : finish(text, 'done');
+    const end = calls.find((c) => c.name === FINISH_TOOL);
+    if (end) {
+      const f = finishOf(end.args);
+      if (f) {
+        deps.log({ event: 'agent_tool', tool: FINISH_TOOL, policy: 'allow', outcome: f.outcome });
+        return finish(f.line || text, f.outcome);
+      }
     }
+    if (calls.length === 0 || (end && calls.length === 1)) return answered(text);
     if (text) budget.spoke(deps.now());
     messages.push({
       role: 'assistant',
       content: text,
       tool_calls: calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } })),
     });
-    for (const [i, call] of calls.entries()) {
-      const reply = (content: string) => messages.push({ role: 'tool', tool_call_id: call.id, name: call.name, content });
-      if (i >= MAX_CALLS_PER_STEP) {
-        reply('Refused: too many tool calls in one step.');
-        continue;
-      }
+
+    // Decide every call in the model's order (the loop guard counts in that order), then run the allowed reads at once.
+    const planned: Planned[] = calls.map((call, i) => {
+      if (call.name === FINISH_TOOL) return { call, run: false, reply: 'Refused: finish takes a known outcome, "cant_do" or "nothing_new", and ends the run alone.' };
+      if (i >= MAX_CALLS_PER_STEP) return { call, run: false, reply: 'Refused: too many tool calls in one step.' };
       const looping = loop.check(call.name, call.args);
-      if (looping) {
-        reply(looping);
-        continue;
-      }
+      if (looping) return { call, run: false, reply: looping };
       const mark = deps.tools.markOf(call.name);
-      const policy = decide({ mark, background: input.background });
-      if (policy !== 'allow') {
-        if (policy === 'ask' && !asks.some((a) => a.tool === call.name)) {
-          asks.push({ tool: call.name, title: deps.tools.titleOf(call.name) ?? call.name });
-        }
-        deps.log({ event: 'agent_tool', tool: mark ? call.name : 'unknown', policy, outcome: 'not_run' });
-        reply(
-          policy === 'ask'
-            ? 'Not done: this changes something, so the person decides. Say in one line what you would do.'
-            : 'Refused: a scheduled run never changes anything.',
-        );
-        continue;
+      const policy = decide({ mark, background: input.background, offered: mark === 'read' ? offeredNames.has(call.name) : undefined });
+      if (policy === 'allow') return { call, run: true, policy };
+      if (policy === 'ask' && !asks.some((a) => a.tool === call.name)) {
+        asks.push({ tool: call.name, title: deps.tools.titleOf(call.name) ?? call.name });
       }
-      let result: ToolResult;
-      try {
-        result = await deps.tools.call(call.name, call.args);
-      } catch {
-        result = { status: 'error', content: [{ type: 'text', text: 'The tool failed.' }], isError: true, error: 'unavailable', card: null };
+      if (policy === 'block') tally.refused += 1;
+      deps.log({ event: 'agent_tool', tool: mark ? call.name : 'unknown', policy, outcome: 'not_run' });
+      const reply =
+        policy === 'ask'
+          ? 'Not done: this changes something, so the person decides. Say in one line what you would do.'
+          : mark == null
+            ? `Refused: there is no tool called that. Use only the tools you were given, or call ${FINISH_TOOL} with "cant_do".`
+            : mark === 'read'
+              ? 'Refused: this agent was not given that tool.'
+              : 'Refused: a scheduled run never changes anything.';
+      return { call, run: false, reply };
+    });
+    const results = await Promise.all(
+      planned.map(async (p) => {
+        if (!p.run) return null;
+        try {
+          return await deps.tools.call(p.call.name, p.call.args);
+        } catch {
+          return TOOL_FAILED;
+        }
+      }),
+    );
+    for (const [i, p] of planned.entries()) {
+      const reply = (content: string) => messages.push({ role: 'tool', tool_call_id: p.call.id, name: p.call.name, content });
+      const result = results[i];
+      if (!p.run || !result) {
+        reply(p.run ? 'The tool failed.' : p.reply);
+        continue;
       }
       const resultText = result.content.map((c) => c.text).join('\n');
-      deps.log({ event: 'agent_tool', tool: call.name, policy, outcome: result.status, ...(result.error ? { error: result.error } : {}), bytes: resultText.length });
-      if (result.status === 'ok' && isCardDocument(result.structuredContent)) cards.push(result.structuredContent);
+      deps.log({ event: 'agent_tool', tool: p.call.name, policy: p.policy, outcome: result.status, ...(result.error ? { error: result.error } : {}), bytes: resultText.length });
+      if (result.status === 'ok') {
+        tally.ok += 1;
+        if (isCardDocument(result.structuredContent)) cards.push(result.structuredContent);
+      } else {
+        tally.failed += 1;
+      }
       reply(capResult(result.status === 'ok' && result.structuredContent ? `${resultText}\n${JSON.stringify(result.structuredContent)}` : resultText));
     }
   }
   // The step cap: the run pauses and asks, with what the model said last.
-  const last = [...messages].reverse().find((m) => m.role === 'assistant' && typeof m.content === 'string' && m.content);
-  return finish(typeof last?.content === 'string' ? last.content : '', 'needs_you', 'step_cap');
+  return finish(lastSaid(), 'needs_you', 'step_cap');
 }

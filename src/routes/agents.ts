@@ -5,15 +5,20 @@
  * `/v1/agents`: a person's agents (workspace decision 0133 rules 5 to 7; one Durable Object per agent, as Coworkers
  * keeps its bots). A 404 unless `AGENTS_ENABLED` is exactly `"true"` (`"false"` in `wrangler.jsonc`).
  *
+ *   GET    /v1/agents/templates?lang=en|pt|es     the templates (`templates.ts`), Coffy first; no session, no account
  *   GET    /v1/agents?account=0x…                 the agents and the plan's caps
- *   POST   /v1/agents                             { account, name, instruction, routine?, push? }
+ *   POST   /v1/agents                             { account, template?, name?, instruction?, routine?, push?, locale?, zone? }
  *   GET    /v1/agents/:id?account=0x…
- *   PATCH  /v1/agents/:id                         { account, name?, instruction?, routine?, push? }
+ *   PATCH  /v1/agents/:id                         { account, name?, instruction?, routine?, push?, locale?, zone? }
+ *   DELETE /v1/agents?account=0x…                 every agent of the account (Forget this account)
  *   DELETE /v1/agents/:id?account=0x…
  *   POST   /v1/agents/:id/run                     { account }: one run now, answered as its `agent_run` card
  *   GET    /v1/agents/:id/results?account=0x…     the last 20 cards, newest first
  *
  * `routine` is `{ cron, zone, enabled }` or null; `push` is the phone's sealed push address (decision 0131) or null.
+ * `template` is a template id: the name and instruction come from it, in the language of `locale`, unless the body
+ * gives its own. `locale` (BCP 47) and `zone` (IANA) are the person's, kept with the agent sealed (null forgets one),
+ * so a run's "today" and "this week" are theirs.
  *
  * The gate is the chat's: `CHAT_IP_RL` first, then a fast `csa1:` session pinned to the account (a v2 token with its
  * `DPoP` proof, or a v1 bearer token while those last), an active High on the account, remembered five minutes
@@ -35,7 +40,7 @@ import { accountRootOf, rootRefusal } from '../services/accountSuccession.js';
 import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
-import type { AgentResult, AgentView, CoreError, CreateInput, UpdateInput } from '../services/agents/core.js';
+import type { AgentPlace, AgentResult, AgentView, CoreError, CreateInput, UpdateInput } from '../services/agents/core.js';
 import type { AgentRunCard, RunTrigger } from '../services/agents/card.js';
 import type { MeterRefusal } from '../services/agents/meter.js';
 import { planFor, type AgentPlan } from '../services/agents/plans.js';
@@ -43,6 +48,7 @@ import { checkRoutine, RoutineError, type Routine } from '../services/agents/rou
 import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../services/agents/run.js';
 import { agentKey } from '../services/agents/seal.js';
 import type { HubAgent } from '../services/agents/store.js';
+import { agentTemplate, agentTemplates, isTemplateId, templateLang } from '../services/agents/templates.js';
 import { isSealedAddress } from '../services/notify.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import type { PasskeySession } from '../services/sessionAttestation.js';
@@ -160,6 +166,33 @@ function pushInput(v: unknown): string | null {
   return v;
 }
 
+const LOCALE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
+
+function localeInput(v: unknown): string | null {
+  if (v === null) return null;
+  if (typeof v !== 'string' || v.length > 35 || !LOCALE.test(v)) throw new BadRequest('locale must be a BCP 47 tag or null');
+  return v;
+}
+
+function zoneInput(v: unknown): string | null {
+  if (v === null) return null;
+  if (typeof v !== 'string' || !v || v.length > 64) throw new BadRequest('zone must be an IANA time zone or null');
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: v }).resolvedOptions().timeZone;
+  } catch {
+    throw new BadRequest('zone must be an IANA time zone or null');
+  }
+}
+
+/** The body's place over the one kept (`kept` is the agent's, for a PATCH that names one of the two). */
+function placeInput(b: Record<string, unknown>, kept: AgentPlace | null): AgentPlace | undefined {
+  if (b.locale === undefined && b.zone === undefined) return undefined;
+  return {
+    locale: b.locale === undefined ? (kept?.locale ?? null) : localeInput(b.locale),
+    zone: b.zone === undefined ? (kept?.zone ?? null) : zoneInput(b.zone),
+  };
+}
+
 function strictKeys(b: Record<string, unknown>, allowed: string[]): void {
   for (const k of Object.keys(b)) if (!allowed.includes(k)) throw new BadRequest(`unknown key ${k}`);
 }
@@ -249,6 +282,16 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     return undefined;
   });
 
+  // Fixed strings, no person's data: no session, so the app can show them before an agent exists.
+  routes.get('/templates', async (c) => {
+    const ip = c.req.header('cf-connecting-ip');
+    if (ip && (await overLimit(c.env.CHAT_IP_RL, `agents-ip:${ip}`))) {
+      return c.json({ ok: false, error: 'rate_limited', message: 'too many requests from this network; retry shortly' }, 429);
+    }
+    c.header('cache-control', 'public, max-age=300');
+    return c.json({ ok: true, templates: agentTemplates(templateLang(c.req.query('lang'))) });
+  });
+
   routes.get('/', async (c) => {
     const g = await gate(c, c.req.query('account'));
     if (g instanceof Response) return g;
@@ -275,14 +318,23 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     }
     const g = await gate(c, body.account);
     if (g instanceof Response) return g;
-    let input: { name: string; instruction: string; routine: Routine | null; push: string | null };
+    let input: { name: string; instruction: string; routine: Routine | null; push: string | null; place: AgentPlace | null };
+    let template: string | null = null;
     try {
-      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push']);
+      strictKeys(body, ['account', 'template', 'name', 'instruction', 'routine', 'push', 'locale', 'zone']);
+      const place = placeInput(body, null) ?? null;
+      if (body.template !== undefined) {
+        if (!isTemplateId(body.template)) throw new BadRequest('template must be a template id', 'unknown_template');
+        template = body.template;
+      }
+      const from = template && isTemplateId(template) ? agentTemplate(template, templateLang(place?.locale)) : null;
+      if (!from && (body.name === undefined || body.instruction === undefined)) throw new BadRequest('name and instruction are required without a template');
       input = {
-        name: text(body.name, 'name', NAME_MAX_CHARS),
-        instruction: text(body.instruction, 'instruction', INSTRUCTION_MAX_CHARS),
+        name: text(body.name ?? from?.title, 'name', NAME_MAX_CHARS),
+        instruction: text(body.instruction ?? from?.instruction, 'instruction', INSTRUCTION_MAX_CHARS),
         routine: body.routine === undefined ? null : routineInput(body.routine, g.plan, deps.now()),
         push: body.push === undefined ? null : pushInput(body.push),
+        place,
       };
     } catch (err) {
       return fail(c, err);
@@ -301,7 +353,7 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
       await hub.remove(id);
       return coreFail(c, view);
     }
-    log({ event: 'agent_created', routine: Boolean(input.routine?.enabled) });
+    log({ event: 'agent_created', routine: Boolean(input.routine?.enabled), ...(template ? { template } : {}) });
     return c.json({ ok: true, agent: view }, 201);
   });
 
@@ -334,23 +386,62 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     if (agent instanceof Response) return agent;
     const patch: UpdateInput = {};
     try {
-      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push']);
+      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push', 'locale', 'zone']);
       if (body.name !== undefined) patch.name = text(body.name, 'name', NAME_MAX_CHARS);
       if (body.instruction !== undefined) patch.instruction = text(body.instruction, 'instruction', INSTRUCTION_MAX_CHARS);
       if (body.routine !== undefined) patch.routine = routineInput(body.routine, g.plan, deps.now());
       if (body.push !== undefined) patch.push = pushInput(body.push);
+      // Validate before any read, so a bad value never costs the agent's object a call.
+      if (body.locale !== undefined) localeInput(body.locale);
+      if (body.zone !== undefined) zoneInput(body.zone);
     } catch (err) {
       return fail(c, err);
     }
+    if (body.locale !== undefined || body.zone !== undefined) {
+      // Only one of the two named: keep the other as the agent has it.
+      const kept = body.locale === undefined || body.zone === undefined ? await agent.get() : null;
+      if (isCoreError(kept)) return coreFail(c, kept);
+      patch.place = placeInput(body, kept ? { locale: kept.locale, zone: kept.zone } : null);
+    }
     const id = c.req.param('id');
-    if (patch.routine !== undefined) {
-      const on = Boolean(patch.routine?.enabled);
-      const set = await g.ports.hub(g.root).setRoutine(id, on, g.plan.maxRoutines);
+    const hub = g.ports.hub(g.root);
+    // The hub's flag and the agent's row move together (the agents review, risk 9): a routine turned on takes its slot
+    // first and gives it back if the update fails; one turned off frees it only after the update succeeds.
+    const on = patch.routine !== undefined ? Boolean(patch.routine?.enabled) : null;
+    const wasOn = on != null ? ((await hub.list()).find((a) => a.id === id)?.routineOn ?? false) : false;
+    if (on === true && !wasOn) {
+      const set = await hub.setRoutine(id, true, g.plan.maxRoutines);
       if (set === 'routine_limit') return c.json({ ok: false, error: 'routine_limit', limit: g.plan.maxRoutines }, 403);
       if (set === 'not_found') return c.json({ ok: false, error: 'not_found' }, 404);
     }
-    const view = await agent.update(patch);
-    return isCoreError(view) ? coreFail(c, view) : c.json({ ok: true, agent: view });
+    let view: AgentView | CoreError;
+    try {
+      view = await agent.update(patch);
+    } catch (err) {
+      if (on === true && !wasOn) await hub.setRoutine(id, false, g.plan.maxRoutines);
+      throw err;
+    }
+    if (isCoreError(view)) {
+      if (on === true && !wasOn) await hub.setRoutine(id, false, g.plan.maxRoutines);
+      return coreFail(c, view);
+    }
+    if (on === false && wasOn) await hub.setRoutine(id, false, g.plan.maxRoutines);
+    return c.json({ ok: true, agent: view });
+  });
+
+  // Forget this account: every agent of the root, each object (its row, results and alarm) before its hub entry.
+  routes.delete('/', async (c) => {
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const hub = g.ports.hub(g.root);
+    let deleted = 0;
+    for (const a of await hub.list()) {
+      await g.ports.agent(g.root, a.id).remove();
+      await hub.remove(a.id);
+      deleted++;
+    }
+    log({ event: 'agents_forgotten', deleted });
+    return c.json({ ok: true, deleted });
   });
 
   routes.delete('/:id', async (c) => {

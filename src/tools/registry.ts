@@ -10,7 +10,10 @@
  *
  *  1. the tool exists;
  *  2. the grant (`grants.ts` `checkGrant`): the tool's audience, the grant's
- *     expiry and the scope its mark needs;
+ *     expiry and the scope its mark needs; a person-scoped tool (`needsOwner`)
+ *     also needs the agent's owner on the call (`ToolCall.owner`, an agent's
+ *     own call only, set by the plane from the agent's object), else
+ *     `owner_required`; the owner reaches the tool's context and nothing else;
  *  3. a draft called from a card answers `confirmation_required` until the
  *     person has confirmed it (0106 rule 19, the spec's rule for a tool that
  *     is not read-only); a read runs;
@@ -46,11 +49,24 @@ import { checkGrant, subjectOf } from './grants.js';
 import { handOff } from './handOff.js';
 import { findIdentifier } from './identifiers.js';
 import { getPlan, getUnlocks, getUsage } from './ledger.js';
+import { myJobs } from './myJobs.js';
+import { myPayments } from './myPayments.js';
+import { mySchedule } from './mySchedule.js';
 import { violation } from './schema.js';
 import type { ToolCall, ToolDef, ToolDeps, ToolDescriptor, ToolErrorCode, ToolOutcome, ToolResult } from './types.js';
 
 /** Every tool, in the order a client lists them. */
-export const TOOLS: readonly ToolDef<never, unknown>[] = [draftJob, explain, handOff, getUnlocks, getPlan, getUsage] as readonly ToolDef<never, unknown>[];
+export const TOOLS: readonly ToolDef<never, unknown>[] = [
+  draftJob,
+  explain,
+  handOff,
+  getUnlocks,
+  getPlan,
+  getUsage,
+  mySchedule,
+  myJobs,
+  myPayments,
+] as readonly ToolDef<never, unknown>[];
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
@@ -81,9 +97,12 @@ export function describe(tool: ToolDef<never, unknown>): ToolDescriptor {
   };
 }
 
-/** The tools this caller may call, as a client is told about them. */
-export function listTools(call: Pick<ToolCall, 'grant'>, now: number): ToolDescriptor[] {
-  return TOOLS.filter((t) => checkGrant(call.grant, t, now).ok).map(describe);
+/** The agent's owner a call may carry: an agent's own call only, never a card's. */
+const ownerOf = (call: Pick<ToolCall, 'owner' | 'via'>) => (call.via === 'card' ? undefined : call.owner);
+
+/** The tools this caller may call, as a client is told about them; a person-scoped tool only with the agent's owner. */
+export function listTools(call: Pick<ToolCall, 'grant' | 'owner' | 'via'>, now: number): ToolDescriptor[] {
+  return TOOLS.filter((t) => checkGrant(call.grant, t, now).ok && (!t.needsOwner || ownerOf(call))).map(describe);
 }
 
 const MESSAGES: Partial<Record<ToolErrorCode, string>> = {
@@ -93,6 +112,7 @@ const MESSAGES: Partial<Record<ToolErrorCode, string>> = {
   scope_missing: 'This connection may not use this tool.',
   grant_expired: 'This connection has expired; sign in again.',
   company_required: 'This tool reads a company’s figures; sign in for a company.',
+  owner_required: 'This tool reads the person’s own data; it runs only inside their agent.',
   rate_limited: 'Too many requests; retry shortly.',
   ai_budget_reached: 'Cofferdam’s AI is at its limit for now; tools that run no model still work.',
   unavailable: 'Cofferdam could not do this just now; try again shortly.',
@@ -176,6 +196,8 @@ export async function callTool(env: Env, deps: ToolDeps, name: string, args: unk
 
   const allowed = checkGrant(call.grant, tool, deps.now());
   if (!allowed.ok) return done(errorResult(allowed.error, card));
+  const owner = ownerOf(call);
+  if (tool.needsOwner && !owner) return done(errorResult('owner_required', card));
 
   if (tool.mark === 'draft' && call.via === 'card' && call.confirmed !== true) {
     return done({
@@ -201,7 +223,7 @@ export async function callTool(env: Env, deps: ToolDeps, name: string, args: unk
 
   let outcome: ToolOutcome<unknown>;
   try {
-    outcome = await tool.run({ env, deps, grant: call.grant }, (args ?? {}) as never);
+    outcome = await tool.run({ env, deps, grant: call.grant, ...(owner ? { owner } : {}) }, (args ?? {}) as never);
   } catch (err) {
     deps.log({ event: 'tool_failed', tool: tool.name, reason: err instanceof Error ? err.name : 'error' });
     return done(errorResult('unavailable', card));

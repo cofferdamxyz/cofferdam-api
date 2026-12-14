@@ -55,6 +55,7 @@ const INPUT: JsonSchema = {
   required: ['intent'],
   properties: {
     intent: {
+      type: 'string',
       enum: Object.keys(HAND_OFF_INTENTS),
       description: 'What the person must do in the Cofferdam app.',
     },
