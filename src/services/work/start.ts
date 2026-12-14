@@ -17,6 +17,11 @@ export interface JobStart {
   date: string | null;
   /** The wall-clock time, `HH:mm`; null when the words name only a day. */
   time: string | null;
+  /**
+   * How many hours the job lasts, when the words say so plainly ("for 3 hours", "das 9 às 13h", "a 4-hour shift"):
+   * whole hours, 1 to 24, rounded up (`readLength`). Absent when they do not; the hirer sets the length on the card.
+   */
+  hours?: number;
 }
 
 /** A local date as the phone sends it. */
@@ -142,4 +147,93 @@ export function readStart(when: string | null | undefined, today: string | null 
   const time = readTime(s);
   if (!date && !time) return null;
   return { date: date ? isoOf(date) : null, time };
+}
+
+/** The longest job a length may name: the escrow's check-out window is a day, past which the worker may claim. */
+export const MAX_JOB_HOURS = 24;
+
+const COUNT_WORDS: Record<string, number> = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12,
+  uma: 1, um: 1, duas: 2, dois: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, doze: 12,
+  una: 1, un: 1, dos: 2, cuatro: 4, siete: 7, ocho: 8, nueve: 9, diez: 10, doce: 12,
+};
+const COUNT = `(\\d{1,2}|${Object.keys(COUNT_WORDS).join('|')})`;
+const HOURS = '(?:h|hrs?|hours?|horas?)';
+const ABOUT = '(?:about |around |cerca de |umas? |unas? |unos |uns |some )?';
+/** "for 3 hours", "por 4 horas", "durante duas horas", "turno de 6 horas", "jornada de 8 horas". */
+const FOR_HOURS = new RegExp(`\\b(?:for|por|durante|during|turno de|jornada de|shift of)\\s+${ABOUT}${COUNT}\\s?${HOURS}\\b`);
+/** "a 3-hour job", "4 hour shift", "8 horas de trabalho". */
+const HOUR_JOB = new RegExp(`\\b(\\d{1,2})(?:-| )?(?:hours?|hrs?|h)[- ](?:job|shift|gig|session|task|visit)\\b|\\b(\\d{1,2})-hours?\\b|\\b(\\d{1,2}) horas? de (?:trabalho|servico|trabajo|servicio)\\b`);
+/** A clock time: the hour, its minutes, a meridiem or the Portuguese and Spanish `h`. */
+const CLOCK = '(\\d{1,2})(?::(\\d{2}))?\\s?(am|pm|a\\.m\\.|p\\.m\\.|h)?';
+/** "from 9 to 1pm", "das 9 às 13h", "de 9 a 13", "desde las 8 hasta las 12", "entre las 8 y las 12", "9am-1pm". */
+const RANGE = new RegExp(
+  `\\b(?:from|das|de|desde|entre)\\s+(?:as |a |a las |las |la )?${CLOCK}\\s+(?:to|until|till|as|a|hasta|e|y|ate)\\s+(?:as |a las |las |la )?${CLOCK}(?![\\p{L}\\d/])`,
+  'u',
+);
+const DASH_RANGE = new RegExp(`\\b${CLOCK}\\s?-\\s?(\\d{1,2})(?::(\\d{2}))?\\s?(am|pm|a\\.m\\.|p\\.m\\.)(?!\\p{L})`, 'u');
+/** A range followed by a month's name or "of" is a span of days ("de 15 a 20 de novembro"), never hours. */
+const DAYS_AFTER = new RegExp(`^\\s*(?:de |of |del )?(?:${Object.keys(MONTHS).join('|')})\\b`);
+
+const countOf = (word: string): number | null => (/^\d+$/.test(word) ? Number(word) : (COUNT_WORDS[word] ?? null));
+
+/** Minutes past midnight for a clock time; a meridiem moves the hour, `h` and none leave it. */
+function minutesOf(hour: string, minute: string | undefined, meridiem: string | undefined): number | null {
+  let h = Number(hour);
+  const m = minute ? Number(minute) : 0;
+  const mer = meridiem?.replace(/\./g, '');
+  if (h > 24 || m > 59) return null;
+  if (mer === 'am' || mer === 'pm') {
+    if (h < 1 || h > 12) return null;
+    if (mer === 'am' && h === 12) h = 0;
+    if (mer === 'pm' && h < 12) h += 12;
+  }
+  return h * 60 + m;
+}
+
+const wholeHours = (minutes: number): number | null => {
+  const h = Math.ceil(minutes / 60);
+  return minutes > 0 && h >= 1 && h <= MAX_JOB_HOURS ? h : null;
+};
+
+/** The hours between two clock times; an end at or before the start without a meridiem is read twelve hours on ("9 to 5"). */
+function spanOf(a: [string, string | undefined, string | undefined], b: [string, string | undefined, string | undefined]): number | null {
+  const from = minutesOf(...a);
+  let to = minutesOf(...b);
+  if (from === null || to === null) return null;
+  const bMer = b[2]?.replace(/\./g, '');
+  if (to <= from && bMer !== 'am' && bMer !== 'pm' && to + 720 > from && to < 720) to += 720;
+  if (to <= from) return null;
+  return wholeHours(to - from);
+}
+
+/**
+ * How many hours the job lasts, from the hirer's words, or null when they do not say it plainly. Code, like the start:
+ * a stated length ("for 3 hours", "por 4 horas", "a 6-hour shift") or a clock range ("from 9 to 1pm", "das 9 às 13h",
+ * "de 9 a 13", "9am-1pm"), in whole hours rounded up, at most `MAX_JOB_HOURS`. A span before the start ("in 2 hours")
+ * is never a length, nor a range of days ("de 15 a 20 de novembro").
+ */
+export function readLength(text: string | null | undefined): number | null {
+  if (!text) return null;
+  const s = fold(text).replace(DURATION, ' ');
+  let m = s.match(FOR_HOURS);
+  if (m) {
+    const n = countOf(m[1]!);
+    return n !== null && n >= 1 && n <= MAX_JOB_HOURS ? n : null;
+  }
+  m = s.match(HOUR_JOB);
+  if (m) {
+    const n = Number(m[1] ?? m[2] ?? m[3]);
+    return n >= 1 && n <= MAX_JOB_HOURS ? n : null;
+  }
+  m = s.match(RANGE);
+  // A clock's mark on either end (minutes, a meridiem, `h`) or an hour's article ("das", "las"): "de 10 a 20" alone may be dollars.
+  const clockLike = m && (m[2] || m[3] || m[5] || m[6] || /\b(das|las)\b/.test(m[0]));
+  if (m && clockLike && !DAYS_AFTER.test(s.slice((m.index ?? 0) + m[0].length))) {
+    const span = spanOf([m[1]!, m[2], m[3]], [m[4]!, m[5], m[6]]);
+    if (span !== null) return span;
+  }
+  m = s.match(DASH_RANGE);
+  if (m) return spanOf([m[1]!, m[2], m[3]], [m[4]!, m[5], m[6]]);
+  return null;
 }
