@@ -24,6 +24,7 @@ import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
 import type { VaultQuotaDO } from './services/vaultQuotaDO.js';
 import type { AccountSuccessionDO } from './services/accountSuccessionDO.js';
+import type { WorkerScheduleDO } from './services/schedule/workerScheduleDO.js';
 
 export interface Env {
   // ── vars ────────────────────────────────────────────────────────
@@ -468,6 +469,15 @@ export interface Env {
    * corrections table emptied or the proposals paused.
    */
   WORK_CORRECTION_KEY?: string;
+  /**
+   * The key of a worker's schedule key (workspace docs/product/assignments.md §2.1; `services/schedule/store.ts`
+   * `scheduleKeyOf`): HMAC-SHA-256 of the Work pseudonym, so the engine derives it from a listing with no stored link.
+   * A secret of its own, never `WORK_PSEUDONYM_KEY`, at least 32 characters (`openssl rand -base64 32`), set by the
+   * founder with `wrangler secret put ASSIGNMENT_KEY`. Unset or shorter, `/v1/assignments/*` answers 503
+   * `assignment_key_unprovisioned`. Rotating it strands every worker's schedule object under the old keys: never swap
+   * it quietly.
+   */
+  ASSIGNMENT_KEY?: string;
   /** `/v1/work/*` and `/v1/jobs/*`: a global brake per route family, and per account after the gate passes. */
   WORK_RL?: RateLimit;
   /** `/v1/work/*` and `/v1/jobs/*`: a generous per-IP ceiling before the gate. */
@@ -596,6 +606,14 @@ export interface Env {
    * pseudonym key on. Unbound, every account is its own root and `POST /v1/handles/succession` answers 503.
    */
   ACCOUNT_SUCCESSION_DO?: DurableObjectNamespace<AccountSuccessionDO>;
+
+  /**
+   * Each worker's schedule (services/schedule/workerScheduleDO.ts, workspace decision 0133, migration
+   * `v12-worker-schedule`): one object per schedule key with the worker's Assignments and their override logs, every
+   * accept checked against the worker's firm time in one transaction. Unbound: `/v1/assignments/*` answers 503
+   * `schedule_unprovisioned`.
+   */
+  WORKER_SCHEDULE_DO?: DurableObjectNamespace<WorkerScheduleDO>;
 
   /**
    * The attachment quota (services/attachmentQuotaDO.ts, workspace decision 0093): one object per account

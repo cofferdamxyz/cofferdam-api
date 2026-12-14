@@ -86,6 +86,17 @@ export const CHAT_ACTIONS: ChatActionDef[] = [
   { id: 'looking_for', description: "Turn the user's own job search on or off, or change where they can work; not a question about jobs or the industry" },
   { id: 'message', description: 'Write a text message to a friend or a contact (tell someone something), not a payment' },
   { id: 'create_group', description: 'Create a group chat' },
+  // Assignments live in the chat (workspace decision 0133 rule 1): the app draws the schedule card from the phone's own
+  // copy of the blocks, so nothing about the schedule reaches a model; the router only names the view.
+  {
+    id: 'my_schedule',
+    description:
+      "Show the user's own work schedule, shifts or assignments: when they work or are off, in any language (what's my week, am I working Saturday, when am I next off; minha escala, trabalho sábado, qual meu próximo turno; mi horario, trabajo el sábado, cuándo es mi próximo turno); not a question about schedules in general",
+    fields: {
+      view: { type: 'string', description: 'One of next, day, week or month: next for the next shift or "when do I start", day for one day, week for a week, month for a month' },
+      date: { type: 'string', description: 'The day the user named, as YYYY-MM-DD, only if they named one (today, Saturday, 3 March)' },
+    },
+  },
   // The hirer's flow (workspace decision 0065): only the hiring check opens it,
   // so it never takes probability from the screens above. The app opens Find
   // workers with the user's message (2026-10-31, workspace decision 0073).

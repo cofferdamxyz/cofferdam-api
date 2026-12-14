@@ -284,7 +284,10 @@
       { "name": "VAULT_QUOTA_DO", "class_name": "VaultQuotaDO" },
       // Every account succession (workspace decision 0114): the account root the Vault, the chat meter, KYC, the card
       // ramp and the Work pseudonym key on.
-      { "name": "ACCOUNT_SUCCESSION_DO", "class_name": "AccountSuccessionDO" }
+      { "name": "ACCOUNT_SUCCESSION_DO", "class_name": "AccountSuccessionDO" },
+      // Each worker's schedule, one object per schedule key (workspace decision 0133): Assignments, their override
+      // logs and the conflict check. /v1/assignments answers 503 without the secret ASSIGNMENT_KEY.
+      { "name": "WORKER_SCHEDULE_DO", "class_name": "WorkerScheduleDO" }
     ]
   },
   // Workers AI, reached only through src/services/inference (decision 0037).
@@ -305,7 +308,8 @@
     { "tag": "v8-kyc", "new_sqlite_classes": ["KycDO"] },
     { "tag": "v9-onramp", "new_sqlite_classes": ["OnrampDO"] },
     { "tag": "v10-vault-quota", "new_sqlite_classes": ["VaultQuotaDO"] },
-    { "tag": "v11-account-successions", "new_sqlite_classes": ["AccountSuccessionDO"] }
+    { "tag": "v11-account-successions", "new_sqlite_classes": ["AccountSuccessionDO"] },
+    { "tag": "v12-worker-schedule", "new_sqlite_classes": ["WorkerScheduleDO"] }
   ],
 
   // ─────────────────────────────────────────────────────────────────
