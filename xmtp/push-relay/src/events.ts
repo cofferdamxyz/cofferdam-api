@@ -20,7 +20,7 @@ import type { Env } from './index.js';
 import { sendApnsEvent, sendFcmEvent, type FetchLike, type Outcome } from './providers.js';
 import { loadKeyRing, unseal, type AlertLang, type DeliveryRecord } from './seal.js';
 
-export const EVENT_KINDS = ['job_offer', 'job_chosen', 'job_award_ending', 'job_unfilled'] as const;
+export const EVENT_KINDS = ['job_offer', 'job_chosen', 'job_award_ending', 'job_unfilled', 'agent_result'] as const;
 export type EventKind = (typeof EVENT_KINDS)[number];
 
 /** The fixed alert per kind and language: nothing of the event, only that there is one. */
@@ -44,6 +44,12 @@ export const EVENT_ALERTS: Record<EventKind, Record<AlertLang, { title: string; 
     en: { title: 'Cofferdam', body: 'No one took your job. Offer it again or get your money back.' },
     pt: { title: 'Cofferdam', body: 'Ninguém aceitou seu trabalho. Ofereça de novo ou receba seu dinheiro de volta.' },
     es: { title: 'Cofferdam', body: 'Nadie tomó tu trabajo. Ofrécelo de nuevo o recupera tu dinero.' },
+  },
+  // A routine of one of the person's agents finished (workspace decision 0133 rule 6 (a)); the id is the agent's.
+  agent_result: {
+    en: { title: 'Cofferdam', body: 'Your agent finished a run. Open it to see the result.' },
+    pt: { title: 'Cofferdam', body: 'Seu agente terminou uma execução. Abra para ver o resultado.' },
+    es: { title: 'Cofferdam', body: 'Tu agente terminó una ejecución. Ábrelo para ver el resultado.' },
   },
 };
 

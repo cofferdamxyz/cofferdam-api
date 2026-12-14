@@ -78,6 +78,9 @@
     // here beside any other ENVIRONMENT. KYC_UNIQUENESS_ENABLED stays unset
     // (0103 question 16).
     "KYC_ENABLED": "false",
+    // Agents (workspace decision 0133 rules 5 to 7; src/routes/agents.ts): /v1/agents is a 404 until "true". It also
+    // needs the secret AGENT_KEY (503 agent_key_unprovisioned without it) and the migration v13-agents.
+    "AGENTS_ENABLED": "false",
     "KYC_ENFORCEMENT": "false",
     // App Integrity (workspace decisions 0078 and 0080 step 2;
     // src/routes/integrity.ts): off. INTEGRITY_IOS_APP_IDS,
@@ -287,7 +290,12 @@
       { "name": "ACCOUNT_SUCCESSION_DO", "class_name": "AccountSuccessionDO" },
       // Each worker's schedule, one object per schedule key (workspace decision 0133): Assignments, their override
       // logs and the conflict check. /v1/assignments answers 503 without the secret ASSIGNMENT_KEY.
-      { "name": "WORKER_SCHEDULE_DO", "class_name": "WorkerScheduleDO" }
+      { "name": "WORKER_SCHEDULE_DO", "class_name": "WorkerScheduleDO" },
+      // Agents (workspace decision 0133): one hub per account root (the agent list, the plan's caps, the run
+      // reservations; `plane:global` for the plane's) and one object per agent, `<root>:<id>`, reached only while
+      // AGENTS_ENABLED is "true". Their migration, v13-agents, is the founder's to deploy.
+      { "name": "AGENT_HUB_DO", "class_name": "AgentHubDO" },
+      { "name": "AGENT_DO", "class_name": "AgentDO" }
     ]
   },
   // Workers AI, reached only through src/services/inference (decision 0037).
@@ -309,7 +317,8 @@
     { "tag": "v9-onramp", "new_sqlite_classes": ["OnrampDO"] },
     { "tag": "v10-vault-quota", "new_sqlite_classes": ["VaultQuotaDO"] },
     { "tag": "v11-account-successions", "new_sqlite_classes": ["AccountSuccessionDO"] },
-    { "tag": "v12-worker-schedule", "new_sqlite_classes": ["WorkerScheduleDO"] }
+    { "tag": "v12-worker-schedule", "new_sqlite_classes": ["WorkerScheduleDO"] },
+    { "tag": "v13-agents", "new_sqlite_classes": ["AgentHubDO", "AgentDO"] }
   ],
 
   // ─────────────────────────────────────────────────────────────────
