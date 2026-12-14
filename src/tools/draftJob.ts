@@ -21,6 +21,11 @@
  * the street address out, and the tool refuses words that look like one
  * (`identifiers.ts` `streetAddress`), beside the tripwire's own refusals
  * (emails, links, handles, ID numbers, long numbers).
+ *
+ * The time follows the app's Instant rule (2026-12-14): Instant is today only,
+ * so an Instant start on another day than `today` reads Curated with the gap
+ * `instant_later_day`, and with `now` (the area's wall clock) a start under 15
+ * minutes ahead is `start_soon` and one already past `start_passed`.
  */
 
 import { MIN_BUDGET_USD, planHire, type HirePlan, type HirerRequest } from '../services/work/hire.js';
@@ -38,15 +43,39 @@ export const MAX_AMOUNT_USD = 1_000_000;
 export const CURATED_SHORTLIST = 5;
 export const AREA_LABEL_MAX = 60;
 export const DESCRIPTION_MAX = 1_000;
+/**
+ * Instant is today only (`cofferdam-app` `src/lib/work/terms.ts` `INSTANT_SAME_DAY_ONLY`, 2026-12-14): an Instant
+ * draft whose start is on another day reads Curated, as the app's card does (`withDayRule`).
+ */
+export const INSTANT_SAME_DAY_ONLY = true;
+/** The least time between now and the start (the app's `MIN_START_LEAD_MS`): an offer stands 15 minutes. */
+export const MIN_START_LEAD_MS = 15 * 60_000;
+/** A wall-clock time, `HH:mm`. */
+export const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export type JobMode = 'instant' | 'curated';
-export type Gap = 'amount' | 'below_minimum' | 'above_maximum' | 'instant_unavailable' | 'start';
+export type Gap =
+  | 'amount'
+  | 'below_minimum'
+  | 'above_maximum'
+  | 'instant_unavailable'
+  | 'start'
+  /** The hirer chose Instant for a start on another day: the draft reads Curated (the app's `instant_later_day`). */
+  | 'instant_later_day'
+  /** The start is less than `MIN_START_LEAD_MS` ahead (the app's `start_soon`). */
+  | 'start_soon'
+  /** The start has passed (the job card's `start_passed`). */
+  | 'start_passed';
+
+const GAPS: Gap[] = ['amount', 'below_minimum', 'above_maximum', 'instant_unavailable', 'start', 'instant_later_day', 'start_soon', 'start_passed'];
 
 export interface DraftJobInput {
   description: string;
   area: { region: string; label?: string };
   language?: 'en' | 'pt' | 'es';
   today?: string;
+  /** The time it is now where the job is, `HH:mm`, read with `today` for the start's lead. */
+  now?: string;
   settings?: { amount?: number; mode?: JobMode };
 }
 
@@ -117,6 +146,11 @@ const INPUT: JsonSchema = {
     },
     language: { enum: ['en', 'pt', 'es'], description: 'The description’s language (English when absent).' },
     today: { type: 'string', pattern: ISO_DAY.source, description: 'Today’s date where the job is, YYYY-MM-DD, so "tomorrow" can be read.' },
+    now: {
+      type: 'string',
+      pattern: CLOCK.source,
+      description: 'The time it is now where the job is, HH:mm (24-hour), so a start too soon or already past can be named. Give it with today.',
+    },
     settings: {
       type: 'object',
       additionalProperties: false,
@@ -190,7 +224,7 @@ export const JOB_DRAFT_SCHEMA: JsonSchema = {
         fee: { type: 'null' },
       },
     },
-    gaps: { type: 'array', items: { enum: ['amount', 'below_minimum', 'above_maximum', 'instant_unavailable', 'start'] } },
+    gaps: { type: 'array', items: { enum: GAPS } },
     next: {
       type: 'object',
       additionalProperties: false,
@@ -201,14 +235,45 @@ export const JOB_DRAFT_SCHEMA: JsonSchema = {
   },
 };
 
-/** The funding gaps in the card's order (the job card's `gaps`; `start_passed` needs the area's zone, which the plane has not got). */
-export function gapsOf(s: Pick<JobDraftCard['settings'], 'amount' | 'mode' | 'instantAllowed' | 'start'>): Gap[] {
+/** Where the job is, the day and the time it is there, as the agent gave them (the plane knows no zone). */
+export interface LocalNow {
+  today?: string;
+  now?: string;
+}
+
+const naiveMs = (date: string, time: string): number => Date.parse(`${date}T${time}:00Z`);
+
+/**
+ * The start's time gaps against the area's own day and clock, mirroring the app (`components/chat/hire/time.ts`
+ * `withDayRule` and `timeGaps`, `lib/work/hireFlow.ts`): an Instant start on another day than `today`, and a start
+ * less than 15 minutes ahead or already past. A start with a time and no day is today's. Nothing is judged without
+ * `today`, and the lead not without `now` and the start's time.
+ */
+export function timeGapsOf(s: Pick<JobDraftCard['settings'], 'mode' | 'start'>, local: LocalNow): Gap[] {
+  const gaps: Gap[] = [];
+  const today = local.today && ISO_DAY.test(local.today) ? local.today : null;
+  if (!today || !s.start) return gaps;
+  if (INSTANT_SAME_DAY_ONLY && s.mode === 'instant' && s.start.date != null && s.start.date !== today) gaps.push('instant_later_day');
+  if (local.now && CLOCK.test(local.now) && s.start.time != null && CLOCK.test(s.start.time)) {
+    const lead = naiveMs(s.start.date ?? today, s.start.time) - naiveMs(today, local.now);
+    if (Number.isFinite(lead)) {
+      if (lead <= 0) gaps.push('start_passed');
+      else if (lead < MIN_START_LEAD_MS) gaps.push('start_soon');
+    }
+  }
+  return gaps;
+}
+
+/** The funding gaps in the card's order (the job card's `gaps`), the time's last. */
+export function gapsOf(s: Pick<JobDraftCard['settings'], 'amount' | 'mode' | 'instantAllowed' | 'start'>, local: LocalNow = {}, laterDay = false): Gap[] {
   const gaps: Gap[] = [];
   if (s.amount == null) gaps.push('amount');
   else if (s.amount < MIN_BUDGET_USD) gaps.push('below_minimum');
   else if (s.amount > MAX_AMOUNT_USD) gaps.push('above_maximum');
   if (s.mode === 'instant' && !s.instantAllowed) gaps.push('instant_unavailable');
   if (!s.start || (s.start.date == null && s.start.time == null)) gaps.push('start');
+  if (laterDay) gaps.push('instant_later_day');
+  for (const g of timeGapsOf(s, local)) if (g !== 'instant_later_day') gaps.push(g);
   return gaps;
 }
 
@@ -216,8 +281,12 @@ export function gapsOf(s: Pick<JobDraftCard['settings'], 'amount' | 'mode' | 'in
 export function jobDraftCard(input: DraftJobInput, text: string, plan: HirePlan, signedIn: boolean): JobDraftCard {
   const amount = input.settings?.amount ?? plan.fields.budgetUsd;
   // Curated is the default (decision 0065 (4); the job card's inconsistency 1): Instant only when the hirer chose it.
-  const mode: JobMode = input.settings?.mode ?? 'curated';
+  const chosen: JobMode = input.settings?.mode ?? 'curated';
   const start = plan.start ? { date: plan.start.date, time: plan.start.time, said: plan.fields.when } : null;
+  const local: LocalNow = { today: input.today, now: input.now };
+  // Instant is today only: a start on another day reads Curated, and the gap says why (the app's `withDayRule`).
+  const laterDay = timeGapsOf({ mode: chosen, start }, local).includes('instant_later_day');
+  const mode: JobMode = laterDay ? 'curated' : chosen;
   const settings = {
     amount,
     currency: 'USDC' as const,
@@ -246,7 +315,7 @@ export function jobDraftCard(input: DraftJobInput, text: string, plan: HirePlan,
     place: { kind: plan.scope === 'remote' ? 'remote' : 'coarse_area', region: input.area.region, label: input.area.label?.trim() || null },
     count: { state: signedIn ? 'not_counted' : 'after_sign_in' },
     settings,
-    gaps: gapsOf(settings),
+    gaps: gapsOf(settings, local, laterDay),
     next: { kind: 'not_open', link: null, expiresAt: null },
     privacy: { gated: 0 },
   };
@@ -262,7 +331,9 @@ export function jobDraftText(card: JobDraftCard): string {
   if (r.credential) lines.push(`Must hold: ${r.credential}`);
   if (r.language) lines.push(`Must speak: ${r.language}`);
   lines.push(s.amount != null ? `Pay: ${s.amount} USDC${s.amount < s.minimum ? ` (under the ${s.minimum} USDC minimum)` : ''}` : 'Pay: not set');
-  lines.push(`Start: ${s.start?.said ?? 'not set'}`);
+  const soon = card.gaps.includes('start_passed') ? ' (already past)' : card.gaps.includes('start_soon') ? ' (less than 15 minutes from now)' : '';
+  lines.push(`Start: ${s.start?.said ?? 'not set'}${soon}`);
+  if (card.gaps.includes('instant_later_day')) lines.push('Instant is for jobs that start today, so this one reads Curated.');
   lines.push(`How the worker is chosen: ${s.mode === 'instant' ? 'Instant, the first good match' : `Curated, from a shortlist of ${s.shortlist}`}${s.instantAllowed ? '' : ' (Instant is not open for this job)'}`);
   lines.push(card.count.state === 'after_sign_in' ? 'Sign in at id.cofferdam.xyz to see how many workers could take it.' : 'Workers are not counted yet.');
   lines.push('The hirer funds the job in the Cofferdam app; nothing is posted or paid from here.');

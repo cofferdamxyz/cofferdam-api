@@ -9,6 +9,7 @@
  *   data: {"type":"text","delta":"…"}                 (zero or more)
  *   data: {"type":"action","request":{"id":"send","amount":20,"recipient":"ana"}}
  *   data: {"type":"choices","requests":[{"id":"send","recipient":"joao"},{"id":"message"}]}
+ *   data: {"type":"card","doc":{"card":"next_up","v":1,…}}  (zero to four, after the text)
  *   data: {"type":"done"}            or   data: {"type":"error","message":"…"}
  *
  * The everyday answer starts together with the router and is held until the
@@ -27,9 +28,19 @@
  * reasoning score), with no early answer and one retry when the first attempt
  * sends nothing in time. Actions, refusals and the fields run the same in
  * both tiers.
+ *
+ * Cards (workspace decision 0133 rule 2): the chat runs no plane tool of its
+ * own today, so a card reaches the stream only through `RunChatOptions.cards`,
+ * the seam a tool step answers through with the tool results'
+ * `structuredContent`. Each is kept only when it is a card document (a `card`
+ * name and a version), at most `CHAT_CARD_LIMITS.chars` of JSON and free of
+ * any address or nullifier (`tools/identifiers.ts`), and at most
+ * `CHAT_CARD_LIMITS.perReply` reach one reply, as `card` events after the
+ * text and before `done`: the same checks the app makes (`cardPart.ts`).
  */
 
 import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
+import { findIdentifier } from '../../tools/identifiers.js';
 import { PRODUCT_FACTS } from './facts.generated.js';
 import {
   actionTool,
@@ -73,6 +84,8 @@ export type ChatEvent =
   | { type: 'text'; delta: string }
   | { type: 'action'; request: Record<string, unknown> }
   | { type: 'choices'; requests: Record<string, unknown>[] }
+  /** A card document a tool answered as its `structuredContent` (`chatCards` decides which are sent). */
+  | { type: 'card'; doc: Record<string, unknown> }
   /**
    * The plane speaking for itself, not a model; the text that follows is its
    * notice. `strict_blocked`: the strict gateway's DLP held the turn back
@@ -81,6 +94,36 @@ export type ChatEvent =
   | { type: 'notice'; kind: 'strict_blocked' }
   | { type: 'done' }
   | { type: 'error'; message: string };
+
+/** The app's caps on a reply's cards (cofferdam-app `components/chat/cards/cardPart.ts`). */
+export const CHAT_CARD_LIMITS = { perReply: 4, chars: 32_000 } as const;
+
+const CARD_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
+/**
+ * The card documents among tool results' `structuredContent`, in order, at most `perReply`: an object with a `card`
+ * name and an integer version from 1, at most `chars` of JSON, with no address or nullifier anywhere. The rest are
+ * dropped, never sent.
+ */
+export function chatCards(values: readonly unknown[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const value of values) {
+    if (out.length >= CHAT_CARD_LIMITS.perReply) break;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const doc = value as Record<string, unknown>;
+    if (typeof doc.card !== 'string' || !CARD_NAME.test(doc.card)) continue;
+    if (typeof doc.v !== 'number' || !Number.isInteger(doc.v) || doc.v < 1 || doc.v > 999) continue;
+    let json: string;
+    try {
+      json = JSON.stringify(doc);
+    } catch {
+      continue;
+    }
+    if (json.length > CHAT_CARD_LIMITS.chars || findIdentifier(doc) !== null) continue;
+    out.push(JSON.parse(json) as Record<string, unknown>);
+  }
+  return out;
+}
 
 /** The seam as the turn uses it. */
 export type ChatInference = Pick<Inference, 'run' | 'model'>;
@@ -617,6 +660,11 @@ export interface RunChatOptions {
    * BRS; an older app, which ignores `currency` and would read the amount in its revolver's coin, gets none.
    */
   coins?: AmountCurrency[];
+  /**
+   * The turn's tool results as `structuredContent` (a tool step's seam; none today), asked once an action or an
+   * answer has been sent; `chatCards` keeps the card documents among them. A failure drops the cards, never the turn.
+   */
+  cards?: (turn: { route: ChatRoute; action: string | null }) => Promise<readonly unknown[]>;
 }
 
 /** Run one turn; the returned stream carries `ChatEvent`s as SSE. */
@@ -914,6 +962,16 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           if (sent === 0) await emit({ type: 'text', delta: fixed.empty });
           break;
         }
+      }
+      if (opts.cards && decision.route !== 'refuse' && decision.route !== 'clarify') {
+        let docs: Record<string, unknown>[] = [];
+        try {
+          docs = chatCards(await opts.cards({ route: decision.route, action: decision.action }));
+        } catch (err) {
+          opts.log?.({ event: 'chat_cards_failed', reason: reasonOf(err) });
+        }
+        for (const doc of docs) await emit({ type: 'card', doc });
+        if (docs.length) turn.cards = docs.length;
       }
       await emit({ type: 'done' });
       try {

@@ -3,8 +3,8 @@
 
 /**
  * An agent's run as a card document (workspace decision 0133 rule 2, the card contract; rule 6 (a): a run's output is
- * a card, never an action taken). The app mirrors this type in `src/lib/agents/card.ts` until it moves to
- * `cofferdam-common` beside the other cards; the two must stay the same shape.
+ * a card, never an action taken). Its reader, words and view are `cofferdam-common`'s
+ * (`src/cards/agentRun/agentRun.ts`), which the app draws; the two must stay the same shape.
  *
  * `agent_run` v1:
  *  - `title` (the agent's name) and `lines`, the run's answer cut into at most `RUN_CARD_LIMITS.lines` short lines;
