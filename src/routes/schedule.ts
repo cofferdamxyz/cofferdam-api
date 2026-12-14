@@ -29,7 +29,9 @@
  * caller can neither choose a key nor reach another worker's schedule, and no key, pseudonym or account is answered or
  * logged. The issuer route offers to the worker the hirer's job chose (the job request of `escrow` on the session's
  * chain, read under the hirer's own tag, in its `chosen` window): the plane reads that offer's pseudonym and derives
- * the worker's key itself; the hirer learns nothing of the worker's schedule (§3.3), and an offer holds no time.
+ * the worker's key itself; the hirer learns nothing of the worker's schedule (§3.3), and an offer holds no time. An
+ * offer is idempotent per job: while the hirer's Assignment for that job is live, a repeat answers its id; the worker's
+ * object keeps the job only as an HMAC under `ASSIGNMENT_KEY` (`offerRefOf`).
  *
  * Refusals: `503 assignment_key_unprovisioned` without `ASSIGNMENT_KEY` (32+ characters), `pseudonym_key_unprovisioned`
  * without `WORK_PSEUDONYM_KEY`, `schedule_unprovisioned` while `WORKER_SCHEDULE_DO` is unbound, `work_db_unprovisioned`
@@ -51,6 +53,7 @@ import {
   MAX_DETAIL_CHARS,
   MAX_WINDOW_MS,
   newAssignmentId,
+  offerRefOf,
   scheduleKeyOf,
   type AssignmentDraft,
   type PlanEffect,
@@ -426,8 +429,10 @@ export function createScheduleRoutes(deps: ScheduleRouteDeps = defaultWorkRouteD
     );
     if (o instanceof Response) return o;
     let pseudonym: string | null;
+    let jobId: string;
     try {
-      pseudonym = await (deps.chosenWorker ?? d1ChosenWorker)(c.env, await hirerTag(o.pKey, o.root), jobIdOf(o.chainId, o.input.escrow));
+      jobId = jobIdOf(o.chainId, o.input.escrow);
+    pseudonym = await (deps.chosenWorker ?? d1ChosenWorker)(c.env, await hirerTag(o.pKey, o.root), jobId);
     } catch (err) {
       if (err instanceof Unprovisioned) return c.json({ ok: false, error: 'work_db_unprovisioned' }, 503);
       workLog({ event: 'schedule_offer', outcome: 'store_unavailable' });
@@ -441,7 +446,9 @@ export function createScheduleRoutes(deps: ScheduleRouteDeps = defaultWorkRouteD
     if (workerKey === o.own) return c.json({ ok: false, error: 'bad_request', message: 'a hirer offers to another worker' }, 400);
     const worker = scheduleOf(c.env, workerKey);
     if (!worker) return c.json({ ok: false, error: 'schedule_unprovisioned' }, 503);
-    return answer(c, 'schedule_offer', await worker.offer(o.input.draft, { kind: 'hirer', key: o.own }, newId(), deps.now()));
+    // One live Assignment per hirer and job: a repeat answers the open one (`store.ts` `addOffer`), keyed by an HMAC.
+    const ref = await offerRefOf(o.aKey, jobId);
+    return answer(c, 'schedule_offer', await worker.offer(o.input.draft, { kind: 'hirer', key: o.own, ref }, newId(), deps.now()));
   });
 
   return routes;

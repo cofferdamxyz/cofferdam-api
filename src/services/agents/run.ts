@@ -135,10 +135,15 @@ function usageOf(res: unknown): { in: number; out: number; neurons: number | nul
 const toolDefs = (tools: ToolDescriptor[]) =>
   tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema } }));
 
-export async function runAgent(deps: AgentRunDeps, input: AgentRunInput): Promise<AgentRunOutcome> {
+/**
+ * `acc`, when given, is the caller's accumulator, counted in place call by call, so the caller can settle what a run
+ * that threw had already used.
+ */
+export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: AgentRunUsage): Promise<AgentRunOutcome> {
   const model = await deps.inference.model('agent-run');
   const offered = deps.tools.list().filter((t) => t.mark === 'read');
-  const usage: AgentRunUsage = { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
+  const usage: AgentRunUsage = acc ?? { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
+  usage.model = model;
   const loop = new LoopGuard();
   const budget = new TurnBudget();
   budget.start(deps.now());

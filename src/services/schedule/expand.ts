@@ -94,6 +94,11 @@ export interface Block {
 export interface Expansion {
   zone: string;
   blocks: Block[];
+  /**
+   * A rolling term (pattern `term`, no end and no estimate, its last block still reaching the expansion's bound): the
+   * blocks stop at the bound only because the expander has to stop somewhere; the term itself runs on (§2.8).
+   */
+  rolling?: true;
 }
 
 /** UTC milliseconds, half-open. */
@@ -106,6 +111,8 @@ export interface Window {
 export const MAX_BLOCKS = 5000;
 /** A rolling term (no end) is expanded at most this far past its window's start. */
 export const ROLLING_DAYS = 366;
+/** The end of the time line the schedule reasons about, UTC milliseconds: where a rolling term's commitment stops. */
+export const END_OF_TIME = Date.UTC(2200, 0, 1);
 
 export type ScheduleErrorCode =
   | 'unbounded'
@@ -348,8 +355,11 @@ export function expand(input: ScheduleInput, overrides: readonly ScheduleOverrid
   for (const o of ordered) if (o.kind === 'extendTerm' || o.kind === 'shortenTerm') termEnd = parseLocal(o.to);
   if (termEnd && cmp(termEnd, start) <= 0) throw new ScheduleError('end_before_start', 'the term ends before it starts');
 
-  const blocks = baseBlocks(input, start, boundOf(input, termEnd, start, window, zone));
+  const bound = boundOf(input, termEnd, start, window, zone);
+  const blocks = baseBlocks(input, start, bound);
   for (const o of ordered) applyOverride(blocks, o);
+  // Still rolling when no end was set and the term's own block still runs to the bound (no move or cancel cut it).
+  const rolling = !termEnd && !input.endEstimate && input.pattern.kind === 'term' && blocks.some((b) => !b.added && cmp(b.end, bound) === 0);
 
   const ms = (p: PDT): number => instantOf(p, zone).epochMilliseconds;
   const out: Block[] = [];
@@ -374,5 +384,5 @@ export function expand(input: ScheduleInput, overrides: readonly ScheduleOverrid
     }
     out.push(block);
   }
-  return { zone, blocks: out };
+  return rolling ? { zone, blocks: out, rolling: true } : { zone, blocks: out };
 }

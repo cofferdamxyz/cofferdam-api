@@ -21,8 +21,10 @@ import {
   detailHashOf,
   listSchedule,
   logOf,
+  MAX_ASSIGNMENTS,
   migrateScheduleTables,
   newAssignmentId,
+  offerRefOf,
   proposeChange,
   scheduleKeyOf,
   verifyLog,
@@ -177,6 +179,81 @@ describe('the schedule SQL, on node:sqlite', () => {
     expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'addBlock', start: '2026-12-16T10:00', end: '2026-12-16T11:00' }, NOW)).toMatchObject({ ok: false, error: 'schedule_clash' });
   });
 
+  it('expands an exclusive cycle over its whole term, so an offer in its off days clashes', () => {
+    // 28 on, 28 off, exclusive employment: the whole term is committed, off days included.
+    const cycle: AssignmentDraft = {
+      schedule: {
+        pattern: { kind: 'cycle', onDays: 28, offDays: 28, cycleAnchor: '2027-01-04T06:00' },
+        zone: 'America/Sao_Paulo',
+        start: '2027-01-04T06:00',
+        end: '2027-12-31',
+        exclusive: true,
+      },
+      mode: 'employment',
+      place: 'onsite',
+    };
+    addOffer(sql, cycle, HIRER, 'asg_cycle', NOW);
+    expect(acceptOffer(sql, 'asg_cycle', NOW)).toMatchObject({ ok: true });
+    // Off days 1 to 3 of the first off period (the on block ends 2027-02-01T06:00).
+    addOffer(sql, shift('2027-02-01', '06:00', '06:00', { end: '2027-02-04T06:00' }), HIRER, 'asg_off', NOW);
+    expect(acceptOffer(sql, 'asg_off', NOW)).toMatchObject({ ok: false, error: 'schedule_clash', clashes: [{ assignment: 'asg_cycle' }] });
+  });
+
+  it('keeps a rolling term open past a year: never completed on the clock, and clashing a year and more ahead', () => {
+    const term: AssignmentDraft = { schedule: { pattern: { kind: 'term' }, zone: 'America/Sao_Paulo', start: '2026-12-15' }, mode: 'employment', place: 'remote' };
+    addOffer(sql, term, HIRER, 'asg_term', NOW);
+    expect(acceptOffer(sql, 'asg_term', NOW)).toMatchObject({ ok: true });
+    const later = NOW + 400 * 86_400_000;
+    const [view] = listSchedule(sql, { from: later, to: later + 86_400_000 }, later);
+    expect(view).toMatchObject({ id: 'asg_term', state: 'active' });
+    expect(view!.blocks).toHaveLength(1);
+    // Two years in, the term still holds the worker's time.
+    addOffer(sql, shift('2028-12-20'), HIRER, 'asg_far', NOW);
+    expect(acceptOffer(sql, 'asg_far', NOW)).toMatchObject({ ok: false, error: 'schedule_clash', clashes: [{ assignment: 'asg_term' }] });
+    expect(addSelfEntry(sql, { ...shift('2029-03-01'), busy: true }, 'asg_self', NOW)).toMatchObject({ ok: false, error: 'schedule_clash' });
+    // A term shortened to an end completes once it is past.
+    proposeChange(sql, 'asg_term', 'issuer', { kind: 'shortenTerm', to: '2027-06-01' }, NOW);
+    answerChange(sql, 'asg_term', 1, 'worker', true, NOW);
+    expect(listSchedule(sql, { from: later, to: later + 86_400_000 }, later)[0]).toMatchObject({ id: 'asg_term', state: 'completed' });
+  });
+
+  it('answers a repeat offer for the same job with the live Assignment, and replaces a declined one', () => {
+    const job = { ...HIRER, ref: 'Jjob-1' };
+    expect(addOffer(sql, shift('2026-12-19'), job, 'asg_a', NOW)).toEqual({ ok: true, id: 'asg_a' });
+    expect(addOffer(sql, shift('2026-12-20'), job, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a' });
+    // Another hirer's job with the same reference is its own.
+    expect(addOffer(sql, shift('2026-12-19'), { kind: 'hirer', key: 'S-other', ref: 'Jjob-1' }, 'asg_c', NOW)).toEqual({ ok: true, id: 'asg_c' });
+    acceptOffer(sql, 'asg_a', NOW);
+    expect(addOffer(sql, shift('2026-12-21'), job, 'asg_d', NOW)).toEqual({ ok: true, id: 'asg_a' });
+    // Declined: a new offer replaces it, and the dead row goes.
+    expect(addOffer(sql, shift('2026-12-22'), { ...HIRER, ref: 'Jjob-2' }, 'asg_e', NOW)).toEqual({ ok: true, id: 'asg_e' });
+    declineOffer(sql, 'asg_e', NOW);
+    expect(addOffer(sql, shift('2026-12-23'), { ...HIRER, ref: 'Jjob-2' }, 'asg_f', NOW)).toEqual({ ok: true, id: 'asg_f' });
+    expect(db.prepare(`SELECT id FROM assignments WHERE id = 'asg_e'`).all()).toEqual([]);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM assignments').get()).toEqual({ n: 3 });
+  });
+
+  it('counts only live Assignments toward the limit, so declined offers lock no one out', () => {
+    for (let i = 0; i < MAX_ASSIGNMENTS; i++) addOffer(sql, shift('2026-12-19'), HIRER, `asg_${i}`, NOW);
+    expect(addOffer(sql, shift('2026-12-19'), HIRER, 'asg_over', NOW)).toMatchObject({ ok: false, error: 'assignment_limit' });
+    expect(addSelfEntry(sql, shift('2026-12-20'), 'asg_self', NOW)).toMatchObject({ ok: false, error: 'assignment_limit' });
+    for (let i = 0; i < MAX_ASSIGNMENTS; i++) declineOffer(sql, `asg_${i}`, NOW);
+    expect(addSelfEntry(sql, shift('2026-12-20'), 'asg_self', NOW)).toMatchObject({ ok: true });
+    expect(addOffer(sql, shift('2026-12-19'), HIRER, 'asg_new', NOW)).toEqual({ ok: true, id: 'asg_new' });
+  });
+
+  it('adds the job reference to an object made before it, idempotently', () => {
+    const old = sqlite();
+    old.db.exec(`CREATE TABLE assignments (
+       id TEXT PRIMARY KEY, issuer TEXT NOT NULL, issuer_key TEXT, schedule TEXT NOT NULL, mode TEXT NOT NULL,
+       place TEXT NOT NULL, busy INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, detail TEXT, detail_hash TEXT,
+       base_hash TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`);
+    migrateScheduleTables(old.sql);
+    migrateScheduleTables(old.sql);
+    expect(addOffer(old.sql, shift('2026-12-19'), { ...HIRER, ref: 'Jjob' }, 'asg_a', NOW)).toEqual({ ok: true, id: 'asg_a' });
+    expect(addOffer(old.sql, shift('2026-12-19'), { ...HIRER, ref: 'Jjob' }, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a' });
+  });
+
   it('refuses an offer with no bound', () => {
     const open = shift('2026-12-16');
     delete open.schedule.end;
@@ -192,6 +269,15 @@ describe('the schedule key and hashing', () => {
     expect(await scheduleKeyOf(key, 'Pabc')).toBe(k);
     expect(await scheduleKeyOf(`${key}-x`, 'Pabc')).not.toBe(k);
     expect(await scheduleKeyOf(key, 'Pabd')).not.toBe(k);
+  });
+
+  it('keeps a job as an HMAC apart from the schedule key', async () => {
+    const key = 'synthetic-assignment-key-for-tests-000001';
+    const ref = await offerRefOf(key, '84532:0xabc');
+    expect(ref).toMatch(/^J[A-Za-z0-9_-]{43}$/);
+    expect(await offerRefOf(key, '84532:0xabc')).toBe(ref);
+    expect(await offerRefOf(key, '84532:0xabd')).not.toBe(ref);
+    expect(ref.slice(1)).not.toBe((await scheduleKeyOf(key, '84532:0xabc')).slice(1));
   });
 
   it('hashes content, not key order', () => {

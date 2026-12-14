@@ -6,6 +6,7 @@
  * `<root>:<id>`, so a request can reach only the agents of the root its session resolved to. It holds the agent's
  * sealed row and last results and runs its routine on the object's alarm. The behaviour is `AgentCore` (`core.ts`);
  * the SQL is in `store.ts`; this class wires the env: the sealing key, the executor, the hub and the push notifier.
+ * With `AGENTS_ENABLED` off it runs nothing, its alarm included, which looks again every fifteen minutes.
  */
 
 import { DurableObject } from 'cloudflare:workers';
@@ -20,6 +21,9 @@ import { agentKey } from './seal.js';
 import { migrateAgentTables, readAgentRow } from './store.js';
 
 const log = (fields: Record<string, unknown>) => console.log(JSON.stringify(fields));
+
+/** While `AGENTS_ENABLED` is off, how often a routine's alarm looks again. */
+export const DISABLED_RETRY_MS = 15 * 60_000;
 
 export class AgentDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
@@ -83,11 +87,19 @@ export class AgentDO extends DurableObject<Env> {
     return (await this.core()).results(limit);
   }
 
+  private enabled(): boolean {
+    return this.env.AGENTS_ENABLED === 'true';
+  }
+
+  /** Switched off, nothing runs: the routes are a 404 then, and so is a run reaching the object directly. */
   async run(trigger: RunTrigger) {
+    if (!this.enabled()) return 'not_found' as const;
     return (await this.core()).run(trigger);
   }
 
   override async alarm(): Promise<void> {
-    await (await this.core()).alarm();
+    const core = await this.core();
+    if (!this.enabled()) return core.alarmPaused(DISABLED_RETRY_MS);
+    await core.alarm();
   }
 }

@@ -94,7 +94,11 @@ export const CHAT_ACTIONS: ChatActionDef[] = [
       "Show the user's own work schedule, shifts or assignments: when they work or are off, in any language (what's my week, am I working Saturday, when am I next off; minha escala, trabalho sábado, qual meu próximo turno; mi horario, trabajo el sábado, cuándo es mi próximo turno); not a question about schedules in general",
     fields: {
       view: { type: 'string', description: 'One of next, day, week or month: next for the next shift or "when do I start", day for one day, week for a week, month for a month' },
-      date: { type: 'string', description: 'The day the user named, as YYYY-MM-DD, only if they named one (today, Saturday, 3 March)' },
+      date: {
+        type: 'string',
+        description:
+          'The day the user named, only if they named one, in English: today, tomorrow or yesterday, or a weekday name (monday … sunday) for "Saturday", "sábado" or "next Friday"; YYYY-MM-DD only when they wrote a date (3 March, 2026-03-03). Never turn today, tomorrow or a weekday into a date',
+      },
     },
   },
   // The hirer's flow (workspace decision 0065): only the hiring check opens it,
@@ -338,6 +342,33 @@ export function readJob(answers: unknown): 'same' | 'new' | undefined {
   const choice = job.choice;
   const p = Number(job.probabilities?.[choice ?? ''] ?? 0);
   return (choice === 'same' || choice === 'new') && p >= JOB_FLOOR ? choice : undefined;
+}
+
+/** The relative days `my_schedule`'s `date` may carry; the app resolves them against the phone's own today. */
+export const SCHEDULE_RELATIVE_DAYS = ['today', 'tomorrow', 'yesterday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'] as const;
+export type ScheduleRelativeDay = (typeof SCHEDULE_RELATIVE_DAYS)[number];
+
+/** The same days in Portuguese and Spanish, folded (no accents, lower case), for a model that answered in the user's language. */
+const SCHEDULE_DAY_WORDS: Record<string, ScheduleRelativeDay> = {
+  hoje: 'today', amanha: 'tomorrow', ontem: 'yesterday',
+  segunda: 'monday', 'segunda-feira': 'monday', terca: 'tuesday', 'terca-feira': 'tuesday', quarta: 'wednesday', 'quarta-feira': 'wednesday',
+  quinta: 'thursday', 'quinta-feira': 'thursday', sexta: 'friday', 'sexta-feira': 'friday', sabado: 'saturday', domingo: 'sunday',
+  hoy: 'today', manana: 'tomorrow', ayer: 'yesterday',
+  lunes: 'monday', martes: 'tuesday', miercoles: 'wednesday', jueves: 'thursday', viernes: 'friday',
+};
+
+/**
+ * `my_schedule`'s `date` as the app reads it (workspace decision 0133 rule 1): a relative day (`today`, `tomorrow`,
+ * `yesterday`, a weekday) the phone resolves against its own local today, or an absolute `YYYY-MM-DD` the user wrote;
+ * anything else is dropped. The plane only knows UTC's date, a day ahead of the Americas every evening, so it never
+ * turns a relative day into a date itself, and the phone's date and zone never reach it.
+ */
+export function scheduleDay(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const t = v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  if (/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(t)) return t;
+  if ((SCHEDULE_RELATIVE_DAYS as readonly string[]).includes(t)) return t;
+  return SCHEDULE_DAY_WORDS[t];
 }
 
 /** The OpenAI-style tool for an action with fields, or null when it opens with nothing prefilled. */

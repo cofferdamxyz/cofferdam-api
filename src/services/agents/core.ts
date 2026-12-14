@@ -11,6 +11,7 @@
  *    the next run is planned after now either way, never caught up.
  *  - A routine's run that fails counts toward `MAX_FAILURES`; the tenth in a row turns the routine off. A meter
  *    refusal is recorded `skipped` and counts nothing: the allowance comes back at the month's turn.
+ *  - A run whose agent was deleted while it ran keeps nothing and writes nothing, so a deleted routine stays gone.
  *  - A finished routine run pushes `agent_result` to the phone's sealed address when it gave one; the push carries the
  *    kind and the agent's id, never the result.
  */
@@ -270,9 +271,14 @@ export class AgentCore {
       this.deps.log({ event: 'agent_run_failed', trigger, reason: err instanceof Error ? err.name : 'error' });
       card = buildRunCard({ agentId: row.id, title: name, text: '', status: 'failed', reason: 'model_failed', trigger, at: this.deps.now() });
     }
+    // Deleted while the model ran: keep nothing and write nothing, or the row (and its routine) would come back.
+    const after = readAgentRow(this.deps.sql);
+    if (!after) {
+      this.deps.log({ event: 'agent_run_orphaned', trigger, status: card.status });
+      return 'not_found';
+    }
     // A refused manual run is the route's answer, not a result; a routine's is kept so the person sees why.
     if (!(refusal && !background)) await this.record(card);
-    const after = readAgentRow(this.deps.sql) ?? row;
     const failures = background && failed ? after.failures + 1 : background && !refusal ? 0 : after.failures;
     writeAgentRow(this.deps.sql, { ...after, runningSince: null, lastRunAt: refusal ? after.lastRunAt : this.deps.now(), failures });
     this.deps.log({ event: 'agent_run', trigger, status: card.status, ...(card.reason ? { reason: card.reason } : {}), cards: card.cards.length, asks: card.asks.length });
@@ -284,6 +290,17 @@ export class AgentCore {
       }
     }
     return refusal ? { ok: false, refusal } : { ok: true, card };
+  }
+
+  /**
+   * The alarm while agents are switched off (`AGENTS_ENABLED`): run nothing, and look again after `retryMs` while the
+   * routine is on, so it resumes when they are back (a run missed by then is recorded `skipped`).
+   */
+  async alarmPaused(retryMs: number): Promise<void> {
+    const row = readAgentRow(this.deps.sql);
+    if (!row || !routineOf(row)?.enabled || row.nextRunAt == null) return;
+    this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason: 'agents_disabled' });
+    await this.deps.setAlarm(this.deps.now() + retryMs);
   }
 
   /** The routine's alarm: run (or skip a missed run), then plan the next one; off after the tenth failure in a row. */

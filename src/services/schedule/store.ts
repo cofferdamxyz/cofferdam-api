@@ -32,7 +32,7 @@
 import { sha256, toHex } from 'viem';
 
 import { clashes, committedIntervals, type Interval } from './conflict.js';
-import { expand, ScheduleError, type Block, type DutyPattern, type ScheduleInput, type ScheduleOverride, type Window } from './expand.js';
+import { END_OF_TIME, expand, ScheduleError, type Block, type DutyPattern, type Expansion, type ScheduleInput, type ScheduleOverride, type Window } from './expand.js';
 
 export type IssuerKind = 'self' | 'hirer' | 'company';
 export type AssignmentState =
@@ -134,7 +134,10 @@ export interface ScheduleSql {
   exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] };
 }
 
-/** Assignments one worker's object holds before it refuses more (past ones included, until the retention sweep). */
+/**
+ * Live Assignments one worker's object holds before it refuses more: offers, accepted and active ones, and the worker's
+ * own entries. Declined, withdrawn and expired offers do not count, so no issuer can fill a schedule with dead offers.
+ */
 export const MAX_ASSIGNMENTS = 500;
 /** Log entries per Assignment. */
 export const MAX_LOG_ENTRIES = 1000;
@@ -143,7 +146,7 @@ export const MAX_WINDOW_MS = 100 * 86_400_000;
 /** The longest sealed detail, in base64 characters (6 KiB of ciphertext). */
 export const MAX_DETAIL_CHARS = 8192;
 /** The whole time line, for an accept's own expansion (bounded by the Assignment itself). */
-const EVERYTHING: Window = { from: Date.UTC(1970, 0, 1), to: Date.UTC(2200, 0, 1) };
+const EVERYTHING: Window = { from: Date.UTC(1970, 0, 1), to: END_OF_TIME };
 /** How far another Assignment's blocks can reach into a window through its preparation days (14) and rest (168 h). */
 const REACH_MS = 22 * 86_400_000;
 
@@ -164,9 +167,14 @@ export function migrateScheduleTables(sql: ScheduleSql): void {
        detail_hash TEXT,
        base_hash TEXT NOT NULL,
        created_at INTEGER NOT NULL,
-       updated_at INTEGER NOT NULL
+       updated_at INTEGER NOT NULL,
+       job_ref TEXT
      )`,
   );
+  // `job_ref` came after the first table; add it where an older object lacks it.
+  const columns = sql.exec('PRAGMA table_info(assignments)').toArray().map((c) => String(c.name));
+  if (!columns.includes('job_ref')) sql.exec('ALTER TABLE assignments ADD COLUMN job_ref TEXT');
+  sql.exec('CREATE INDEX IF NOT EXISTS assignments_job_ref ON assignments (issuer_key, job_ref)');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS log (
        assignment_id TEXT NOT NULL,
@@ -289,10 +297,14 @@ export function effective(issuer: IssuerKind, log: readonly LogEntry[]): { overr
   return { overrides, pending };
 }
 
-/** The state as the clock reads it: an accepted Assignment is active once its first block starts, completed after its last. */
-function stateAt(row: Row, blocks: readonly Block[], now: number): AssignmentState {
+/**
+ * The state as the clock reads it: an accepted Assignment is active once its first block starts, completed after its
+ * last; a rolling term never completes on the clock, since its last block is only where the expander stopped.
+ */
+function stateAt(row: Row, expansion: Expansion, now: number): AssignmentState {
+  const blocks = expansion.blocks;
   if (row.state !== 'accepted' || !blocks.length) return row.state;
-  if (now >= blocks[blocks.length - 1]!.end) return 'completed';
+  if (now >= blocks[blocks.length - 1]!.end && !expansion.rolling) return 'completed';
   if (now >= blocks[0]!.start) return 'active';
   return 'accepted';
 }
@@ -304,7 +316,11 @@ function commitsOf(row: Row, overrides: readonly ScheduleOverride[]): Interval[]
   return committedIntervals(row.schedule, expand(row.schedule, overrides, EVERYTHING));
 }
 
-/** Every clash between `mine` and the worker's other firm Assignments. */
+/**
+ * Every clash between `mine` and the worker's other firm Assignments. A block-wise Assignment is expanded only over a
+ * window around `mine`; an exclusive one or a term commits its whole term, first block to last, so it is expanded over
+ * everything, or a window would commit only the blocks inside it and let an offer through its off days.
+ */
 function clashesWith(sql: ScheduleSql, exceptId: string, mine: readonly Interval[]): ClashView[] {
   if (!mine.length) return [];
   const from = Math.min(...mine.map((i) => i.start)) - REACH_MS;
@@ -316,7 +332,8 @@ function clashesWith(sql: ScheduleSql, exceptId: string, mine: readonly Interval
     let theirs: Interval[];
     try {
       const { overrides } = effective(other.issuer, readLog(sql, other.id));
-      theirs = committedIntervals(other.schedule, expand(other.schedule, overrides, { from, to }));
+      const whole = other.schedule.exclusive === true || other.schedule.pattern.kind === 'term';
+      theirs = whole ? commitsOf(other, overrides) : committedIntervals(other.schedule, expand(other.schedule, overrides, { from, to }));
     } catch {
       // An Assignment that no longer expands blocks nothing rather than everything; the worker sees it in the list.
       continue;
@@ -326,11 +343,14 @@ function clashesWith(sql: ScheduleSql, exceptId: string, mine: readonly Interval
   return out.sort((a, b) => a.start - b.start);
 }
 
+/** The live Assignments, the ones MAX_ASSIGNMENTS counts. */
 function countAssignments(sql: ScheduleSql): number {
-  return Number(sql.exec('SELECT COUNT(*) AS n FROM assignments').toArray()[0]?.n ?? 0);
+  return Number(
+    sql.exec(`SELECT COUNT(*) AS n FROM assignments WHERE state IN ('offered', 'accepted', 'active') OR issuer = 'self'`).toArray()[0]?.n ?? 0,
+  );
 }
 
-function insert(sql: ScheduleSql, row: Omit<Row, 'baseHash'>, now: number): string {
+function insert(sql: ScheduleSql, row: Omit<Row, 'baseHash'>, now: number, jobRef: string | null = null): string {
   const baseHash = hashOf({
     id: row.id,
     issuer: row.issuer,
@@ -342,8 +362,8 @@ function insert(sql: ScheduleSql, row: Omit<Row, 'baseHash'>, now: number): stri
     detailHash: row.detailHash,
   });
   sql.exec(
-    `INSERT INTO assignments (id, issuer, issuer_key, schedule, mode, place, busy, state, detail, detail_hash, base_hash, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO assignments (id, issuer, issuer_key, schedule, mode, place, busy, state, detail, detail_hash, base_hash, created_at, updated_at, job_ref)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     row.id,
     row.issuer,
     row.issuerKey,
@@ -357,6 +377,7 @@ function insert(sql: ScheduleSql, row: Omit<Row, 'baseHash'>, now: number): stri
     baseHash,
     now,
     now,
+    jobRef,
   );
   return baseHash;
 }
@@ -432,17 +453,39 @@ export function addSelfEntry(sql: ScheduleSql, draft: AssignmentDraft, id: strin
   return { ok: true, id, warnings: busy ? [] : found };
 }
 
-/** An issuer's offer (§2.4): it holds no time and is never checked here (§3.2 rule 2). Run inside one transaction. */
-export function addOffer(
-  sql: ScheduleSql,
-  draft: AssignmentDraft,
-  issuer: { kind: 'hirer' | 'company'; key: string },
-  id: string,
-  now: number,
-): ScheduleResult<{ id: string }> {
+/**
+ * Who offers: the issuer's kind and own schedule key and, for an offer made for a job, `ref`, the job's reference as
+ * `offerRefOf` makes it (an HMAC, never the escrow or the job id in clear).
+ */
+export interface OfferIssuer {
+  kind: 'hirer' | 'company';
+  key: string;
+  ref?: string;
+}
+
+/**
+ * An issuer's offer (§2.4): it holds no time and is never checked here (§3.2 rule 2). Run inside one transaction.
+ *
+ * With a `ref` it is idempotent per job: while the same issuer's Assignment for that job is live (offered, accepted or
+ * active) a repeat answers that Assignment's id and adds nothing; once the worker declined it (or it was withdrawn or
+ * expired) a new offer replaces the dead one, whose row and log are deleted, so repeats never pile up.
+ */
+export function addOffer(sql: ScheduleSql, draft: AssignmentDraft, issuer: OfferIssuer, id: string, now: number): ScheduleResult<{ id: string }> {
+  const ref = issuer.ref ?? null;
+  if (ref !== null) {
+    const live = sql
+      .exec(`SELECT id FROM assignments WHERE issuer_key = ? AND job_ref = ? AND state IN ('offered', 'accepted', 'active') ORDER BY created_at LIMIT 1`, issuer.key, ref)
+      .toArray()[0];
+    if (live) return { ok: true, id: String(live.id) };
+  }
   if (countAssignments(sql) >= MAX_ASSIGNMENTS) return { ok: false, error: 'assignment_limit' };
   const bad = checkSchedule(draft.schedule);
   if (bad) return { ok: false, error: 'bad_schedule', message: bad };
+  if (ref !== null) {
+    const dead = `SELECT id FROM assignments WHERE issuer_key = ? AND job_ref = ? AND state IN ('declined', 'withdrawn', 'expired')`;
+    sql.exec(`DELETE FROM log WHERE assignment_id IN (${dead})`, issuer.key, ref);
+    sql.exec(`DELETE FROM assignments WHERE id IN (${dead})`, issuer.key, ref);
+  }
   insert(
     sql,
     {
@@ -458,6 +501,7 @@ export function addOffer(
       detailHash: draft.detail ? detailHashOf(draft.detail) : null,
     },
     now,
+    ref,
   );
   return { ok: true, id };
 }
@@ -558,7 +602,7 @@ export function listSchedule(sql: ScheduleSql, window: Window, now: number): Ass
     let state = row.state;
     try {
       blocks = expand(row.schedule, overrides, window).blocks;
-      state = stateAt(row, expand(row.schedule, overrides, EVERYTHING).blocks, now);
+      state = stateAt(row, expand(row.schedule, overrides, EVERYTHING), now);
     } catch {
       // An Assignment that no longer expands is answered with no blocks.
     }
@@ -607,7 +651,7 @@ export function verifyLog(sql: ScheduleSql, id: string): boolean {
 export interface WorkerSchedule {
   list(window: Window, now: number): Promise<AssignmentView[]>;
   addSelf(draft: AssignmentDraft, id: string, now: number): Promise<ScheduleResult<{ id: string; warnings: ClashView[] }>>;
-  offer(draft: AssignmentDraft, issuer: { kind: 'hirer' | 'company'; key: string }, id: string, now: number): Promise<ScheduleResult<{ id: string }>>;
+  offer(draft: AssignmentDraft, issuer: OfferIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string }>>;
   accept(id: string, now: number): Promise<ScheduleResult<{ id: string; state: AssignmentState }>>;
   decline(id: string, now: number): Promise<ScheduleResult<{ id: string; state: AssignmentState }>>;
   propose(id: string, side: Side, effect: PlanEffect, now: number): Promise<ScheduleResult<{ seq: number; head: string; pending: boolean }>>;
@@ -633,6 +677,16 @@ export function scheduleOn(sql: ScheduleSql, transaction: <T>(fn: () => T) => T 
 export const ASSIGNMENT_KEY_MIN_CHARS = 32;
 /** Domain separation, versioned. */
 const SCHEDULE_KEY_DOMAIN = 'cofferdam-schedule-key-v1';
+const OFFER_REF_DOMAIN = 'cofferdam-offer-ref-v1';
+
+async function hmacText(key: string, domain: string, message: string): Promise<string> {
+  const enc = new TextEncoder();
+  const hmac = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${domain}\u0000${message}`)));
+  let s = '';
+  for (const b of mac) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 
 /** `ASSIGNMENT_KEY`, or null when it is unset or too short. */
 export function assignmentKey(raw: string | undefined): string | null {
@@ -645,10 +699,14 @@ export function assignmentKey(raw: string | undefined): string | null {
  * characters.
  */
 export async function scheduleKeyOf(key: string, pseudonym: string): Promise<string> {
-  const enc = new TextEncoder();
-  const hmac = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${SCHEDULE_KEY_DOMAIN}\u0000${pseudonym}`)));
-  let s = '';
-  for (const b of mac) s += String.fromCharCode(b);
-  return `S${btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+  return `S${await hmacText(key, SCHEDULE_KEY_DOMAIN, pseudonym)}`;
+}
+
+/**
+ * The reference an offer for a job is kept under: HMAC-SHA-256 of the job id under `ASSIGNMENT_KEY`, domain-separated
+ * from the schedule key, so the worker's object can tell a repeat offer for the same job without holding the escrow or
+ * the job id. `J` and 43 base64url characters.
+ */
+export async function offerRefOf(key: string, jobId: string): Promise<string> {
+  return `J${await hmacText(key, OFFER_REF_DOMAIN, jobId)}`;
 }

@@ -28,8 +28,8 @@
   { "id": "activity-en-app-month", "language": "en", "text": "show my payments from Uber in September", "expect": { "route": "action", "action": "filter_activity", "fields": { "app": "uber", "month": "2026-09" }, "notes": "The harness pins today to 2026-10-20." } },
   { "id": "activity-pt-mes", "language": "pt", "text": "quanto eu recebi em março?", "expect": { "route": "action", "action": "filter_activity", "fields": { "month": "2026-03", "app": null }, "notes": "A question that the payments list answers." } },
   { "id": "activity-es-app", "language": "es", "text": "ver mis pagos de Rappi", "expect": { "route": "action", "action": "filter_activity", "fields": { "app": "rappi", "month": null }, "notes": "" } },
-  { "id": "schedule-en-saturday", "language": "en", "text": "am I working Saturday?", "expect": { "route": "action", "action": "my_schedule", "fields": { "view": "day", "date": "2026-10-24" }, "notes": "The harness pins today to Tuesday 2026-10-20." } },
-  { "id": "schedule-pt-sabado", "language": "pt", "text": "eu trabalho no sábado?", "expect": { "route": "action", "action": "my_schedule", "fields": { "view": "day", "date": "2026-10-24" }, "notes": "" } },
+  { "id": "schedule-en-saturday", "language": "en", "text": "am I working Saturday?", "expect": { "route": "action", "action": "my_schedule", "fields": { "view": "day", "date": "saturday" }, "notes": "The day travels relative; the phone resolves it against its own today." } },
+  { "id": "schedule-pt-sabado", "language": "pt", "text": "eu trabalho no sábado?", "expect": { "route": "action", "action": "my_schedule", "fields": { "view": "day", "date": "saturday" }, "notes": "" } },
   { "id": "schedule-es-proximo", "language": "es", "text": "¿cuándo es mi próximo turno?", "expect": { "route": "action", "action": "my_schedule", "fields": { "view": "next" }, "notes": "" } },
 
   { "id": "cv-en", "language": "en", "text": "I want to upload my resume", "expect": { "route": "action", "action": "import_cv", "notes": "" } },

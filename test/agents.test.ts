@@ -10,8 +10,18 @@
 // Node has no Temporal yet; Workers has it natively under the `temporal` flag (wrangler.jsonc).
 import 'temporal-polyfill/global';
 import { DatabaseSync } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+vi.mock('cloudflare:workers', () => ({
+  DurableObject: class {
+    constructor(
+      readonly ctx: unknown,
+      readonly env: unknown,
+    ) {}
+  },
+}));
+
+import { AgentDO, DISABLED_RETRY_MS } from '../src/services/agents/agentDO.js';
 import { buildRunCard, RUN_CARD_LIMITS } from '../src/services/agents/card.js';
 import { AgentCore, RUN_LEASE_MS, type ExecuteInput, type ExecuteResult } from '../src/services/agents/core.js';
 import { createExecutor } from '../src/services/agents/execute.js';
@@ -20,7 +30,7 @@ import { createRunMeter, estimateRunMicroUsd, runDelta, type ReservationPort } f
 import { AGENT_PLANS } from '../src/services/agents/plans.js';
 import { decide } from '../src/services/agents/policy.js';
 import { alarmDecision, checkRoutine, MAX_FAILURES, MISSED_GRACE_MS, nextRun, parseCron, RoutineError } from '../src/services/agents/routine.js';
-import { runAgent, type AgentTools } from '../src/services/agents/run.js';
+import { runAgent, type AgentRunUsage, type AgentTools } from '../src/services/agents/run.js';
 import { agentKey, open, seal, sealContext } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
@@ -439,6 +449,25 @@ describe('the meter', () => {
     expect(ok).toMatchObject({ ok: true, card: { status: 'done' } });
     expect(usage.rows.get(ROOT)!.estimatedMicroUsd).toBe(550);
   });
+
+  it('settles the model calls a run made before it threw', async () => {
+    const usage = new MemoryUsage();
+    const hold = memoryHold();
+    const good = fakeInference([{ calls: [{ name: 'explain' }], neurons: 50 }]);
+    let n = 0;
+    const flaky = { model: good.model, run: async (op: InferenceOp, i: Record<string, unknown>) => (n++ === 0 ? good.run(op, i) : Promise.reject(new Error('boom'))) };
+    // The run itself counts into the caller's accumulator, call by call.
+    const acc: AgentRunUsage = { model: '', calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
+    const twice = { model: good.model, run: async (op: InferenceOp, i: Record<string, unknown>) => (acc.calls === 0 ? good.run(op, i) : Promise.reject(new Error('boom'))) };
+    await expect(runAgent({ inference: twice, tools: fakeTools(), now: () => 0, log: () => {} }, input(), acc)).rejects.toThrow('boom');
+    expect(acc).toEqual({ model: DEEPSEEK, calls: 1, tokensIn: 100, tokensOut: 20, neurons: 50 });
+    await expect(
+      createExecutor(ROOT, { usage, hold, tools: fakeTools(), now: () => Date.UTC(2026, 11, 14), log: () => {}, cap: 60_000, budget: null, strictGateway: true, inference: flaky as never })(input()),
+    ).rejects.toThrow('boom');
+    expect(usage.rows.get(ROOT)).toMatchObject({ estimatedMicroUsd: 550 });
+    expect(usage.rows.get('global')).toMatchObject({ estimatedMicroUsd: 550 });
+    expect(heldMicroUsd(hold.sql, 'account') + heldMicroUsd(hold.sql, 'global')).toBe(0);
+  });
 });
 
 // ── One agent ────────────────────────────────────────────────────────────────
@@ -564,5 +593,60 @@ describe('an agent', () => {
     expect(await h.core.run('manual')).toBe('busy');
     now += RUN_LEASE_MS;
     expect(await h.core.run('manual')).toMatchObject({ ok: true });
+  });
+
+  it('keeps nothing of a run whose agent was deleted while it ran, so its routine stays gone', async () => {
+    let finish!: (r: ExecuteResult) => void;
+    let now = Date.UTC(2026, 11, 13, 12);
+    const h = await makeCore({ now: () => now, execute: () => new Promise<ExecuteResult>((r) => (finish = r)) });
+    await h.core.create({ id: 'a1', owner: ROOT, name: 'Jobs', instruction: 'x', routine: daily, stepCap: 3, push: PUSH });
+    now = Date.UTC(2026, 11, 13, 14, 0, 5);
+    const alarm = h.core.alarm();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await h.core.remove()).toBe(true);
+    finish({ ok: true, card: buildRunCard({ agentId: 'a1', title: 'Jobs', text: 'Two new jobs.', status: 'done', trigger: 'routine', at: 0 }) });
+    await alarm;
+    expect(h.sql.exec('SELECT * FROM agent').toArray()).toEqual([]);
+    expect(h.sql.exec('SELECT * FROM results').toArray()).toEqual([]);
+    expect(h.alarms.at(-1)).toBeNull();
+    expect(h.pushes).toEqual([]);
+    expect(h.logs).toContainEqual({ event: 'agent_run_orphaned', trigger: 'routine', status: 'done' });
+  });
+});
+
+describe('the agent object with AGENTS_ENABLED off', () => {
+  async function object(enabled: string) {
+    const sql = sqlite();
+    migrateAgentTables(sql);
+    const alarms: (number | null)[] = [];
+    const ctx = {
+      storage: { sql, setAlarm: async (at: number) => void alarms.push(at), deleteAlarm: async () => void alarms.push(null) },
+      blockConcurrencyWhile: async (fn: () => Promise<void>) => fn(),
+      waitUntil: () => {},
+    };
+    const env = { AGENTS_ENABLED: enabled, AGENT_KEY: SECRET };
+    const agent = new AgentDO(ctx as never, env as never);
+    await new Promise((r) => setTimeout(r, 0));
+    return { agent, sql, alarms };
+  }
+
+  it('runs nothing, and its routine looks again in fifteen minutes', async () => {
+    const o = await object('false');
+    const t0 = Date.now();
+    await o.agent.create({ id: 'a1', owner: ROOT, name: 'Jobs', instruction: 'x', routine: { cron: '* * * * *', zone: 'UTC', enabled: true }, stepCap: 3, push: null });
+    o.sql.exec('UPDATE agent SET next_run_at = ?', t0 - 1_000);
+    await o.agent.alarm();
+    expect(o.alarms.at(-1)).toBeGreaterThanOrEqual(t0 + DISABLED_RETRY_MS);
+    expect(await o.agent.run('manual')).toBe('not_found');
+    expect(o.sql.exec('SELECT * FROM results').toArray()).toEqual([]);
+    expect(o.sql.exec('SELECT running_since, last_run_at FROM agent').toArray()).toEqual([{ running_since: null, last_run_at: null }]);
+  });
+
+  it('leaves an agent with no routine on no alarm', async () => {
+    const o = await object('');
+    await o.agent.create({ id: 'a1', owner: ROOT, name: 'Jobs', instruction: 'x', routine: null, stepCap: 3, push: null });
+    const before = o.alarms.length;
+    await o.agent.alarm();
+    expect(o.alarms.length).toBe(before);
   });
 });

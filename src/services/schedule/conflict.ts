@@ -7,10 +7,11 @@
  * §3). An accepted Assignment commits its blocks, each widened by its
  * preparation days before (whole local days in its zone) and its rest hours
  * after; an exclusive one or a term commits the whole term; a flexible one
- * commits nothing. Intervals are UTC milliseconds, half-open, so two that
- * touch do not clash.
+ * commits nothing. A rolling term (no end) commits up to END_OF_TIME, past
+ * the year its expansion stops at. Intervals are UTC milliseconds, half-open,
+ * so two that touch do not clash.
  */
-import { instantOf, parseLocal, zoneId, type Block, type Expansion, type ScheduleInput } from './expand';
+import { END_OF_TIME, instantOf, parseLocal, zoneId, type Block, type Expansion, type ScheduleInput } from './expand';
 
 export interface Interval {
   start: number;
@@ -25,7 +26,8 @@ export function committedIntervals(input: ScheduleInput, expansion: Expansion): 
   if (input.exclusive || input.pattern.kind === 'term') {
     const first = expansion.blocks[0] as Block;
     const last = expansion.blocks[expansion.blocks.length - 1] as Block;
-    return [{ start: first.start, end: last.end, key: 'term' }];
+    // A rolling term's blocks stop where the expander had to; its commitment does not.
+    return [{ start: first.start, end: expansion.rolling ? Math.max(last.end, END_OF_TIME) : last.end, key: 'term' }];
   }
   const prep = input.preparationDays ?? 0;
   const restMs = (input.restHours ?? 0) * 3_600_000;

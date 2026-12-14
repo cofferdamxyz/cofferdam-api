@@ -17,7 +17,7 @@ import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } fr
 import { createInference, type Inference } from '../inference/index.js';
 import type { ExecuteInput, ExecuteResult } from './core.js';
 import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
-import { agentGrant, runAgent, type AgentTools } from './run.js';
+import { agentGrant, runAgent, type AgentRunUsage, type AgentTools } from './run.js';
 
 /** The registry's tools as an agent sees them: the ones its grant may call; any name's mark, for the policy. */
 export function registryTools(env: Env, deps: ToolDeps, agentId: string, now: () => number): AgentTools {
@@ -65,10 +65,10 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
     const id = crypto.randomUUID();
     const reserved = await meter.reserve(id, model, input.stepCap);
     if (!reserved.ok) return { ok: false, refusal: reserved };
-    let usage = null;
+    // Ours, filled in place by the run, so the calls a run made before it threw are settled too.
+    const usage: AgentRunUsage = { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
     try {
-      const out = await runAgent({ inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log }, input);
-      usage = out.usage;
+      const out = await runAgent({ inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log }, input, usage);
       return { ok: true, card: out.card };
     } finally {
       await meter.settle(id, usage);

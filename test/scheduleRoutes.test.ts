@@ -195,6 +195,17 @@ describe('/v1/assignments', () => {
     expect(await (await a.post('/decline', { account: fxAccount, id: 'asg_clashing00000000000000' })).json()).toMatchObject({ ok: true, state: 'declined' });
   });
 
+  it('answers a repeat offer for the same job with the open Assignment, and keeps no escrow in clear', async () => {
+    const a = app();
+    const first = (await (await a.post('/offer', { account: fxAccount, escrow: ESCROW, assignment: shift('2026-12-19') })).json()) as { id: string };
+    const again = (await (await a.post('/offer', { account: fxAccount, escrow: ESCROW, assignment: shift('2026-12-20') })).json()) as { id: string };
+    expect(again.id).toBe(first.id);
+    const other = (await (await a.post('/offer', { account: fxAccount, escrow: '0x' + 'cd'.repeat(20), assignment: shift('2026-12-20') })).json()) as { id: string };
+    expect(other.id).not.toBe(first.id);
+    const worker = a.schedules.objects.get(await scheduleKeyOf(AKEY, WORKER_PSEUDONYM))!;
+    expect((await worker.list({ from: Date.UTC(2026, 11, 14), to: Date.UTC(2026, 11, 21) }, now)).map((x) => x.id)).toEqual([first.id, other.id]);
+  });
+
   it('proposes a change on the worker’s own entry and answers 409 for an answer nobody asked', async () => {
     const a = app();
     const { id } = (await (await a.post('/self', { account: fxAccount, assignment: shift('2026-12-19') })).json()) as { id: string };

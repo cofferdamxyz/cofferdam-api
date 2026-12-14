@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createChatRoutes, parseFloor, type ChatRouteDeps } from '../src/routes/chat.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { actionTool, CHAT_ACTIONS, decideRoute, HIRE_OVER_PAYMENT, HIRE_QUESTION, JOB_QUESTION, jobQuestions, readJob, ROUTER_THRESHOLDS, routerQuestions } from '../src/services/chat/router.js';
+import { actionTool, CHAT_ACTIONS, decideRoute, HIRE_OVER_PAYMENT, HIRE_QUESTION, JOB_QUESTION, jobQuestions, readJob, ROUTER_THRESHOLDS, routerQuestions, scheduleDay } from '../src/services/chat/router.js';
 import {
   CHOOSE_TEXT,
   CLARIFY_TEXT,
@@ -315,6 +315,38 @@ describe('runChat', () => {
     expect(calls[1]!.input).toMatchObject({ model: 'clef-flash' });
     expect(calls[2]!.input).toMatchObject({ tool_choice: 'required', chat_template_kwargs: { enable_thinking: false } });
     expect(calls[0]!.signal?.aborted).toBe(true);
+  });
+
+  it("sends a schedule's day relative for the phone to resolve, never the plane's UTC date for it", async () => {
+    // 23:30 in São Paulo on Monday 2026-12-14 is already Tuesday in UTC: a date the plane wrote would be a day ahead.
+    const now = () => Date.parse('2026-12-15T02:30:00Z');
+    for (const [args, date] of [
+      ['{"view":"day","date":"Saturday"}', 'saturday'],
+      ['{"view":"day","date":"amanhã"}', 'tomorrow'],
+      ['{"view":"day","date":"today"}', 'today'],
+      ['{"view":"day","date":"2026-03-03"}', '2026-03-03'],
+      ['{"view":"day","date":"next week sometime"}', undefined],
+    ] as const) {
+      const inference = fakeInference({
+        'chat-router': clef('my_schedule', 0.97),
+        'chat-answer': () => sse(['never shown']),
+        'chat-action': { choices: [{ message: { tool_calls: [{ function: { arguments: args } }] } }] },
+      });
+      const events = await collect(runChat({ inference, messages: user('am I working?'), now }));
+      expect(events).toContainEqual({ type: 'action', request: date ? { id: 'my_schedule', view: 'day', date } : { id: 'my_schedule', view: 'day' } });
+    }
+    expect(actionTool('my_schedule')?.function.parameters.properties.date?.description).toMatch(/Never turn today, tomorrow or a weekday into a date/);
+  });
+
+  it("reads a schedule's day: relative days in three languages, a written date, nothing else", () => {
+    expect(scheduleDay(' Tomorrow ')).toBe('tomorrow');
+    expect(scheduleDay('sábado')).toBe('saturday');
+    expect(scheduleDay('Miércoles')).toBe('wednesday');
+    expect(scheduleDay('terça-feira')).toBe('tuesday');
+    expect(scheduleDay('2026-10-24')).toBe('2026-10-24');
+    expect(scheduleDay('2026-13-01')).toBeUndefined();
+    expect(scheduleDay('3 March')).toBeUndefined();
+    expect(scheduleDay(20)).toBeUndefined();
   });
 
   it('opens Add to Vault, built 2026-11-10 (workspace decision 0081, step 3), as ready', async () => {

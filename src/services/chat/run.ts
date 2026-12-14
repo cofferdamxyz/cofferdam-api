@@ -39,6 +39,7 @@ import {
   readJob,
   ROUTER_THRESHOLDS,
   routerQuestions,
+  scheduleDay,
   type ChatLanguage,
   type ChatRoute,
   type RouteDecision,
@@ -676,6 +677,12 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
         const coin = amountCurrency(latest, language);
         if (coin && (coin === 'USDC' || (opts.coins ?? []).includes(coin))) fields.currency = coin;
         else delete fields.amount;
+      }
+      // A schedule's day travels relative (today, Saturday) for the phone to resolve against its own today.
+      if (id === 'my_schedule' && fields.date !== undefined) {
+        const day = scheduleDay(fields.date);
+        if (day) fields.date = day;
+        else delete fields.date;
       }
       // Handles travel without the @; the app's validator checks the bare handle.
       if (typeof fields.recipient === 'string') fields.recipient = fields.recipient.replace(/^@/, '');
