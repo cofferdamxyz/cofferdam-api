@@ -2,14 +2,14 @@
 // on the Mac they are full checkouts inside this one, so `yarn test` from the
 // main checkout would run every worktree's suite too.
 //
-// `@cofferdam/tools` (workspace decision 0134 rule 2) resolves to the sibling
-// checkout's sources, as `tsconfig.json`'s `paths` does, until the plane pins
-// the package by commit.
+// `@cofferdam/tools` (workspace decision 0134 rule 2 and question 15) is the
+// pinned git dependency in `node_modules`; its sources are TypeScript, so the
+// alias maps a subpath to its `.ts` file, as `tsconfig.json`'s `paths` does.
 import { fileURLToPath } from 'node:url';
 
 import { configDefaults, defineConfig } from 'vitest/config';
 
-const tools = fileURLToPath(new URL('../cofferdam-tools/packages/tools/src/', import.meta.url));
+const tools = fileURLToPath(new URL('./node_modules/@cofferdam/tools/packages/tools/src/', import.meta.url));
 
 export default defineConfig({
   resolve: {

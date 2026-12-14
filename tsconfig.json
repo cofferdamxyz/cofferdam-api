@@ -19,8 +19,8 @@
     "allowSyntheticDefaultImports": true,
     "allowImportingTsExtensions": true,
     "paths": {
-      "@cofferdam/tools": ["../cofferdam-tools/packages/tools/src/index.ts"],
-      "@cofferdam/tools/*": ["../cofferdam-tools/packages/tools/src/*.ts"]
+      "@cofferdam/tools": ["./node_modules/@cofferdam/tools/packages/tools/src/index.ts"],
+      "@cofferdam/tools/*": ["./node_modules/@cofferdam/tools/packages/tools/src/*.ts"]
     },
     "types": ["@cloudflare/workers-types"]
   },

@@ -102,6 +102,10 @@
     dotenv "16.3.1"
     undici "7.30.2"
 
+"@cofferdam/tools@github:cofferdamxyz/cofferdam-tools#9f70ad820b5ec71c2d4d595855af668923fd45db":
+  version "1.0.0"
+  resolved "https://codeload.github.com/cofferdamxyz/cofferdam-tools/tar.gz/9f70ad820b5ec71c2d4d595855af668923fd45db"
+
 "@cspotcode/source-map-support@0.8.1":
   version "0.8.1"
   resolved "https://registry.yarnpkg.com/@cspotcode/source-map-support/-/source-map-support-0.8.1.tgz#00629c35a688e05a88b1cda684fb9d5e73f000a1"
