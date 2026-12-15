@@ -12,6 +12,8 @@
  *    `hand_off`, up to `CHAT_TOOL_LIMITS.thinking`.
  *  - **Ordinary** (Gemma 4 26B): a restricted read step (ruled, question 5): the three `my_*` reads only and at most two
  *    calls a turn, never Code Mode.
+ *  - **Both**, with `WEB_READ` on and a plan with `webSearch` (`services/web/gate.ts`): also `web_read`, which the
+ *    session is opened with (`ToolSession.gated`), and the lookup prompt's web rules.
  *
  * The owner never leaves the host: it is on the session, never in an argument, the prompt or a log line. Each read's
  * rows are reduced on the plane before the model sees them (no address, hash, counterparty or single transaction), and
@@ -27,6 +29,7 @@ import type { ToolSession } from '../../tools/sessions.js';
 import type { ToolDeps } from '../../tools/types.js';
 import { capabilityLine, JOBS_SCHEDULE_RULE, ZONE_RULE, type AgentTools } from '../agents/run.js';
 import { plainZone } from '../../tools/run/plainZone.js';
+import { offersWeb, WEB_RULES } from '../web/contract.js';
 
 /** The reads a Thinking turn is offered. */
 export const CHAT_TOOL_NAMES = ['my_payments', 'my_schedule', 'my_jobs', 'explain', 'hand_off'] as const;
@@ -105,5 +108,7 @@ export function nowLine(zone: string | null | undefined, now: number): string {
 /** A lookup turn's system prompt: the chat's own (rules, facts, profile), the lookup rules, today and the capabilities. */
 export function lookupSystem(base: string, zone: string | null | undefined, now: number, offered: { name: string; title: string }[]): string {
   const jobs = offered.some((t) => t.name === 'my_jobs') ? `\n${JOBS_SCHEDULE_RULE}` : '';
-  return `${base}\n\n${LOOKUP_RULES}\n${nowLine(zone, now)}\n${ZONE_RULE}${jobs}\n${capabilityLine(offered)}`;
+  // With `web_read` (`WEB_READ` on and the plan's `webSearch`): read a page and cite; otherwise unchanged.
+  const web = offersWeb(offered) ? `\n${WEB_RULES}` : '';
+  return `${base}\n\n${LOOKUP_RULES}\n${nowLine(zone, now)}\n${ZONE_RULE}${jobs}\n${capabilityLine(offered)}${web}`;
 }

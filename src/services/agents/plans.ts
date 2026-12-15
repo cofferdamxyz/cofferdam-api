@@ -31,6 +31,10 @@
  * | Browse steps per account per day | 0 | 100 | 200 | 400 |
  * | Browser seconds per account per day | 0 | 1,800 | 3,600 | 7,200 |
  *
+ * Page reads (`webSearch`, the tool `web_read`; the founder, 2026-12-15), read only while `WEB_READ` is `"on"`: Free
+ * no, Pro, Max and Ultra yes. Each read's browser time is metered against the same monthly allowance
+ * (`services/web/meter.ts`).
+ *
  * `planFor` answers Free for every root but the development accounts in `DEV_PRO_ROOTS`, which get Pro (question 6,
  * ruled 2026-12-15), so nobody else browses until plans are read.
  */
@@ -60,6 +64,8 @@ export interface AgentPlan {
   stepCap: number;
   /** Computer use (decision 0136 C5.1); false on Free (decision 0133 rule 7). */
   computerUse: boolean;
+  /** `web_read` while `WEB_READ` is on (the founder, 2026-12-15); false on Free. */
+  webSearch: boolean;
   /** A browsing run's model steps, one browse action each, in place of `stepCap`. */
   browseStepCap: number;
   /** A browsing run's wall clock in seconds, its `TurnBudget` stop in place of five minutes; 600 at most (C5.3). */
@@ -80,9 +86,10 @@ export const BROWSE_SECONDS_MAX = 600;
 const NO_BROWSE = { computerUse: false, browseStepCap: 0, browseSecondsPerRun: 0, browsersAtOnce: 0, browseStepsPerDay: 0, browseSecondsPerDay: 0 } as const;
 
 export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
-  free: { id: 'free', monthlyUsd: null, routineTrial: true, maxAgents: 1, maxRoutines: 1, maxRunsPerDay: 1, stepCap: 3, ...NO_BROWSE },
+  free: { id: 'free', monthlyUsd: null, routineTrial: true, maxAgents: 1, maxRoutines: 1, maxRunsPerDay: 1, stepCap: 3, webSearch: false, ...NO_BROWSE },
   pro: {
     id: 'pro',
+    webSearch: true,
     monthlyUsd: 2,
     routineTrial: false,
     maxAgents: 5,
@@ -98,6 +105,7 @@ export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
   },
   max: {
     id: 'max',
+    webSearch: true,
     monthlyUsd: 8,
     routineTrial: false,
     maxAgents: 20,
@@ -113,6 +121,7 @@ export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
   },
   ultra: {
     id: 'ultra',
+    webSearch: true,
     monthlyUsd: 30,
     routineTrial: false,
     maxAgents: 50,

@@ -23,6 +23,7 @@ import { envCodeExecutor, type CodeExecutor } from '../../codemode/runner.js';
 import type { Env } from '../../env.js';
 import { defaultToolDeps, list, toolOf } from '../../tools/gateway.js';
 import { agentSession } from '../../tools/sessions.js';
+import { webToolsFor } from '../web/gate.js';
 import type { ToolDeps, ToolOwner } from '../../tools/types.js';
 import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } from '../chatUsageStore.js';
 import { createInference, type Inference } from '../inference/index.js';
@@ -56,7 +57,9 @@ export function registryTools(
   owner: ToolOwner | null = null,
   executor: CodeExecutor | null = null,
 ): AgentTools {
-  const session = () => agentSession({ agentId, now: now(), owner });
+  // `web_read` (`WEB_READ` on and the root's plan's `webSearch`), read at each session so a flag flipped or a plan
+  // primed since applies; browsing runs keep them (`run.ts` `BROWSE_RUN_SAFE_TOOLS`: they read no data of the person's).
+  const session = () => agentSession({ agentId, now: now(), owner, gated: webToolsFor(env, owner?.root) });
   // Reads only, as the direct path offers; without an executor the layer is off and builds no sandbox.
   const layer = codeLayer({ env, deps, op: 'agent-run', session, codeMode: executor != null, executor, filter: (s) => s.mark === 'read' });
   const tools: AgentTools = {

@@ -245,7 +245,7 @@ describe('plans and the browse budget', () => {
 
   it('adds the agent-browse op on 1214 and registers browse among the gated runners only', () => {
     expect(OPS['agent-browse']).toMatchObject({ model: DEEPSEEK, envVar: 'AGENT_BROWSE_MODEL', timeoutMs: 45_000 });
-    expect(Object.keys(GATED_RUNNERS)).toEqual(['browse']);
+    expect(Object.keys(GATED_RUNNERS)).toEqual(['browse', 'web_read']);
     expect(RUNNERS).not.toHaveProperty('browse');
   });
 

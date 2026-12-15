@@ -63,6 +63,12 @@ export interface ToolSession {
   budget: RunBudget | null;
   /** True when the person confirmed a draft called from a card (0106 rule 19); read only for `via: 'card'`. */
   confirmed?: boolean;
+  /**
+   * The gated tools this session was opened with (`gateway.ts` `GATED_TOOLS`: `web_read` while `WEB_READ` is on and
+   * the person's plan has `webSearch`); absent or empty, none is listed or run. Only the plane's
+   * builders set it, from the flag and the plan, never from a model, an argument or a claim.
+   */
+  gated?: readonly string[];
 }
 
 /** The ten-minute grant an agent's calls carry (decision 0133): the person's read scope, no company, never an address. */
@@ -78,7 +84,14 @@ export function agentGrant(agentId: string, now: number): Grant {
 }
 
 /** A plane agent's session (Coffy, a template, a routine): its owner from the agent's own object (`execute.ts`). */
-export function agentSession(o: { agentId: string; now: number; owner: ToolOwner | null; background?: boolean; budget?: RunBudget | null }): ToolSession {
+export function agentSession(o: {
+  agentId: string;
+  now: number;
+  owner: ToolOwner | null;
+  background?: boolean;
+  budget?: RunBudget | null;
+  gated?: readonly string[];
+}): ToolSession {
   return {
     grant: agentGrant(o.agentId, o.now),
     ...(o.owner?.root ? { owner: { ...o.owner } } : {}),
@@ -86,6 +99,7 @@ export function agentSession(o: { agentId: string; now: number; owner: ToolOwner
     background: o.background === true,
     consumer: 'agent',
     budget: o.budget ?? null,
+    ...(o.gated?.length ? { gated: [...o.gated] } : {}),
   };
 }
 
@@ -94,7 +108,7 @@ export function agentSession(o: { agentId: string; now: number; owner: ToolOwner
  * owner `accountRootOf(account)` as the route resolved it, and the zone and locale the request carries. The person's
  * pseudonym on the grant is the caller's to give (never an address).
  */
-export function chatSession(o: { personId: string; now: number; owner: ToolOwner; budget?: RunBudget | null }): ToolSession {
+export function chatSession(o: { personId: string; now: number; owner: ToolOwner; budget?: RunBudget | null; gated?: readonly string[] }): ToolSession {
   return {
     grant: { kind: 'person', personId: o.personId, companyAnchor: null, role: null, scopes: ['read', 'draft'], expiresAt: o.now + AGENT_GRANT_MS },
     owner: { ...o.owner },
@@ -102,6 +116,7 @@ export function chatSession(o: { personId: string; now: number; owner: ToolOwner
     background: false,
     consumer: 'chat',
     budget: o.budget ?? null,
+    ...(o.gated?.length ? { gated: [...o.gated] } : {}),
   };
 }
 

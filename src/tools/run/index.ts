@@ -17,6 +17,7 @@ import { runGetPlan, runGetUnlocks, runGetUsage } from './ledger.js';
 import { runMyJobs } from './myJobs.js';
 import { runMyPayments } from './myPayments.js';
 import { runMySchedule } from './mySchedule.js';
+import { runWebRead } from './webRead.js';
 
 /** Every runner, by its spec's name. */
 export const RUNNERS: Readonly<Record<string, ToolRunner<never, unknown>>> = {
@@ -33,9 +34,12 @@ export const RUNNERS: Readonly<Record<string, ToolRunner<never, unknown>>> = {
 
 /**
  * The runners of `@cofferdam/tools`' `GATED_CATALOGUE` (contract 1.1.0): tools behind a flag, never listed by the
- * gateway from `RUNNERS`. Today only `browse` (workspace decision 0136, behind `COMPUTER_USE`); the plane's pin of the
- * package is still at 1.0.0, so nothing maps this to the gated specs yet.
+ * gateway from `RUNNERS`: `browse` (workspace decision 0136, behind `COMPUTER_USE`), driven by the agents' loop and never
+ * listed, and `web_read` (the founder, 2026-12-15, behind `WEB_READ`), which the gateway lists and runs only for a
+ * session opened with it (`ToolSession.gated`), against the plane's copy of its spec (`services/web/contract.ts`
+ * `WEB_SPECS`) while the package's pin is still at 1.0.0.
  */
 export const GATED_RUNNERS: Readonly<Record<string, ToolRunner<never, unknown>>> = {
   browse: runBrowse,
+  web_read: runWebRead,
 } as Readonly<Record<string, ToolRunner<never, unknown>>>;

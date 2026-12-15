@@ -6,7 +6,8 @@
  * tool call an agent, the chat's tool step or a Code Mode run makes is `allow`, `ask` or `block`. The decision itself is
  * `@cofferdam/tools` `decide` (its pure half, shared with every consumer); this file reads it for a plane session.
  *
- *  - A tool not in the catalogue is `block`, never `ask`: it is never run. The policy fails closed.
+ *  - A tool not in the catalogue (nor among the plane's gated specs, `web_read`) is `block`, never `ask`: it is never
+ *    run. The policy fails closed.
  *  - A `read` runs when the session was offered it; one it was not offered is `block`.
  *  - A `draft` is `ask`: its builder runs and its answer is a proposal the person confirms with a passkey in the app;
  *    nothing is created (decision 0024).
@@ -18,6 +19,7 @@
 
 import { decide, specOf, type Policy, type PolicyInput } from '@cofferdam/tools';
 
+import { WEB_SPECS } from '../services/web/contract.js';
 import type { ToolSession } from './sessions.js';
 
 export { decide };
@@ -29,6 +31,7 @@ export type { Policy, PolicyInput };
  * was offered.
  */
 export function policyFor(session: Pick<ToolSession, 'background'>, name: string, offered: boolean | ReadonlySet<string>): Policy {
-  const mark = specOf(name)?.mark ?? null;
+  // A gated tool's mark is its plane-side spec's (`web_read`); whether the session may call it is `offered`'s.
+  const mark = specOf(name)?.mark ?? WEB_SPECS.find((s) => s.name === name)?.mark ?? null;
   return decide({ mark, background: session.background, offered: typeof offered === 'boolean' ? offered : offered.has(name) });
 }

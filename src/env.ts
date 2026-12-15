@@ -847,6 +847,20 @@ export interface Env {
   COMPUTER_USE?: string;
   /** x402 payments from a browsing run (decision 0136 C6, C8, proposed): exactly `"on"`, Base Sepolia only; `"off"` in `wrangler.jsonc`. */
   X402_PAYMENTS?: string;
+  /**
+   * Page reads for the chat and the bots (the founder, 2026-12-15; `services/web/`): exactly `"on"` offers the gated tool
+   * `web_read` (one public page as text through Browser Run's `markdown` quick action on the `BROWSER` binding) to a
+   * signed-in person whose plan has `webSearch` (Pro, Max, Ultra; `DEV_PRO_ROOTS`); anything else, or unset, and it is
+   * neither offered nor run. `"off"` in `wrangler.jsonc`.
+   */
+  WEB_READ?: string;
+  /**
+   * Secret, for the Work Engine's market data (a later build; the founder, 2026-12-15): Firecrawl's API key, read only by
+   * `services/web/firecrawl.ts`, which no tool calls yet. Unset, that client is unconfigured.
+   */
+  FIRECRAWL_API_KEY?: string;
+  /** Optional: Firecrawl's API base, `https://api.firecrawl.dev` when unset; an `https://` origin only, else unconfigured. */
+  FIRECRAWL_BASE_URL?: string;
   /** Browser Run (decision 0136 C2.1): not bound in `wrangler.jsonc` until the founder's step 9; unbound, no browser. */
   BROWSER?: Fetcher;
   /**

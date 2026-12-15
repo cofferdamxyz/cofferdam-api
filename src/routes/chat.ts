@@ -52,7 +52,7 @@
 
 import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
-import { accountCapMicro } from '../services/agents/plans.js';
+import { accountCapMicro, primeDevPro } from '../services/agents/plans.js';
 import { Hono, type Context } from 'hono';
 import { getAddress } from 'viem';
 
@@ -76,6 +76,7 @@ import type { ChatToolStep } from '../services/chat/run.js';
 import { envAgentPorts, type AgentPorts } from './agents.js';
 import { defaultToolDeps } from '../tools/gateway.js';
 import { chatSession } from '../tools/sessions.js';
+import { webToolsFor } from '../services/web/gate.js';
 import type { ToolDeps, ToolOwner } from '../tools/types.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import { type PasskeySession } from '../services/sessionAttestation.js';
@@ -144,9 +145,11 @@ export const chatToolsOn = (env: Pick<Env, 'CHAT_TOOLS'>) => env.CHAT_TOOLS === 
  */
 export function chatToolStep(env: Env, deps: ToolDeps, owner: ToolOwner, now: () => number): ChatToolStep {
   const personId = `chat:${crypto.randomUUID()}`;
-  const session = () => chatSession({ personId, now: now(), owner });
+  // `web_read`, on both tiers, only with `WEB_READ` on and the root's plan's `webSearch` (the route primes the plan).
+  const gated = webToolsFor(env, owner.root);
+  const session = () => chatSession({ personId, now: now(), owner, gated });
   return {
-    tools: (tier) => chatTools(env, deps, session, tier === 'thinking' ? CHAT_TOOL_NAMES : ORDINARY_TOOL_NAMES),
+    tools: (tier) => chatTools(env, deps, session, [...(tier === 'thinking' ? CHAT_TOOL_NAMES : ORDINARY_TOOL_NAMES), ...gated]),
     zone: owner.zone,
     locale: owner.locale,
   };
@@ -389,6 +392,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     let tools: ChatToolStep | undefined;
     if (chatToolsOn(c.env)) {
       const root = (await accountRootOf(c.env, account)).toLowerCase();
+      await primeDevPro(c.env);
       const waitUntil = (p: Promise<unknown>) => background(c, p);
       const toolDeps = deps.toolDeps ? deps.toolDeps(c.env, waitUntil) : defaultToolDeps(waitUntil);
       tools = chatToolStep(c.env, toolDeps, { root, zone: parsed.zone, locale: parsed.locale }, () => deps.now());

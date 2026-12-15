@@ -58,6 +58,7 @@ import { BROWSE_DESCRIPTION, BROWSE_INPUT_SCHEMA, BROWSE_SAFE_TOOLS, BROWSE_TITL
 import { BROWSE_RULES, browseCapabilityLine, offersBrowse } from '../browse/prompt.js';
 import { browseSummary, MAX_BROWSE_PER_STEP, type AgentBrowseTool } from '../browse/agentBrowse.js';
 import { browseModelFailure, type BrowseEnd } from '../browse/executor.js';
+import { offersWeb, WEB_READ_TEXT_MAX_CHARS, WEB_RULES, WEB_TOOL_NAMES } from '../web/contract.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
 export const AGENT_MAX_TOKENS = 1_200;
@@ -133,9 +134,23 @@ export function capabilityLine(tools: Pick<ToolDescriptor, 'name' | 'title'>[]):
   // Only a run offered `browse` (never while `COMPUTER_USE` is off, workspace decision 0136 C8) reads differently.
   if (offersBrowse(tools)) return browseCapabilityLine(tools.filter((t) => t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL).map((t) => `${t.name} (${t.title})`));
   const reads = tools.filter((t) => t.name !== FINISH_TOOL).map((t) => `${t.name} (${t.title})`);
+  // A run offered `web_read` (never while `WEB_READ` is off) may read a web page at a link, citing it; it cannot search.
+  if (offersWeb(tools)) {
+    return `You can read: ${reads.join('; ')}. With web_read you can read a public web page at a link, and you cite every source you use. Nothing else: you cannot search the web, sign in, submit, pay, read messages, read single transactions or change anything.`;
+  }
   const can = reads.length > 0 ? `You can read: ${reads.join('; ')}.` : 'You have no tools: you answer from the instruction and what you know.';
   return `${can} Nothing else: you cannot browse the web, read messages, read single transactions or change anything.`;
 }
+
+/**
+ * The reads a browsing run may hold beside `browse` (C3.4): `BROWSE_SAFE_TOOLS` plus `web_read`, which reads no data
+ * of the person's (the founder, 2026-12-15). TODO: move `web_read` into `browse/contract.ts` `BROWSE_SAFE_TOOLS`
+ * once that file is free to edit; this list is then that constant again.
+ */
+export const BROWSE_RUN_SAFE_TOOLS: readonly string[] = [...BROWSE_SAFE_TOOLS, ...WEB_TOOL_NAMES];
+
+/** `web_read`'s result as a model reads it: the page's 12,000 characters with the frame's lines and the card around them. */
+export const WEB_RESULT_MAX_CHARS = WEB_READ_TEXT_MAX_CHARS + 2_000;
 
 const DAY_MS = 86_400_000;
 
@@ -195,6 +210,7 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
       : 'Reply in the language of the instruction.',
     capabilityLine(tools),
     ...(offersBrowse(tools) ? [BROWSE_RULES] : []),
+    ...(offersWeb(tools) ? [WEB_RULES] : []),
   ].join('\n');
 }
 
@@ -446,7 +462,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     ? []
     : deps.tools
         .list()
-        .filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL && !(browse && !BROWSE_WITH_PERSONAL_DATA && !BROWSE_SAFE_TOOLS.includes(t.name)));
+        .filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL && !(browse && !BROWSE_WITH_PERSONAL_DATA && !BROWSE_RUN_SAFE_TOOLS.includes(t.name)));
   const offeredNames = new Set(offered.map((t) => t.name));
   const listedNames = new Set(deps.tools.list().map((t) => t.name));
   const usage: AgentRunUsage = acc ?? { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
@@ -690,7 +706,8 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       } else {
         tally.failed += 1;
       }
-      reply(capResult(result.status === 'ok' && result.structuredContent ? `${resultText}\n${JSON.stringify(result.structuredContent)}` : resultText));
+      const whole = result.status === 'ok' && result.structuredContent ? `${resultText}\n${JSON.stringify(result.structuredContent)}` : resultText;
+      reply(capResult(whole, WEB_TOOL_NAMES.includes(p.call.name) ? WEB_RESULT_MAX_CHARS : undefined));
     }
   }
   // The step cap. When every read the run made failed, the run did not run out of steps, it ran out of reads: it ends

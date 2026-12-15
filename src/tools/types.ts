@@ -78,6 +78,11 @@ export interface ToolDeps {
    * browsing run, so `browse` answers `unavailable`. Never set while `COMPUTER_USE` is off.
    */
   browse?(): AgentBrowseTool | null;
+  /**
+   * The fetch `web_read` uses for its DNS-over-HTTPS host check (`services/web/run.ts`); absent, the
+   * global one. The tests pass a fake, so no test reaches the network.
+   */
+  fetch?: typeof fetch;
   /** Work that may finish after the answer (the meter's writes). */
   waitUntil(p: Promise<unknown>): void;
   /** One JSON line: never arguments, text or a result's content. */

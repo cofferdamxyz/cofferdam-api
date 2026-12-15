@@ -198,7 +198,7 @@ describe('the env shim (C8, C10 step 3)', () => {
     expect(browserFor(touching)).toEqual({ ok: false, reason: 'flag_off' });
     expect(browserFor({ COMPUTER_USE: 'On', BROWSER: binding })).toEqual({ ok: false, reason: 'flag_off' });
     expect(browserFor({ COMPUTER_USE: 'on' })).toEqual({ ok: false, reason: 'unbound' });
-    expect(browserFor({ COMPUTER_USE: 'on', BROWSER: binding })).toEqual({ ok: false, reason: 'no_driver' });
+    expect(browserFor({ COMPUTER_USE: 'on', BROWSER: binding }, null)).toEqual({ ok: false, reason: 'no_driver' });
     const driver = new FakeBrowserDriver({});
     expect(browserFor({ COMPUTER_USE: 'on', BROWSER: binding }, () => driver)).toEqual({ ok: true, driver });
     expect(browseFlags({})).toEqual({ computerUse: undefined, x402Payments: undefined });

@@ -194,11 +194,16 @@
     // The chat's tool step (workspace decision 0134 rule 5 (b), phase 2): "on" routes questions about the person's
     // own money, schedule and jobs to the read tools (`lookup`). Turned on by the founder on 2026-12-15.
     "CHAT_TOOLS": "on",
-    // Computer use and x402 payments from a browsing run (workspace decision 0136 C8, proposed, not ruled): both stay
-    // "off" until the founder's rulings and the C9 gates. "off" for COMPUTER_USE is also the kill switch. No "browser"
-    // binding is declared yet (C11, the founder's step).
-    "COMPUTER_USE": "off",
+    // Computer use and x402 payments from a browsing run (workspace decision 0136 C8). COMPUTER_USE "on" since
+    // 2026-12-15 for the founder's measurements: only plans with computerUse browse (Pro and up), and today only the
+    // DEV_PRO_ROOTS accounts are Pro; the C9 gates stay open (DNS rebinding, private ranges). "off" is the kill switch.
+    // X402_PAYMENTS stays "off". The "browser" binding is declared below (C11).
+    "COMPUTER_USE": "on",
     "X402_PAYMENTS": "off",
+    // Page reads (the founder, 2026-12-15; services/web/): "on" offers `web_read`, one public page as text through
+    // Browser Run's markdown quick action on the BROWSER binding, to the chat's lookup step and the bots, for plans with
+    // webSearch (Pro and up, DEV_PRO_ROOTS), metered as browser time. "on" since 2026-12-15 (the founder); "off" is the kill switch.
+    "WEB_READ": "on",
     // Global brake: the most the plane spends on hosted AI (chat and, once
     // built, cloud document extraction) in a UTC month, in US dollars, as the
     // usage meter estimates it (founder, 2026-10-20). Remove for no brake.
@@ -319,6 +324,9 @@
   // sends every call through the strict AI Gateway once it exists, and
   // AI_GATEWAY_DOCUMENTS_ID the whole-CV parse through the documents one.
   "ai": { "binding": "AI" },
+  // Browser Run for computer use (workspace decision 0136 C11; wired 2026-12-15). Read only while COMPUTER_USE is "on"
+  // (services/browse/browserEnv.ts); with the flag off the binding is never touched.
+  "browser": { "binding": "BROWSER" },
 
   // Code Mode's sandbox (workspace decision 0134 rule 4; src/codemode/runner.ts): Dynamic Workers loaded per run
   // with globalOutbound null, an empty env and CPU and subrequest limits. No other binding reaches them.

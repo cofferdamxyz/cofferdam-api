@@ -4,19 +4,19 @@
 /**
  * The env shim for computer use (workspace decision 0136 C8, C10 step 3): the one place a browser is asked for. It
  * answers "unavailable" unless `COMPUTER_USE` is exactly `"on"`, the `BROWSER` binding is present and a driver factory
- * exists, in that order, so the flag-off path never touches the binding. No real factory exists yet: the driver over
- * `@cloudflare/puppeteer` is build step 9, the founder's, after the rulings and the C9 gates, so `REAL_DRIVER` is null
- * and every deployment answers `no_driver` even with the flag on and the binding added.
+ * exists, in that order, so the flag-off path never touches the binding. The real factory is `puppeteerDriver`
+ * (build step 9, wired 2026-12-15 for the founder's measurements on the development Pro accounts).
  */
 
 import type { Env } from '../../env.js';
 import { COMPUTER_USE_FLAG, X402_PAYMENTS_FLAG, flagOn } from './contract.js';
 import type { BrowserDriver } from './driver.js';
+import { puppeteerDriver } from './puppeteerDriver.js';
 
 export type DriverFactory = (binding: Fetcher) => BrowserDriver;
 
-/** The real driver's factory: none until build step 9. */
-export const REAL_DRIVER: DriverFactory | null = null;
+/** The real driver's factory: Browser Run through `@cloudflare/puppeteer`. */
+export const REAL_DRIVER: DriverFactory | null = puppeteerDriver;
 
 export type BrowserAvailability = { ok: true; driver: BrowserDriver } | { ok: false; reason: 'flag_off' | 'unbound' | 'no_driver' };
 

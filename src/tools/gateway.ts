@@ -58,13 +58,14 @@ import { createInference } from '../services/inference/index.js';
 import { workUsageDeltas } from '../services/work/meter.js';
 import { envWorkStores } from '../services/work/stores.js';
 import { policyFor } from './policy.js';
-import { RUNNERS } from './run/index.js';
+import { WEB_SPECS } from '../services/web/contract.js';
+import { GATED_RUNNERS, RUNNERS } from './run/index.js';
 import { sessionOf, type ToolSession } from './sessions.js';
 import type { ToolCall, ToolDef, ToolDeps, ToolOutcome } from './types.js';
 
-/** A spec with its runner, as the gateway holds it. */
-export function toolDef(spec: AnyToolSpec): ToolDef<never, unknown> {
-  const run = RUNNERS[spec.name];
+/** A spec with its runner, as the gateway holds it (`runners`: the catalogue's, or the gated ones). */
+export function toolDef(spec: AnyToolSpec, runners: Readonly<Record<string, ToolDef['run']>> = RUNNERS): ToolDef<never, unknown> {
+  const run = runners[spec.name];
   if (!run) throw new Error(`no runner for the tool ${spec.name}`);
   return {
     name: spec.name,
@@ -83,13 +84,32 @@ export function toolDef(spec: AnyToolSpec): ToolDef<never, unknown> {
 }
 
 /** Every tool, in the catalogue's order. */
-export const TOOLS: readonly ToolDef<never, unknown>[] = CATALOGUE.map(toolDef);
+export const TOOLS: readonly ToolDef<never, unknown>[] = CATALOGUE.map((s) => toolDef(s));
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
 
-/** The tool of a name, or undefined. */
+/**
+ * The gated tools the gateway can run (`run/index.ts` `GATED_RUNNERS` with the plane's copies of their specs): never
+ * listed or run unless the session was opened with them (`ToolSession.gated`, set by the plane's builders from a flag
+ * and the plan). Today `web_read` (`WEB_READ`); `browse` is driven by the agents' loop, not here.
+ */
+export const GATED_TOOLS: readonly ToolDef<never, unknown>[] = WEB_SPECS.map((s) => toolDef(s, GATED_RUNNERS));
+const GATED_BY_NAME = new Map(GATED_TOOLS.map((t) => [t.name, t]));
+
+/** The tool of a name, or undefined; a gated tool's too (its mark and title, for the policy and the card). */
 export function toolOf(name: string): ToolDef<never, unknown> | undefined {
-  return BY_NAME.get(name);
+  return BY_NAME.get(name) ?? GATED_BY_NAME.get(name);
+}
+
+/** The tools a session may see: the catalogue's, then the gated ones it was opened with. */
+function toolsFor(session: Pick<ToolSession, 'gated'>): readonly ToolDef<never, unknown>[] {
+  const gated = session.gated?.length ? GATED_TOOLS.filter((t) => session.gated!.includes(t.name)) : [];
+  return gated.length ? [...TOOLS, ...gated] : TOOLS;
+}
+
+/** The tool a call in the session names: a catalogue tool, or a gated one the session was opened with. */
+function sessionTool(session: Pick<ToolSession, 'gated'>, name: string): ToolDef<never, unknown> | undefined {
+  return BY_NAME.get(name) ?? (session.gated?.includes(name) ? GATED_BY_NAME.get(name) : undefined);
 }
 
 export const toolLog = (fields: Record<string, unknown>) => console.log(JSON.stringify(fields));
@@ -121,7 +141,7 @@ function offeredTo(session: ToolSession, tool: ToolDef<never, unknown>, now: num
 /** The specs the session may call, in the catalogue's order: what `list` and `describeSurface` describe. */
 export function offeredSpecs(call: ToolCall | ToolSession, now: number): AnyToolSpec[] {
   const session = sessionOf(call);
-  return TOOLS.filter((t) => offeredTo(session, t, now)).map((t) => t.spec);
+  return toolsFor(session).filter((t) => offeredTo(session, t, now)).map((t) => t.spec);
 }
 
 /** `list(session)` (rule 1): the contract's version, the hash of the specs listed and their descriptors. */
@@ -225,7 +245,7 @@ const resultChars = (r: ToolResult) => r.content.reduce((n, c) => n + c.text.len
 /** `call(session, name, args)` (rule 1): one call, through every step of the module comment. */
 export async function call(env: Env, deps: ToolDeps, input: ToolCall | ToolSession, name: string, args: unknown): Promise<ToolResult> {
   const session = sessionOf(input);
-  const tool = BY_NAME.get(name);
+  const tool = sessionTool(session, name);
   const done = (result: ToolResult, extra: Record<string, unknown> = {}) => {
     deps.log({
       event: 'tool_call',
