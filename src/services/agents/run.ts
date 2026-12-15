@@ -110,7 +110,7 @@ export const AGENT_SYSTEM = [
   'You are also a general assistant: answer what needs no tool (advice, an explanation, a plan, a draft) from what you know; never refuse a question for not being about Cofferdam.',
   `If the instruction needs something your tools cannot do, call ${FINISH_TOOL} with outcome "cant_do" and a line that says what you cannot do and what you can do instead.`,
   `If this is a scheduled check and nothing is worth telling, call ${FINISH_TOOL} with outcome "nothing_new" and a short line.`,
-  'Otherwise answer in at most eight short lines, plain text, no Markdown tables.',
+  'Otherwise answer in at most eight short lines, plain text, no Markdown tables, no tool names.',
   ZONE_RULE,
 ].join('\n');
 
