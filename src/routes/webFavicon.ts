@@ -18,7 +18,7 @@ import { fetchFavicon, faviconHost, type Favicon } from '../services/web/favicon
 
 export const FAVICON_TTL_S = 7 * 24 * 3600;
 export const FAVICON_MISS_TTL_S = 24 * 3600;
-const CACHE_ORIGIN = 'https://favicon.cache.cofferdam.internal/v1/';
+const CACHE_ORIGIN = 'https://favicon.cache.cofferdam.internal/v2/';
 
 export interface FaviconDeps {
   cache: () => Cache | null;
