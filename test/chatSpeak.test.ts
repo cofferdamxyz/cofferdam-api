@@ -255,6 +255,15 @@ describe('POST /v1/chat/speak', () => {
     expect(chatHalf.status).toBe(200);
   });
 
+  it('takes half of the plan’s allowance: a DEV_PRO_ROOTS account’s voice has $1 of Pro’s $2', async () => {
+    const env = { CHAT_MONTHLY_USD_CAP: '0.06', DEV_PRO_ROOTS: fxAccount.toLowerCase() };
+    const text40 = 'x'.repeat(40); // 1,200
+    const over = await app(env, { usageStore: () => fakeStore({ account: row(999_000, 999_000) }).store }).speak({ text: text40, language: 'en' });
+    expect(over.status).toBe(402);
+    const fits = await app(env, { usageStore: () => fakeStore({ account: row(100_000, 100_000) }).store }).speak({ text: text40, language: 'en' });
+    expect(fits.status).toBe(200);
+  });
+
   it('stops everyone past the plane’s AI budget', async () => {
     const { inference, calls } = fakeInference();
     const res = await app(

@@ -5,7 +5,7 @@
  * What a Work call adds to the usage meter (workspace decision 0047 (3);
  * `services/chatUsageStore.ts`). Every hosted call records to the account's
  * month and to the plane-wide `plane:global` row, so the account's
- * `CHAT_MONTHLY_USD_CAP` and the plane's `AI_MONTHLY_BUDGET_USD` count
+ * monthly allowance (Free's `CHAT_MONTHLY_USD_CAP`, `agents/plans.ts`) and the plane's `AI_MONTHLY_BUDGET_USD` count
  * document parsing with the chat. A Work call is no chat turn: it adds no
  * turn and no router call, only its model's tokens and cost, under the
  * model's own id (the app lists it by the model's name).

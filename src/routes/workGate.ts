@@ -17,8 +17,9 @@
  *     (`services/chat/authorityMemo.ts`);
  *  6. the per-account bucket (`WORK_RL`), counted only once the gate passes,
  *     because account addresses are public;
- *  7. the chat's caps, before any model call: the account's
- *     `CHAT_MONTHLY_USD_CAP` (`429 fair_use_cap`) and the plane's
+ *  7. the chat's caps, before any model call: the account's plan's monthly
+ *     allowance (`services/agents/plans.ts` `monthlyCapMicro`, Free's
+ *     `CHAT_MONTHLY_USD_CAP`; `429 fair_use_cap`) and the plane's
  *     `AI_MONTHLY_BUDGET_USD` (`503 ai_budget_reached`).
  *
  * A request that runs no model (a listing taken down) skips 2 and 7: no
@@ -31,6 +32,7 @@
 
 import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
+import { accountCapMicro } from '../services/agents/plans.js';
 import type { Context } from 'hono';
 import { getAddress, type Address } from 'viem';
 
@@ -231,7 +233,7 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
 
   /** The global brake and the account's cap, before any model call. An unreadable meter lets the call through. */
   async function caps(c: WorkContext, store: ChatUsageStore | null, account: Address): Promise<Response | null> {
-    const cap = parseUsdMicro(c.env.CHAT_MONTHLY_USD_CAP);
+    const cap = await accountCapMicro(c.env, account);
     const budget = parseUsdMicro(c.env.AI_MONTHLY_BUDGET_USD);
     if (!store || (cap == null && budget == null)) return null;
     const now = deps.now();

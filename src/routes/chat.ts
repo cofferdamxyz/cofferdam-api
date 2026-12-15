@@ -27,8 +27,10 @@
  *
  * Usage: every finished turn is added to the account's month in the meter
  * (`services/chatUsageStore.ts`, the `CHAT_USAGE_DO` Durable Object) through
- * `waitUntil`, so the stream never waits on it. With `CHAT_MONTHLY_USD_CAP`
- * set, an account whose estimated spend reaches it answers `429 fair_use_cap` before any model call;
+ * `waitUntil`, so the stream never waits on it. An account whose estimated
+ * spend reaches its plan's monthly allowance (`services/agents/plans.ts`
+ * `monthlyCapMicro`: Free's `CHAT_MONTHLY_USD_CAP`, a paid plan's own figure,
+ * read on the account's root) answers `429 fair_use_cap` before any model call;
  * with `AI_MONTHLY_BUDGET_USD` set, the plane-wide month past that budget
  * answers `503 ai_budget_reached` for everyone until the month turns.
  * `GET /v1/chat/usage?account=0x…` answers the current month behind the same
@@ -50,6 +52,7 @@
 
 import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
+import { accountCapMicro } from '../services/agents/plans.js';
 import { Hono, type Context } from 'hono';
 import { getAddress } from 'viem';
 
@@ -295,7 +298,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     const now = deps.now();
     const month = monthOf(now);
     const usage = await store.read(account, month);
-    const cap = parseUsdMicro(c.env.CHAT_MONTHLY_USD_CAP);
+    const cap = await accountCapMicro(c.env, account);
     return c.json({
       ok: true,
       month,
@@ -341,7 +344,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     // read only when set; an unreadable meter lets the turn through rather
     // than lock everyone out.
     const store = usageStore(c.env);
-    const cap = parseUsdMicro(c.env.CHAT_MONTHLY_USD_CAP);
+    const cap = await accountCapMicro(c.env, account);
     const budget = parseUsdMicro(c.env.AI_MONTHLY_BUDGET_USD);
     if (store && (cap != null || budget != null)) {
       const now = deps.now();

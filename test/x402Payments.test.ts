@@ -642,6 +642,8 @@ function routesWorld(env: Record<string, unknown>) {
     coffy: async () => 'absent',
     clearCoffy: async () => {},
     setRoutine: async () => 'ok',
+    trialStart: async () => 'ok',
+    trial: async () => ({ runsLeft: 7, endsAt: null, over: false }),
   };
   const ports: AgentPorts = { hub: () => hub, agent: () => agent };
   const h = new Hono();

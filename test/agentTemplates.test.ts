@@ -27,7 +27,10 @@ import {
   migrateHubTables,
   readAgentRow,
   removeHubAgent,
+  readTrial,
   setHubRoutine,
+  trialStart,
+  trialView,
   type AgentSql,
 } from '../src/services/agents/store.js';
 import { agentTemplate, agentTemplates, TEMPLATE_IDS, TEMPLATE_LANGS, templateLang } from '../src/services/agents/templates.js';
@@ -98,6 +101,8 @@ function harness(): Harness {
           coffy: async () => hubCoffy(sql),
           clearCoffy: async () => clearHubCoffy(sql),
           setRoutine: async (id, on, max) => setHubRoutine(sql, id, on, max),
+          trialStart: async (now) => trialStart(sql, now),
+          trial: async (now) => trialView(readTrial(sql), now),
         };
         hubs.set(r, hub);
       }

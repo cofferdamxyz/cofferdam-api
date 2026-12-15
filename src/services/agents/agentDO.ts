@@ -196,6 +196,7 @@ export class AgentDO extends DurableObject<Env> {
     const id = identity?.id ?? row?.id ?? '';
     const keyP = agentKeyring(this.env.AGENT_KEY);
     const notifier = envNotifier(this.env);
+    const plan = planFor(owner, this.env.DEV_PRO_ROOTS);
     return new AgentCore({
       sql,
       objectName: `${owner}:${id}`,
@@ -207,8 +208,23 @@ export class AgentDO extends DurableObject<Env> {
         envExecutor(this.env, owner, id, (p) => this.ctx.waitUntil(p), log, codeModeOn(this.env, 'agent-run') ? RpcTarget : null, this.browseHooks())(input),
       routineOff: async () => {
         if (!this.env.AGENT_HUB_DO || !owner) return;
-        await this.env.AGENT_HUB_DO.getByName(owner).setRoutine(id, false, planFor(owner, this.env.DEV_PRO_ROOTS).maxRoutines);
+        await this.env.AGENT_HUB_DO.getByName(owner).setRoutine(id, false, plan.maxRoutines);
       },
+      // Free's routine trial (plans.ts), in the account's hub; a hub that cannot be asked runs nothing (fails closed).
+      ...(plan.routineTrial
+        ? {
+            trialTake: async () => {
+              const hubs = this.env.AGENT_HUB_DO;
+              if (!hubs || !owner) return 'unavailable' as const;
+              try {
+                return await hubs.getByName(owner).trialTake(Date.now());
+              } catch (err) {
+                log({ event: 'agent_trial_unavailable', reason: err instanceof Error ? err.name : 'error' });
+                return 'unavailable' as const;
+              }
+            },
+          }
+        : {}),
       notify: notifier
         ? async (push, agentId) => {
             const outcome = await notifier(push, 'agent_result', agentId);

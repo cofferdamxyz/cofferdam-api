@@ -526,6 +526,25 @@ describe('the chat meter on the routes', () => {
     expect(reads).toEqual([]);
   });
 
+  it('gives a DEV_PRO_ROOTS account Pro’s $2 allowance in place of CHAT_MONTHLY_USD_CAP (decision 0112)', async () => {
+    const key = `${fxAccount.toLowerCase()}:${month}`;
+    const spent = (micro: number) => ({ month, turns: 90, tokensIn: 900, tokensOut: 100, routerCalls: 90, estimatedMicroUsd: micro, lastTurnAt: now, models: [] });
+    const env = { ENVIRONMENT: 'staging', CHAT_MONTHLY_USD_CAP: '0.06', DEV_PRO_ROOTS: fxAccount.toLowerCase() };
+    // Past Free's $0.06, under Pro's $2: the turn runs.
+    const { store } = fakeStore({ [key]: spent(60_000) });
+    expect((await app({ ENVIRONMENT: 'staging', CHAT_MONTHLY_USD_CAP: '0.06' }, { usageStore: () => store }).chat(bearer)).status).toBe(429);
+    expect((await app(env, { usageStore: () => store }).chat(bearer)).status).toBe(200);
+    // At Pro's $2 it stops.
+    const { store: full } = fakeStore({ [key]: spent(2_000_000) });
+    const res = await app(env, { usageStore: () => full }).chat(bearer);
+    expect(res.status).toBe(429);
+    expect(await res.json()).toMatchObject({ error: 'fair_use_cap' });
+    // GET /usage answers what is left of the $2.
+    const row = spent(60_000);
+    const { store: read } = fakeStore({ [key]: row });
+    expect(await (await app(env, { usageStore: () => read }).usage(bearer)).json()).toMatchObject({ cap: capEstimate(2_000_000, row, now) });
+  });
+
   it('stops every account once the plane-wide month is over budget, before any model call', async () => {
     const globalKey = `${GLOBAL_USAGE_NAME}:${month}`;
     const spent = (micro: number) => ({

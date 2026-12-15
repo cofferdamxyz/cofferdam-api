@@ -7,9 +7,10 @@
  *
  * `AgentHubDO`, one per account root (and one named `plane:global`): the agent list (ids, when made, whether its
  * routine is on, the template it came from; never a name or an instruction) against the plan's caps, the run
- * reservations, and whether the person deleted Coffy (decision 0135: the app makes Coffy only while `hubCoffy` says
- * `absent`). `template` came after `v13-agents` was deployed, so `migrateHubTables` adds it to a table made before it;
- * an agent made before it reads as made from no template.
+ * reservations, whether the person deleted Coffy (decision 0135: the app makes Coffy only while `hubCoffy` says
+ * `absent`), and Free's routine trial (`routine_trial`: when it started and the routine runs it counted; `plans.ts`).
+ * `template` came after `v13-agents` was deployed, so `migrateHubTables` adds it to a table made before it; an agent
+ * made before it reads as made from no template. `routine_trial` came after it too and is made by the same migration.
  *
  * `AgentDO`, one per agent, named `<root>:<id>`: the agent's one row (its name, instruction and place, the person's
  * locale and time zone, sealed; its routine, the next run, the failures in a row, the step cap, the phone's sealed push
@@ -21,6 +22,7 @@
 
 import { migrateX402AgentTables } from '../x402/ledger.js';
 import { RESERVATION_TTL_MS } from './meter.js';
+import { ROUTINE_TRIAL_MS, ROUTINE_TRIAL_RUNS } from './plans.js';
 
 /** The slice of `ctx.storage.sql` these use; the tests pass `node:sqlite` behind the same shape. */
 export interface AgentSql {
@@ -47,6 +49,14 @@ export function migrateHubTables(sql: AgentSql): void {
     `CREATE TABLE IF NOT EXISTS marks (
        key TEXT PRIMARY KEY,
        at INTEGER NOT NULL
+     )`,
+  );
+  // Free's routine trial (plans.ts `ROUTINE_TRIAL_RUNS`, `ROUTINE_TRIAL_MS`): one row, made by the first start.
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS routine_trial (
+       one INTEGER PRIMARY KEY CHECK (one = 1),
+       started_at INTEGER NOT NULL,
+       runs INTEGER NOT NULL DEFAULT 0
      )`,
   );
   sql.exec(
@@ -143,6 +153,50 @@ export function setHubRoutine(sql: AgentSql, id: string, on: boolean, max: numbe
     if (others >= max) return 'routine_limit';
   }
   sql.exec('UPDATE agents SET routine_on = ? WHERE id = ?', on ? 1 : 0, id);
+  return 'ok';
+}
+
+/** Free's routine trial as the hub keeps it: when it started (null before) and the routine runs it has counted. */
+export interface RoutineTrial {
+  startedAt: number | null;
+  runs: number;
+}
+
+/** What `GET /v1/agents` shows of the trial: the runs left, when it ends (null before it starts), and whether it is over. */
+export interface RoutineTrialView {
+  runsLeft: number;
+  endsAt: number | null;
+  over: boolean;
+}
+
+export function readTrial(sql: AgentSql): RoutineTrial {
+  const r = sql.exec('SELECT started_at, runs FROM routine_trial WHERE one = 1').toArray()[0];
+  return r ? { startedAt: Number(r.started_at), runs: Number(r.runs) } : { startedAt: null, runs: 0 };
+}
+
+const trialOver = (t: RoutineTrial, now: number) => t.startedAt != null && (t.runs >= ROUTINE_TRIAL_RUNS || now >= t.startedAt + ROUTINE_TRIAL_MS);
+
+export function trialView(t: RoutineTrial, now: number): RoutineTrialView {
+  return {
+    runsLeft: Math.max(0, ROUTINE_TRIAL_RUNS - t.runs),
+    endsAt: t.startedAt == null ? null : t.startedAt + ROUTINE_TRIAL_MS,
+    over: trialOver(t, now),
+  };
+}
+
+/** Enabling a routine on Free: starts the trial the first time; `over` once its runs or its days are used up. */
+export function trialStart(sql: AgentSql, now: number): 'ok' | 'over' {
+  sql.exec('INSERT INTO routine_trial (one, started_at, runs) VALUES (1, ?, 0) ON CONFLICT (one) DO NOTHING', now);
+  return trialOver(readTrial(sql), now) ? 'over' : 'ok';
+}
+
+/**
+ * A routine run on Free takes one of the trial's runs, in the hub's single thread so two agents' alarms cannot both take
+ * the last; a routine enabled before the trial existed starts it here. `over` takes nothing.
+ */
+export function trialTake(sql: AgentSql, now: number): 'ok' | 'over' {
+  if (trialStart(sql, now) === 'over') return 'over';
+  sql.exec('UPDATE routine_trial SET runs = runs + 1 WHERE one = 1');
   return 'ok';
 }
 

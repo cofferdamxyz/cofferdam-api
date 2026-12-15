@@ -53,7 +53,10 @@ import {
   release,
   removeHubAgent,
   reserve,
+  readTrial,
   setHubRoutine,
+  trialStart,
+  trialView,
   type AgentSql,
 } from '../src/services/agents/store.js';
 import {
@@ -874,6 +877,8 @@ function routesApp(env: Record<string, unknown>) {
     coffy: async () => hubCoffy(hubSql),
     clearCoffy: async () => clearHubCoffy(hubSql),
     setRoutine: async (id, on, max) => setHubRoutine(hubSql, id, on, max),
+    trialStart: async (now) => trialStart(hubSql, now),
+    trial: async (now) => trialView(readTrial(hubSql), now),
   };
   const agents = new Map<string, AgentPort>();
   const stops: string[] = [];

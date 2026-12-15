@@ -21,7 +21,8 @@
  *    9,720 at the old one) stopped the routine some days before the month's end. The chat shares the allowance, so a
  *    person who also chats can run out sooner; the test "fits a daily routine in Free's month" holds the figures.
  *  - **Refusals**, before any model call: the plane's month past `AI_MONTHLY_BUDGET_USD` with what is reserved answers
- *    `503 ai_budget_reached`; the account's past `CHAT_MONTHLY_USD_CAP` (the one allowance, "AI and automation")
+ *    `503 ai_budget_reached`; the account's past its plan's monthly allowance (`plans.ts` `monthlyCapMicro`: Free's
+ *    `CHAT_MONTHLY_USD_CAP`, Pro's $2, Max's $8, Ultra's $30; the one allowance, "AI and automation")
  *    `429 fair_use_cap`. A meter that cannot be read refuses (`503 meter_unavailable`): policy fails closed.
  *  - **Settling** records the run to the existing `ChatUsageDO` meter, the account's row and `plane:global`, as a
  *    model row named `agent-run` with no turns (`capEstimate` keeps it out of the cost of a chat turn), priced call by
@@ -101,7 +102,7 @@ export interface ReservationPort {
 export type MeterRefusal = { ok: false; status: 429 | 503; error: 'fair_use_cap' | 'ai_budget_reached' | 'meter_unavailable' | 'unpriced_model' | 'strict_gateway_required' | 'ai_unprovisioned'; resetsAt?: string };
 
 export interface MeterLimits {
-  /** `CHAT_MONTHLY_USD_CAP` in micro-dollars, or null. */
+  /** The account's monthly allowance in micro-dollars (`plans.ts` `monthlyCapMicro`), or null. */
   cap: number | null;
   /** `AI_MONTHLY_BUDGET_USD` in micro-dollars, or null. */
   budget: number | null;

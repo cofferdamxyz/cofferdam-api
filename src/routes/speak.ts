@@ -21,7 +21,8 @@
  *  - **The meter:** the chat's (`ChatUsageDO`, the same month row). A sentence costs its characters at Aura's price in
  *    `MODEL_PRICES` ($0.03 per 1,000), checked before the call and recorded after the stream starts, as a model row
  *    named `chat-speak` with no turns (`capEstimate` keeps it out of the cost of a chat turn). Voice may spend at most
- *    half of `CHAT_MONTHLY_USD_CAP`, and never past the whole cap: past either, `402 voice_allowance`. The plane's
+ *    half of the account's monthly allowance (`plans.ts` `monthlyCapMicro`: Free's `CHAT_MONTHLY_USD_CAP`, a
+ *    paid plan's own), and never past the whole cap: past either, `402 voice_allowance`. The plane's
  *    month past `AI_MONTHLY_BUDGET_USD` answers `503 ai_budget_reached`. Unlike the chat's turn, an unreadable or
  *    unbound meter refuses (`503 meter_unavailable`): the refusal costs nothing, the phone speaks.
  *  - **Privacy:** the text never reaches a log line or a store; the strict gateway keeps no log and skips its cache,
@@ -33,6 +34,7 @@ import { getAddress } from 'viem';
 
 import type { Env } from '../env.js';
 import { rootRefusal } from '../services/accountSuccession.js';
+import { accountCapMicro } from '../services/agents/plans.js';
 import { type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { type AuthorityMemo } from '../services/chat/authorityMemo.js';
@@ -244,7 +246,7 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
     if (!store) return c.json({ ok: false, error: 'meter_unavailable' }, 503);
     const now = deps.now();
     const month = monthOf(now);
-    const cap = parseUsdMicro(c.env.CHAT_MONTHLY_USD_CAP);
+    const cap = await accountCapMicro(c.env, account);
     const budget = parseUsdMicro(c.env.AI_MONTHLY_BUDGET_USD);
     let usage: Awaited<ReturnType<ChatUsageStore['read']>>;
     let spent: number;

@@ -28,7 +28,7 @@ import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } fr
 import { createInference, type Inference } from '../inference/index.js';
 import type { ExecuteInput, ExecuteResult } from './core.js';
 import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
-import { planFor, type AgentPlan } from './plans.js';
+import { monthlyCapMicro, planFor, type AgentPlan } from './plans.js';
 import { runAgent, type AgentRunUsage, type AgentTools } from './run.js';
 import { AGENT_BROWSE_MAX_TOKENS, AGENT_BROWSE_STEP_INPUT_TOKENS, BrowseRun, PLANE_BROWSERS_AT_ONCE, type BrowseHandle, type BrowseSlots } from '../browse/agentBrowse.js';
 import { browseFlags, browserFor } from '../browse/browserEnv.js';
@@ -307,7 +307,7 @@ export function envExecutor(
     owner: person,
     now,
     log,
-    cap: parseUsdMicro(env.CHAT_MONTHLY_USD_CAP),
+    cap: monthlyCapMicro(env, owner),
     budget: parseUsdMicro(env.AI_MONTHLY_BUDGET_USD),
     strictGateway: env.ENVIRONMENT === 'development' || Boolean(env.AI_GATEWAY_ID),
     browse: envBrowseProvider(env, owner, agentId, log, hooks),

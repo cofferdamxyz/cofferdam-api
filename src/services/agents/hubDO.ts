@@ -5,7 +5,8 @@
  * `AgentHubDO`: one SQLite-backed Durable Object per account root (Coworkers' UserHub; workspace decision 0133), named
  * by the lower-cased root, and one named `plane:global` for the plane's run reservations. It holds the agent list
  * against the plan's caps (with each agent's template id), the reservations and whether the person deleted Coffy
- * (decision 0135); never a name, an instruction or a result. The SQL is in `store.ts`.
+ * (decision 0135), and Free's routine trial (when it started, the routine runs it counted); never a name, an
+ * instruction or a result. The SQL is in `store.ts`.
  *
  * Computer use (workspace decision 0136 C5.1, C5.2 and C2.4, proposed; `browseStore.ts`): the browsers open now and the
  * account's day of browsing, written only by a browsing run, so never while `COMPUTER_USE` is off. The plane's hub
@@ -33,8 +34,13 @@ import {
   release,
   removeHubAgent,
   reserve,
+  readTrial,
   setHubRoutine,
+  trialStart,
+  trialTake,
+  trialView,
   type CoffyState,
+  type RoutineTrialView,
   type HubAddResult,
   type HubAgent,
 } from './store.js';
@@ -76,6 +82,20 @@ export class AgentHubDO extends DurableObject<Env> {
 
   async setRoutine(id: string, on: boolean, max: number): Promise<'ok' | 'routine_limit' | 'not_found'> {
     return setHubRoutine(this.ctx.storage.sql, id, on, max);
+  }
+
+  /** Free's routine trial (plans.ts): started by enabling a routine; `over` refuses the enable. */
+  async trialStart(now: number): Promise<'ok' | 'over'> {
+    return this.ctx.storage.transactionSync(() => trialStart(this.ctx.storage.sql, now));
+  }
+
+  /** One routine run of Free's trial, taken before the run; `over` runs nothing. */
+  async trialTake(now: number): Promise<'ok' | 'over'> {
+    return this.ctx.storage.transactionSync(() => trialTake(this.ctx.storage.sql, now));
+  }
+
+  async trial(now: number): Promise<RoutineTrialView> {
+    return trialView(readTrial(this.ctx.storage.sql), now);
   }
 
   async reserve(scope: string, id: string, microUsd: number, limit: number | null, used: number, now: number): Promise<boolean> {

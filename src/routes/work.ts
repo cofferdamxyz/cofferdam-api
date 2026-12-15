@@ -48,8 +48,8 @@
  * a global brake, the strict gateway, the body, a per-IP ceiling, a session
  * pinned to the account, an active High authority on the account (remembered
  * five minutes, `services/chat/authorityMemo.ts`), the per-account bucket, then
- * the chat's caps before any model call: the account's `CHAT_MONTHLY_USD_CAP`
- * and the plane's `AI_MONTHLY_BUDGET_USD`. Every model call is metered to the
+ * the chat's caps before any model call: the account's plan's allowance (Free's
+ * `CHAT_MONTHLY_USD_CAP`) and the plane's `AI_MONTHLY_BUDGET_USD`. Every model call is metered to the
  * account and to `plane:global` through `waitUntil`, with no turn counted
  * (decision 0047 (3), `services/work/meter.ts`).
  *

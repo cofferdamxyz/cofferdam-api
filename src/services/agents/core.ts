@@ -26,6 +26,9 @@
  *    it, and setting the instruction back to the template's text (or sending the same text again) keeps it. An agent
  *    made before the base was kept follows its template when its instruction is a current or earlier template text
  *    (`templates.ts` `templateTextLang`).
+ *  - On Free (`trialTake` given) a routine run first takes one run of the account's routine trial (`plans.ts`): once
+ *    the trial is over the routine switches off as the failures path does, with no run and no card; a hub that cannot
+ *    be asked skips the run (Free fails closed). A missed or busy skip takes none, and Run now never consults it.
  *  - The run's input carries the person's locale and IANA zone, kept with the agent as the phone sent them on create
  *    or update (sealed, like the instruction), for the system prompt's "today" and the tools' days; without a kept
  *    zone, the routine's.
@@ -90,6 +93,12 @@ export interface AgentCoreDeps {
   execute(input: ExecuteInput): Promise<ExecuteResult>;
   /** The hub's record of whether the routine is on, when the core turns it off. */
   routineOff(): Promise<void>;
+  /**
+   * Free's routine trial (`plans.ts` `routineTrial`): one trial run taken before a routine run, `over` once used up,
+   * `unavailable` when the hub cannot be asked (the routine then skips this run: Free fails closed). Absent on a paid
+   * plan, which never consults it.
+   */
+  trialTake?(): Promise<'ok' | 'over' | 'unavailable'>;
   notify?(push: string, agentId: string): Promise<void>;
   log(fields: Record<string, unknown>): void;
 }
@@ -465,7 +474,10 @@ export class AgentCore {
     await this.deps.setAlarm(this.deps.now() + retryMs);
   }
 
-  /** The routine's alarm: run (or skip a missed run), then plan the next one; off after the tenth failure in a row. */
+  /**
+   * The routine's alarm: run (or skip a missed run), then plan the next one; off after the tenth failure in a row, or
+   * when Free's routine trial is over.
+   */
   async alarm(): Promise<void> {
     const row = readAgentRow(this.deps.sql);
     if (!row) return;
@@ -476,27 +488,38 @@ export class AgentCore {
       await this.deps.setAlarm(row.nextRunAt);
       return;
     }
-    if (alarmDecision(row.nextRunAt, now) === 'missed') {
-      this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason: 'missed' });
+    const skipped = async (reason: 'missed' | 'busy') => {
+      this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason });
       if (this.deps.key) {
         const name = (await open(this.deps.key, row.nameSealed, this.ctx('name'))) ?? 'Agent';
-        await this.record(buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason: 'missed', trigger: 'routine', at: now }));
+        await this.record(buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason, trigger: 'routine', at: now }));
       }
-    } else if ((await this.run('routine')) === 'busy') {
-      // Run now is going: this run is not made, and not caught up; the person sees why.
-      this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason: 'busy' });
-      if (this.deps.key) {
-        const name = (await open(this.deps.key, row.nameSealed, this.ctx('name'))) ?? 'Agent';
-        await this.record(buildRunCard({ agentId: row.id, title: name, text: '', status: 'skipped', reason: 'busy', trigger: 'routine', at: now }));
+    };
+    let trialOver = false;
+    if (alarmDecision(row.nextRunAt, now) === 'missed') {
+      await skipped('missed');
+    } else if (row.runningSince != null && now - row.runningSince < RUN_LEASE_MS) {
+      // Run now is going: this run is not made, and not caught up; the person sees why. Seen before the trial is asked,
+      // so a busy skip takes no trial run.
+      await skipped('busy');
+    } else {
+      const trial = this.deps.trialTake ? await this.deps.trialTake() : 'ok';
+      if (trial === 'over') {
+        trialOver = true;
+      } else if (trial === 'unavailable') {
+        // Free fails closed: no run without the trial's count. No card: its reasons are a public contract.
+        this.deps.log({ event: 'agent_run', trigger: 'routine', status: 'skipped', reason: 'trial_unavailable' });
+      } else if ((await this.run('routine')) === 'busy') {
+        await skipped('busy');
       }
     }
     const after = readAgentRow(this.deps.sql);
     if (!after) return;
     const current = routineOf(after);
-    if (current?.enabled && after.failures >= MAX_FAILURES) {
+    if (current?.enabled && (trialOver || after.failures >= MAX_FAILURES)) {
       writeAgentRow(this.deps.sql, { ...after, routine: JSON.stringify({ ...current, enabled: false }), nextRunAt: null });
       await this.deps.setAlarm(null);
-      this.deps.log({ event: 'agent_routine_off', reason: 'failures' });
+      this.deps.log({ event: 'agent_routine_off', reason: trialOver ? 'trial_over' : 'failures' });
       await this.deps.routineOff();
       return;
     }

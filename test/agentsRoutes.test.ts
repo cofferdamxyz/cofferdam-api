@@ -21,7 +21,10 @@ import {
   migrateAgentTables,
   migrateHubTables,
   removeHubAgent,
+  readTrial,
   setHubRoutine,
+  trialStart,
+  trialView,
   type AgentSql,
 } from '../src/services/agents/store.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
@@ -65,6 +68,8 @@ function memoryPorts(execute: () => Promise<ExecuteResult>): AgentPorts & { name
           coffy: async () => hubCoffy(sql),
           clearCoffy: async () => clearHubCoffy(sql),
           setRoutine: async (id, on, max) => setHubRoutine(sql, id, on, max),
+          trialStart: async (now) => trialStart(sql, now),
+          trial: async (now) => trialView(readTrial(sql), now),
         };
         hubs.set(r, hub);
       }

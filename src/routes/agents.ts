@@ -78,7 +78,17 @@
  *
  * Every request is read strictly (no unknown key; a name of at most 60 characters, an instruction of at most 2,000,
  * neither carrying an address-like identifier). The plan's caps answer `403 agent_limit`, `403 routine_limit` and a
- * routine's `400 too_frequent` or `400 over_plan`; a run's meter `429 fair_use_cap` or `503 ai_budget_reached`.
+ * routine's `400 too_frequent` or `400 over_plan`; a run's meter `429 fair_use_cap` (the plan's monthly allowance,
+ * `plans.ts` `monthlyCapMicro`) or `503 ai_budget_reached`.
+ *
+ * Routines are a paid feature; Free has a routine trial (`plans.ts` `ROUTINE_TRIAL_RUNS` runs within `ROUTINE_TRIAL_MS`,
+ * the founder, 2026-12-15). On Free, `POST` with `routine.enabled` and any `PATCH` whose routine is enabled start the
+ * trial the first time and, once it is over, answer `403 { ok: false, error: 'routine_trial_over' }` and enable nothing
+ * (a `POST` then makes no agent). Each routine run the alarm makes takes one trial run; Run now never does. When the
+ * trial is over the alarm switches the routine off (`agent_routine_off`, reason `trial_over`, no card). The list's
+ * `plan` answers `{ id, maxAgents, maxRoutines, maxRunsPerDay, monthlyUsd, routineTrial }`: `monthlyUsd` the account's
+ * monthly AI allowance in dollars (Free's `CHAT_MONTHLY_USD_CAP`, null when unset; Pro 2, Max 8, Ultra 30) and
+ * `routineTrial` null on a paid plan, else `{ runsLeft, endsAt, over }` (`endsAt` epoch ms, null before it starts).
  * No log line carries a name, an instruction, a result or the account.
  */
 
@@ -93,11 +103,11 @@ import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/author
 import type { AgentPlace, AgentResult, AgentView, CoreError, CreateInput, UpdateInput } from '../services/agents/core.js';
 import type { AgentRunCard, RunTrigger } from '../services/agents/card.js';
 import type { MeterRefusal } from '../services/agents/meter.js';
-import { planFor, type AgentPlan } from '../services/agents/plans.js';
+import { monthlyCapMicro, planFor, type AgentPlan } from '../services/agents/plans.js';
 import { checkRoutine, RoutineError, type Routine } from '../services/agents/routine.js';
 import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../services/agents/run.js';
 import { agentKey } from '../services/agents/seal.js';
-import type { CoffyState, HubAddResult, HubAgent } from '../services/agents/store.js';
+import type { CoffyState, HubAddResult, HubAgent, RoutineTrialView } from '../services/agents/store.js';
 import { agentTemplate, agentTemplates, isTemplateId, templateLang } from '../services/agents/templates.js';
 import { isSealedAddress } from '../services/notify.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
@@ -134,6 +144,9 @@ export interface HubPort {
   coffy(): Promise<CoffyState>;
   clearCoffy(): Promise<void>;
   setRoutine(id: string, on: boolean, max: number): Promise<'ok' | 'routine_limit' | 'not_found'>;
+  /** Free's routine trial (`plans.ts`): starts it the first time; `over` refuses the enable. */
+  trialStart(now: number): Promise<'ok' | 'over'>;
+  trial(now: number): Promise<RoutineTrialView>;
 }
 
 /** One agent's object, as the routes call it. */
@@ -307,7 +320,24 @@ const CORE_STATUS: Record<CoreError, { status: 404 | 409 | 503; error: string }>
 
 const isCoreError = (v: unknown): v is CoreError => typeof v === 'string';
 
-const planView = (plan: AgentPlan) => ({ id: plan.id, maxAgents: plan.maxAgents, maxRoutines: plan.maxRoutines, maxRunsPerDay: plan.maxRunsPerDay });
+/**
+ * The list's `plan`: the caps, `monthlyUsd` (the account's monthly AI allowance in dollars, `monthlyCapMicro`; Free's
+ * `CHAT_MONTHLY_USD_CAP`, null when unset) and `routineTrial` (null on a paid plan; on Free the runs left, when it ends,
+ * null before it starts, and whether it is over).
+ */
+function planView(env: Env, root: string, plan: AgentPlan, routineTrial: RoutineTrialView | null) {
+  const cap = monthlyCapMicro(env, root);
+  return {
+    id: plan.id,
+    maxAgents: plan.maxAgents,
+    maxRoutines: plan.maxRoutines,
+    maxRunsPerDay: plan.maxRunsPerDay,
+    monthlyUsd: cap == null ? null : cap / 1_000_000,
+    routineTrial,
+  };
+}
+
+const TRIAL_OVER = { ok: false, error: 'routine_trial_over' } as const;
 
 export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) {
   const routes = new Hono<{ Bindings: Env }>();
@@ -396,7 +426,8 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
       }
     }
     const coffy = await hub.coffy();
-    return c.json({ ok: true, agents, plan: planView(g.plan), coffy, ...featuresOf(c.env) });
+    const trial = g.plan.routineTrial ? await hub.trial(deps.now()) : null;
+    return c.json({ ok: true, agents, plan: planView(c.env, g.root, g.plan, trial), coffy, ...featuresOf(c.env) });
   });
 
   routes.post('/', async (c) => {
@@ -441,6 +472,11 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
       const view = await g.ports.agent(g.root, added.existing).get();
       if (isCoreError(view)) return c.json({ ok: false, error: 'coffy_pending' }, 409);
       return c.json({ ok: true, agent: view, existing: true }, 200);
+    }
+    // Free's routine trial (plans.ts): enabling a routine starts it, and once it is over enables nothing.
+    if (input.routine?.enabled && g.plan.routineTrial && (await hub.trialStart(deps.now())) === 'over') {
+      await hub.remove(id);
+      return c.json(TRIAL_OVER, 403);
     }
     if (input.routine?.enabled && (await hub.setRoutine(id, true, g.plan.maxRoutines)) !== 'ok') {
       await hub.remove(id);
@@ -510,6 +546,8 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     // first and gives it back if the update fails; one turned off frees it only after the update succeeds.
     const on = patch.routine !== undefined ? Boolean(patch.routine?.enabled) : null;
     const wasOn = on != null ? ((await hub.list()).find((a) => a.id === id)?.routineOn ?? false) : false;
+    // Free's routine trial (plans.ts): any patch that leaves the routine enabled starts it, and once over is refused.
+    if (on === true && g.plan.routineTrial && (await hub.trialStart(deps.now())) === 'over') return c.json(TRIAL_OVER, 403);
     if (on === true && !wasOn) {
       const set = await hub.setRoutine(id, true, g.plan.maxRoutines);
       if (set === 'routine_limit') return c.json({ ok: false, error: 'routine_limit', limit: g.plan.maxRoutines }, 403);

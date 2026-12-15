@@ -2,17 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * What each plan opens for agents (workspace decision 0133 rule 7, proposed and built as proposed on 2026-12-14).
- * Every account is Free today (`vaultLimitsFor`, the chat meter; nothing is sold until 0112 question 2 is ruled), so
- * `planFor` answers Free for every root. The allowance in dollars is the chat's own cap, `CHAT_MONTHLY_USD_CAP`: one
- * figure, "AI and automation", covers the chat and the agents' runs.
+ * What each plan opens for agents (workspace decision 0133 rule 7, proposed and built as proposed on 2026-12-14) and
+ * the account's monthly AI allowance (workspace decision 0112). Nothing is sold yet (plans come through the App Stores
+ * later, 0112 question 2), so `planFor` answers Free for every root but the development accounts of `DEV_PRO_ROOTS`.
+ * The allowance in dollars is one figure, "AI and automation", for the chat, voice (half of it at most), the Work
+ * routes and the agents' runs (`monthlyCapMicro`): Free's is the var `CHAT_MONTHLY_USD_CAP`, a paid plan's its own.
  *
  * | | Free | Pro | Max | Ultra |
  * |---|---|---|---|---|
+ * | Monthly AI allowance (USD) | `CHAT_MONTHLY_USD_CAP` | 2 | 8 | 30 |
  * | Agents | 1 | 5 | 20 | 50 |
- * | Routines enabled | 1, daily at most | 5 | 20 | 50 |
+ * | Routines enabled | 1, daily at most, trial only | 5 | 20 | 50 |
  *
- * Only Free is reachable; the others are written down so the figures live in one place when plans are stored.
+ * Routines are a paid feature (the founder, 2026-12-15; decisions 0112, 0133 and 0136). Free keeps its bots and Run
+ * now, and a routine trial (`routineTrial`): `ROUTINE_TRIAL_RUNS` routine runs within `ROUTINE_TRIAL_MS` of the first
+ * time a routine of the account is enabled, kept in the account's hub (`store.ts` `trialStart`, `trialTake`); then its
+ * routine is switched off and enabling one answers `403 routine_trial_over` until the person upgrades. A trial run is
+ * a routine run the alarm makes; a missed or busy skip and Run now never count. Paid plans never consult it.
  *
  * Computer use (workspace decision 0136 C5.1, proposed defaults, not ruled), read only while `COMPUTER_USE` is `"on"`:
  *
@@ -29,10 +35,23 @@
  * ruled 2026-12-15), so nobody else browses until plans are read.
  */
 
+import type { Env } from '../../env.js';
+import { accountRootOf } from '../accountSuccession.js';
+import { parseUsdMicro } from '../chatUsageStore.js';
+
 export type AgentPlanId = 'free' | 'pro' | 'max' | 'ultra';
+
+/** Routine runs Free's trial allows (the founder, 2026-12-15). */
+export const ROUTINE_TRIAL_RUNS = 7;
+/** How long Free's trial lasts from the first time a routine of the account is enabled. */
+export const ROUTINE_TRIAL_MS = 7 * 24 * 60 * 60_000;
 
 export interface AgentPlan {
   id: AgentPlanId;
+  /** The monthly AI allowance in US dollars (decision 0112); null on Free, whose allowance is `CHAT_MONTHLY_USD_CAP`. */
+  monthlyUsd: number | null;
+  /** Routines only through the trial (`ROUTINE_TRIAL_RUNS` within `ROUTINE_TRIAL_MS`); true on Free alone. */
+  routineTrial: boolean;
   maxAgents: number;
   maxRoutines: number;
   /** Runs a local day a routine may make; null for no limit beyond one every 15 minutes. */
@@ -61,9 +80,11 @@ export const BROWSE_SECONDS_MAX = 600;
 const NO_BROWSE = { computerUse: false, browseStepCap: 0, browseSecondsPerRun: 0, browsersAtOnce: 0, browseStepsPerDay: 0, browseSecondsPerDay: 0 } as const;
 
 export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
-  free: { id: 'free', maxAgents: 1, maxRoutines: 1, maxRunsPerDay: 1, stepCap: 3, ...NO_BROWSE },
+  free: { id: 'free', monthlyUsd: null, routineTrial: true, maxAgents: 1, maxRoutines: 1, maxRunsPerDay: 1, stepCap: 3, ...NO_BROWSE },
   pro: {
     id: 'pro',
+    monthlyUsd: 2,
+    routineTrial: false,
     maxAgents: 5,
     maxRoutines: 5,
     maxRunsPerDay: null,
@@ -77,6 +98,8 @@ export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
   },
   max: {
     id: 'max',
+    monthlyUsd: 8,
+    routineTrial: false,
     maxAgents: 20,
     maxRoutines: 20,
     maxRunsPerDay: null,
@@ -90,6 +113,8 @@ export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
   },
   ultra: {
     id: 'ultra',
+    monthlyUsd: 30,
+    routineTrial: false,
     maxAgents: 50,
     maxRoutines: 50,
     maxRunsPerDay: null,
@@ -119,4 +144,27 @@ export function isDevPro(root: string, devProRoots?: string): boolean {
   if (!root || !devProRoots) return false;
   const want = root.trim().toLowerCase();
   return devProRoots.split(',').some((r) => r.trim().toLowerCase() === want && want !== '');
+}
+
+/**
+ * The account's monthly AI allowance in micro-dollars, or null for none, by the plan of its `root` (the meter keys on
+ * the root, decision 0114): Free's is `CHAT_MONTHLY_USD_CAP`, a paid plan's its `monthlyUsd`.
+ */
+export function monthlyCapMicro(env: Pick<Env, 'CHAT_MONTHLY_USD_CAP' | 'DEV_PRO_ROOTS'>, root: string): number | null {
+  const plan = planFor(root, env.DEV_PRO_ROOTS);
+  return plan.monthlyUsd == null ? parseUsdMicro(env.CHAT_MONTHLY_USD_CAP) : Math.round(plan.monthlyUsd * 1_000_000);
+}
+
+/**
+ * `monthlyCapMicro` for an account its route has not resolved: its root first (memoised by the gate's `rootRefusal`).
+ * A root that cannot be read counts as the account itself, so a failing store never lifts anyone above Free.
+ */
+export async function accountCapMicro(env: Env, account: string): Promise<number | null> {
+  let root = account;
+  try {
+    root = await accountRootOf(env, account);
+  } catch {
+    // the gate refuses a moved account; an unreadable store leaves the account's own plan
+  }
+  return monthlyCapMicro(env, root);
 }
