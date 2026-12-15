@@ -3,8 +3,9 @@
 
 /**
  * Computer use in the agents' run loop and meter (workspace decision 0136 C10 steps 5 and 6, proposed): the plans'
- * browse figures, the browse `TurnBudget`, the gate (flag, plan, opt-in, model, routines), one browse action a step,
- * asks keyed by ref that end the run, no personal reads beside `browse`, observation collapsing, the 20k reservation,
+ * browse figures, the browse `TurnBudget`, the gate (flag, plan, model; no per-bot opt-in since the founder's ruling of
+ * 2026-12-15, routines included), one browse action a step, asks keyed by ref that end the run, the family lock (the
+ * web or the person's records, whichever is called first), observation collapsing, the meter's reservations,
  * the slots (one browser an account, two on the plane, the day's caps), browser seconds reserved before open and
  * settled at close, the session handle's alarm, stop and the kill switch, the prompt with the flag off and on, the
  * routes behind the flag, and that with `COMPUTER_USE` off nothing of it is reachable.
@@ -38,7 +39,7 @@ import { createExecutor, envBrowseProvider, type BrowseProvider } from '../src/s
 import { browseBudgetLimits, STOP_AFTER_MS, TurnBudget, WRAP_UP_AFTER_MS } from '../src/services/agents/guards.js';
 import { BROWSER_METER_MODEL, BROWSER_MICRO_USD_PER_SECOND, browserDelta, createRunMeter, estimateStepMicroUsd, type ReservationPort } from '../src/services/agents/meter.js';
 import { AGENT_PLANS, planFor } from '../src/services/agents/plans.js';
-import { BROWSE_UNAVAILABLE_REPLY, capabilityLine, runAgent, type AgentTools } from '../src/services/agents/run.js';
+import { BROWSE_UNAVAILABLE_REPLY, capabilityLine, familyOf, PERSONAL_LOCKED_REPLY, runAgent, WEB_LOCKED_REPLY, type AgentTools } from '../src/services/agents/run.js';
 import { agentKey } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
@@ -51,6 +52,7 @@ import {
   migrateHubTables,
   readAgentRow,
   release,
+  writeAgentRow,
   removeHubAgent,
   reserve,
   readTrial,
@@ -70,10 +72,10 @@ import {
   type BrowseSlots,
 } from '../src/services/browse/agentBrowse.js';
 import type { BrowserAvailability } from '../src/services/browse/browserEnv.js';
-import { BROWSE_MODELS, BROWSE_PERSONAL_READS, BROWSE_SAFE_TOOLS, browseAllowed } from '../src/services/browse/contract.js';
+import { BROWSE_MODELS, BROWSE_PERSONAL_READS, browseAllowed, ROUTINES_BROWSE_BY_DEFAULT } from '../src/services/browse/contract.js';
 import type { BrowseStepResult } from '../src/services/browse/executor.js';
 import { PrivateHostCheck } from '../src/services/browse/privateHost.js';
-import { BROWSE_RULES } from '../src/services/browse/prompt.js';
+import { BROWSE_LOCK_RULE, BROWSE_RULES } from '../src/services/browse/prompt.js';
 import { migrateUsageTables, readUsage, recordUsage, type ChatMonthUsage, type ChatUsageDelta, type ChatUsageStore, type UsageSql } from '../src/services/chatUsageStore.js';
 import { OPS, type InferenceOp } from '../src/services/inference/index.js';
 import { GATED_RUNNERS, RUNNERS } from '../src/tools/run/index.js';
@@ -229,15 +231,15 @@ describe('plans and the browse budget', () => {
     expect(browseBudgetLimits(600)).toEqual({ stopAfterMs: 600_000, wrapUpAfterMs: 540_000 });
   });
 
-  it('gates browsing on the flag, the plan, the opt-in, the model and, for a routine, its own opt-in', () => {
-    const gate = { computerUse: 'on', planAllows: true, botOptedIn: true, modelDrivesBrowser: true, background: false };
+  it('gates browsing on the flag, the plan and the model alone, routines included (the founder, 2026-12-15)', () => {
+    const gate = { computerUse: 'on', planAllows: true, modelDrivesBrowser: true, background: false };
     expect(browseAllowed(gate)).toBe(true);
     for (const v of ['off', 'ON', undefined, 'true']) expect(browseAllowed({ ...gate, computerUse: v })).toBe(false);
     expect(browseAllowed({ ...gate, planAllows: false })).toBe(false);
-    expect(browseAllowed({ ...gate, botOptedIn: false })).toBe(false);
     expect(browseAllowed({ ...gate, modelDrivesBrowser: false })).toBe(false);
-    expect(browseAllowed({ ...gate, background: true })).toBe(false);
-    expect(browseAllowed({ ...gate, background: true, routinesMayBrowse: true })).toBe(true);
+    expect(ROUTINES_BROWSE_BY_DEFAULT).toBe(true);
+    expect(browseAllowed({ ...gate, background: true })).toBe(true);
+    expect(browseAllowed({ ...gate, background: true, planAllows: false })).toBe(false);
     expect(BROWSE_MODELS.has(DEEPSEEK)).toBe(true);
     expect(BROWSE_MODELS.has('@cf/deepseek-ai/deepseek-v4.1-flash-1017')).toBe(false);
     expect(BROWSE_MODELS.has(GEMMA)).toBe(false);
@@ -275,36 +277,121 @@ describe('the run loop with browse', () => {
     );
   });
 
-  it('withholds from a browse run a read that is not allowlisted, one added later included (C3.4)', async () => {
-    const t = tools(['my_new_read']);
-    const b = fakeBrowse([page('shop.example', 'Hoses')]);
-    const inference = fakeInference([{ content: 'Done.' }]);
-    await runAgent(runDeps(inference, { ...t, browse: b }, { op: 'agent-browse' }), { ...input(), stepCap: 1 });
-    const names = ((inference.seen[0]!.body.tools as { function: { name: string } }[]) ?? []).map((d) => d.function.name);
-    expect(names).not.toContain('my_new_read');
-    for (const n of names) expect(['browse', 'finish', ...BROWSE_SAFE_TOOLS]).toContain(n);
-    // Without browse the same read is offered as before.
-    const plain = fakeInference([{ content: 'Done.' }]);
-    await runAgent(runDeps(plain, tools(['my_new_read'])), input());
-    expect(((plain.seen[0]!.body.tools as { function: { name: string } }[]) ?? []).map((d) => d.function.name)).toContain('my_new_read');
+  it('sorts tools into the web, the person’s records and neither, with an allowlist (a new read is personal)', () => {
+    expect(familyOf('browse', null)).toBe('web');
+    expect(familyOf('web_read', 'read')).toBe('web');
+    for (const p of BROWSE_PERSONAL_READS) expect(familyOf(p, 'read')).toBe('personal');
+    expect(familyOf('my_new_read', 'read')).toBe('personal');
+    for (const n of ['explain', 'hand_off', 'draft_job', 'finish']) expect(familyOf(n, 'read')).toBeNull();
+    expect(familyOf('draft_job', 'draft')).toBeNull();
+    expect(familyOf('nope', null)).toBeNull();
   });
 
-  it('offers browse without the person’s own reads, with the rules, on its own step cap', async () => {
+  it('offers browse beside every read, with the rules and the lock rule, and raises the step cap once it browsed', async () => {
     const t = tools();
     const b = fakeBrowse([page('shop.example', 'Hoses')]);
+    const logs: Record<string, unknown>[] = [];
     const inference = fakeInference([{ calls: [{ name: 'browse', args: { action: 'open', url: 'https://shop.example/' } }] }, { content: 'A 10 m hose is 19.90.' }]);
-    const out = await runAgent(runDeps(inference, { ...t, browse: b }, { op: 'agent-browse' }), { ...input(), stepCap: 1 });
+    const out = await runAgent(runDeps(inference, { ...t, browse: b }, { log: (f: Record<string, unknown>) => logs.push(f) }), { ...input(), stepCap: 1 });
     const body = inference.seen[0]!.body;
     const names = (body.tools as { function: { name: string } }[]).map((d) => d.function.name);
-    expect(names).toEqual(['explain', 'browse', 'finish']);
-    for (const p of BROWSE_PERSONAL_READS) expect(names).not.toContain(p);
+    expect(names).toEqual(['my_payments', 'my_schedule', 'explain', 'browse', 'finish']);
     const system = String((body.messages as { content: string }[])[0]!.content);
     expect(system).toContain(BROWSE_RULES);
+    expect(system).toContain(BROWSE_LOCK_RULE);
     expect(system).toContain('and browse the web with browse');
-    expect(inference.seen[0]!.op).toBe('agent-browse');
+    expect(inference.seen[0]!.op).toBe('agent-run');
+    // The first step writes as any run's; once it browsed, as a browse step.
+    expect(body.max_completion_tokens).toBe(1_200);
+    expect(inference.seen[1]!.body.max_completion_tokens).toBe(AGENT_BROWSE_MAX_TOKENS);
     // The input's stepCap is 1; the browse cap (6) lets the run take its second step.
     expect(out.card.status).toBe('done');
     expect(inference.seen).toHaveLength(2);
+    expect(logs.filter((l) => l.event === 'agent_run_family')).toEqual([{ event: 'agent_run_family', family: 'web' }]);
+  });
+
+  it('locks to the web on a browse call: a records call after it is refused with the line (news-like run)', async () => {
+    const t = tools();
+    const b = fakeBrowse([page('news.example', 'Headlines')]);
+    const inference = fakeInference([
+      { calls: [{ name: 'browse', args: { action: 'open', url: 'https://news.example/' } }] },
+      { calls: [{ name: 'my_payments', args: { period: 'week' } }, { name: 'explain' }] },
+      { content: 'Top story: ...' },
+    ]);
+    const out = await runAgent(runDeps(inference, { ...t, browse: b }), { ...input(), stepCap: 3 });
+    expect(t.calls).toEqual(['explain']);
+    const msgs = inference.seen[2]!.body.messages as { role: string; name?: string; content: string }[];
+    expect(msgs.find((m) => m.role === 'tool' && m.name === 'my_payments')!.content).toBe(WEB_LOCKED_REPLY);
+    expect(out.card.status).toBe('done');
+  });
+
+  it('locks a run offered web_read without browse too: a page read first, then a records call is refused', async () => {
+    const t = tools(['web_read']);
+    const logs: Record<string, unknown>[] = [];
+    const inference = fakeInference([
+      { calls: [{ name: 'web_read', args: { url: 'https://news.example/' } }] },
+      { calls: [{ name: 'my_payments', args: { period: 'week' } }] },
+      { content: 'Top story: ...' },
+    ]);
+    const out = await runAgent(runDeps(inference, t, { log: (f: Record<string, unknown>) => logs.push(f) }), { ...input(), stepCap: 3 });
+    expect(t.calls).toEqual(['web_read']);
+    const msgs = inference.seen[2]!.body.messages as { role: string; name?: string; content: string }[];
+    expect(msgs.find((m) => m.role === 'tool' && m.name === 'my_payments')!.content).toBe(WEB_LOCKED_REPLY);
+    expect(out.card.status).toBe('done');
+    expect(logs.filter((l) => l.event === 'agent_run_family')).toEqual([{ event: 'agent_run_family', family: 'web' }]);
+  });
+
+  it('locks to the records on a personal read: a browse call after it is refused, and no browser opens (Coffy-like run)', async () => {
+    const t = tools();
+    const b = fakeBrowse([page('shop.example', 'Hoses')]);
+    const logs: Record<string, unknown>[] = [];
+    const inference = fakeInference([
+      { calls: [{ name: 'my_payments', args: { period: 'week' } }] },
+      { calls: [{ name: 'browse', args: { action: 'open', url: 'https://shop.example/' } }, { name: 'web_read', args: { url: 'https://shop.example/' } }] },
+      { content: 'You were paid 120 this week.' },
+    ]);
+    const out = await runAgent(runDeps(inference, { ...t, browse: b }, { log: (f: Record<string, unknown>) => logs.push(f) }), { ...input(), stepCap: 3 });
+    expect(t.calls).toEqual(['my_payments']);
+    expect(b.args).toEqual([]);
+    const msgs = inference.seen[2]!.body.messages as { role: string; name?: string; content: string }[];
+    expect(msgs.filter((m) => m.role === 'tool' && (m.name === 'browse' || m.name === 'web_read')).map((m) => m.content)).toEqual([PERSONAL_LOCKED_REPLY, PERSONAL_LOCKED_REPLY]);
+    expect(out.card.status).toBe('done');
+    // The step cap stayed the run's own.
+    expect(inference.seen[1]!.body.max_completion_tokens).toBe(1_200);
+    expect(logs.filter((l) => l.event === 'agent_run_family')).toEqual([{ event: 'agent_run_family', family: 'personal' }]);
+    for (const l of logs) expect(JSON.stringify(l)).not.toContain('shop.example');
+  });
+
+  it('decides a mixed step by the model’s order, and leaves the neutral tools free', async () => {
+    const t = tools();
+    const b = fakeBrowse([page('shop.example', 'Hoses')]);
+    const inference = fakeInference([
+      { calls: [{ name: 'explain' }, { name: 'browse', args: { action: 'open', url: 'https://shop.example/' } }, { name: 'my_schedule' }] },
+      { content: 'Done.' },
+    ]);
+    await runAgent(runDeps(inference, { ...t, browse: b }), { ...input(), stepCap: 3 });
+    expect(t.calls).toEqual(['explain']);
+    expect(b.args).toHaveLength(1);
+    const msgs = inference.seen[1]!.body.messages as { role: string; name?: string; content: string }[];
+    expect(msgs.find((m) => m.role === 'tool' && m.name === 'my_schedule')!.content).toBe(WEB_LOCKED_REPLY);
+  });
+
+  it('starts a resume run locked to the web: no personal read offered or run', async () => {
+    const t = tools();
+    const logs: Record<string, unknown>[] = [];
+    const inference = fakeInference([{ calls: [{ name: 'my_payments' }] }, { content: 'Done.' }]);
+    await runAgent(runDeps(inference, t, { log: (f: Record<string, unknown>) => logs.push(f) }), { ...input(), trigger: 'resume', resume: { host: 'api.example', text: 'paid' } });
+    const names = (inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name);
+    expect(names).toEqual(['explain', 'finish']);
+    expect(t.calls).toEqual([]);
+    expect(logs.filter((l) => l.event === 'agent_run_family')).toEqual([{ event: 'agent_run_family', family: 'web' }]);
+  });
+
+  it('logs no family for a run that may not browse', async () => {
+    const logs: Record<string, unknown>[] = [];
+    const inference = fakeInference([{ calls: [{ name: 'my_payments' }] }, { content: 'Done.' }]);
+    await runAgent(runDeps(inference, tools(), { log: (f: Record<string, unknown>) => logs.push(f) }), input());
+    expect(logs.some((l) => l.event === 'agent_run_family')).toBe(false);
   });
 
   it('never offers browse to a Gemma model, and never with Code Mode', async () => {
@@ -743,9 +830,9 @@ function executorWorld(over: { provider?: Partial<BrowseProvider> | null; models
 }
 
 describe('the executor', () => {
-  it('runs exactly as before with no provider (the flag off), whatever the bot opted into', async () => {
+  it('runs exactly as before with no provider (the flag off)', async () => {
     const w = executorWorld({ provider: null, answers: [{ content: 'Done.' }] });
-    const out = await w.exec(input({ browse: { routines: true } }));
+    const out = await w.exec(input());
     expect(out).toMatchObject({ ok: true, card: { status: 'done' } });
     expect(w.inference.seen.map((s) => s.op)).toEqual(['agent-run']);
     expect((w.inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name)).toContain('my_payments');
@@ -765,35 +852,41 @@ describe('the executor', () => {
     for (const v of ['off', undefined, 'true', 'ON']) expect(envBrowseProvider(env(v) as never, ROOT, 'a1', () => {})).toBeNull();
   });
 
-  it('browses only with the opt-in, the plan, the model and, for a routine, its opt-in', async () => {
+  const offeredOf = (w: ReturnType<typeof executorWorld>) => (w.inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name);
+
+  it('browses with no opt-in on Run now and routines alike, and never on Free, off, or another model', async () => {
     const answers = [{ content: 'Done.' }];
-    expect((await executorWorld({ answers }).exec(input())).ok).toBe(true);
-    const noOptIn = executorWorld({ answers });
-    await noOptIn.exec(input());
-    expect(noOptIn.inference.seen[0]!.op).toBe('agent-run');
-    const free = executorWorld({ answers, provider: { plan: AGENT_PLANS.free } });
-    await free.exec(input({ browse: { routines: false } }));
-    expect(free.inference.seen[0]!.op).toBe('agent-run');
-    const off = executorWorld({ answers, provider: { computerUse: () => 'off' } });
-    await off.exec(input({ browse: { routines: false } }));
-    expect(off.inference.seen[0]!.op).toBe('agent-run');
-    const pinned = executorWorld({ answers, models: { 'agent-browse': '@cf/deepseek-ai/deepseek-v4.1-flash-1017' } });
-    await pinned.exec(input({ browse: { routines: false } }));
-    expect(pinned.inference.seen[0]!.op).toBe('agent-run');
+    const manual = executorWorld({ answers });
+    await manual.exec(input());
+    expect(offeredOf(manual)).toEqual(['my_payments', 'my_schedule', 'explain', 'browse', 'finish']);
+    expect(manual.inference.seen[0]!.op).toBe('agent-run');
     const routine = executorWorld({ answers });
-    await routine.exec(input({ background: true, trigger: 'routine', browse: { routines: false } }));
-    expect(routine.inference.seen[0]!.op).toBe('agent-run');
-    const routineOn = executorWorld({ answers });
-    await routineOn.exec(input({ background: true, trigger: 'routine', browse: { routines: true } }));
-    expect(routineOn.inference.seen[0]!.op).toBe('agent-browse');
+    await routine.exec(input({ background: true, trigger: 'routine' }));
+    expect(offeredOf(routine)).toContain('browse');
+    const free = executorWorld({ answers, provider: { plan: AGENT_PLANS.free } });
+    await free.exec(input());
+    expect(offeredOf(free)).not.toContain('browse');
+    const freeRoutine = executorWorld({ answers, provider: { plan: AGENT_PLANS.free } });
+    await freeRoutine.exec(input({ background: true, trigger: 'routine' }));
+    expect(offeredOf(freeRoutine)).not.toContain('browse');
+    const off = executorWorld({ answers, provider: { computerUse: () => 'off' } });
+    await off.exec(input());
+    expect(offeredOf(off)).not.toContain('browse');
+    const pinned = executorWorld({ answers, models: { 'agent-browse': '@cf/deepseek-ai/deepseek-v4.1-flash-1017' } });
+    await pinned.exec(input());
+    expect(offeredOf(pinned)).not.toContain('browse');
+    const runPinned = executorWorld({ answers, models: { 'agent-run': '@cf/deepseek-ai/deepseek-v4.1-flash-1017' } });
+    await runPinned.exec(input());
+    expect(offeredOf(runPinned)).not.toContain('browse');
   });
 
-  it('runs a browsing run on agent-browse, reserves the seconds before the browser opens, closes it and settles at close', async () => {
+  it('runs a news-like run on agent-run: the first step reserved as any, the browser seconds reserved before it opens, closed and settled at close', async () => {
     const w = executorWorld();
-    const out = await w.exec(input({ browse: { routines: false } }));
+    const out = await w.exec(input());
     expect(out).toMatchObject({ ok: true, card: { status: 'done', lines: ['Found it.'] } });
-    expect(w.inference.seen.map((s) => s.op)).toEqual(['agent-browse', 'agent-browse']);
-    expect(w.inference.seen[0]!.body.max_completion_tokens).toBe(AGENT_BROWSE_MAX_TOKENS);
+    expect(w.inference.seen.map((s) => s.op)).toEqual(['agent-run', 'agent-run']);
+    expect(w.inference.seen[0]!.body.max_completion_tokens).toBe(1_200);
+    expect(w.inference.seen[1]!.body.max_completion_tokens).toBe(AGENT_BROWSE_MAX_TOKENS);
     expect(w.order).toEqual(['reserve', 'driver']);
     expect(w.fake.closed).toBe(1);
     expect(w.lives).toHaveLength(2);
@@ -805,6 +898,18 @@ describe('the executor', () => {
     expect(heldMicroUsd(w.hold.sql, 'account')).toBe(0);
   });
 
+  it('reserves no browser and opens none for a run that only reads the person’s records, and refuses its browse call', async () => {
+    const w = executorWorld({
+      answers: [{ calls: [{ name: 'my_payments' }] }, { calls: [{ name: 'browse', args: { action: 'open', url: 'https://shop.example/' } }] }, { content: 'Paid.' }],
+    });
+    const out = await w.exec(input());
+    expect(out).toMatchObject({ ok: true, card: { status: 'done' } });
+    expect(w.order).toEqual([]);
+    expect(w.usage.deltas.some((d) => d.d.model === BROWSER_METER_MODEL)).toBe(false);
+    const msgs = w.inference.seen[2]!.body.messages as { role: string; name?: string; content: string }[];
+    expect(msgs.find((m) => m.role === 'tool' && m.name === 'browse')!.content).toBe(PERSONAL_LOCKED_REPLY);
+  });
+
   it('closes the browser and settles even when the run throws', async () => {
     const w = executorWorld({ answers: [{ calls: [{ name: 'browse', args: { action: 'open', url: 'https://shop.example/' } }] }] });
     const inf = w.inference;
@@ -814,7 +919,7 @@ describe('the executor', () => {
       if (n++ === 1) throw new Error('model down');
       return run(op, body);
     };
-    await expect(w.exec(input({ browse: { routines: false } }))).rejects.toThrow('model down');
+    await expect(w.exec(input())).rejects.toThrow('model down');
     expect(w.fake.closed).toBe(1);
     expect(w.usage.deltas.some((d) => d.d.model === BROWSER_METER_MODEL)).toBe(true);
   });
@@ -823,11 +928,11 @@ describe('the executor', () => {
 describe('a chat’s task in the executor (the founder, 2026-12-15)', () => {
   const offered = (w: ReturnType<typeof executorWorld>) => (w.inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name);
 
-  it('browses with the bot’s own opt-in off (the core passes browse for the task), with no personal reads beside browse', async () => {
+  it('browses, with no personal reads beside browse', async () => {
     const w = executorWorld();
-    const out = await w.exec(input({ browse: { routines: false }, chatTask: true }));
+    const out = await w.exec(input({ chatTask: true }));
     expect(out).toMatchObject({ ok: true, card: { status: 'done' } });
-    expect(w.inference.seen[0]!.op).toBe('agent-browse');
+    expect(w.inference.seen[0]!.op).toBe('agent-run');
     expect(offered(w)).toContain('browse');
     for (const personal of BROWSE_PERSONAL_READS) expect(offered(w)).not.toContain(personal);
   });
@@ -836,7 +941,7 @@ describe('a chat’s task in the executor (the founder, 2026-12-15)', () => {
     const t = tools();
     const w = executorWorld({ answers: [{ calls: [{ name: 'my_payments' }] }, { content: 'Done.' }], provider: { computerUse: () => 'off' } });
     const exec = createExecutor(ROOT, { inference: w.inference as never, usage: w.usage, hold: w.hold, tools: t, now: () => T0, log: () => {}, cap: null, budget: null, strictGateway: true, browse: null });
-    await exec(input({ browse: { routines: false }, chatTask: true }));
+    await exec(input({ chatTask: true }));
     expect(w.inference.seen[0]!.op).toBe('agent-run');
     const names = (w.inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name);
     for (const personal of BROWSE_PERSONAL_READS) expect(names).not.toContain(personal);
@@ -854,8 +959,8 @@ const bearer = { authorization: `Bearer ${fixtures.p256.token}` };
 const HIGH: AuthorityCheck = { status: 'active', authorityId: 0, module: account as `0x${string}`, tier: 3 };
 const ENV = { ENVIRONMENT: 'staging', AGENTS_ENABLED: 'true', AGENT_KEY: SECRET };
 
-describe('the per-bot opt-in', () => {
-  it('is off by default, kept in the row, passed to the executor only when on', async () => {
+describe('the retired per-bot opt-in (the founder, 2026-12-15)', () => {
+  it('is not in the view, not written, and never in the run’s input', async () => {
     const sql = sqlite();
     migrateAgentTables(sql);
     const seen: ExecuteInput[] = [];
@@ -873,13 +978,11 @@ describe('the per-bot opt-in', () => {
     expect(view).not.toHaveProperty('computerUse');
     await core.run('manual');
     expect(seen[0]).not.toHaveProperty('browse');
-    expect(await core.update({ computerUse: { on: true, routines: false } })).toMatchObject({ computerUse: { on: true, routines: false } });
-    expect(readAgentRow(sql)).toMatchObject({ browseOn: true, browseRoutines: false });
+    // A row an earlier build opted in reads the same: nothing of it reaches the run or the view.
+    writeAgentRow(sql, { ...readAgentRow(sql)!, browseOn: true, browseRoutines: true });
+    expect(await core.get()).not.toHaveProperty('computerUse');
     await core.run('manual');
-    expect(seen[1]!.browse).toEqual({ routines: false });
-    // Routines only with on.
-    expect(await core.update({ computerUse: { on: false, routines: true } })).not.toHaveProperty('computerUse');
-    expect(readAgentRow(sql)).toMatchObject({ browseOn: false, browseRoutines: false });
+    expect(seen[1]).not.toHaveProperty('browse');
   });
 
   it('migrates a row made before the columns', () => {
@@ -969,14 +1072,19 @@ describe('the routes behind COMPUTER_USE', () => {
     expect(stops).toEqual([]);
   });
 
-  it('with the flag on: the opt-in is read strictly and /stop stops the run', async () => {
+  it('with the flag on: the retired opt-in is read strictly, accepted and ignored, and /stop stops the run', async () => {
     const { call, stops } = routesApp({ ...ENV, COMPUTER_USE: 'on' });
     const made = (await (await call('POST', '', { account, name: 'Shopper', instruction: 'Find hoses' })).json()) as { agent: { id: string } };
     const id = made.agent.id;
     expect((await call('PATCH', `/${id}`, { account, computerUse: { on: 'yes' } })).status).toBe(400);
     expect((await call('PATCH', `/${id}`, { account, computerUse: { on: true, extra: 1 } })).status).toBe(400);
     const on = await call('PATCH', `/${id}`, { account, computerUse: { on: true, routines: true } });
-    expect(await on.json()).toMatchObject({ ok: true, agent: { computerUse: { on: true, routines: true } } });
+    expect(on.status).toBe(200);
+    const onBody = (await on.json()) as { ok: boolean; agent: Record<string, unknown> };
+    expect(onBody.ok).toBe(true);
+    expect(onBody.agent).not.toHaveProperty('computerUse');
+    const both = await call('PATCH', `/${id}`, { account, name: 'Shopper two', computerUse: { on: false } });
+    expect(await both.json()).toMatchObject({ ok: true, agent: { name: 'Shopper two' } });
     const stop = await call('POST', `/${id}/stop`, { account });
     expect(await stop.json()).toEqual({ ok: true, stopped: true });
     expect(stops).toEqual([id]);

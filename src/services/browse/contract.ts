@@ -185,43 +185,44 @@ export const BROWSE_INPUT_SCHEMA = {
 } as const;
 
 /**
- * Question 18 (C3.4), proposed default: a run offered `browse` is offered none of the person's own data reads, and a
- * run offered any of them is not offered `browse`. Set to true only after the founder rules a mix and its limits.
+ * Question 19 (C2.6), ruled by the founder on 2026-12-15: a bot's routines may browse whenever its runs may (the flag
+ * and the plan); there is no per-bot setting. Routines still never pay (rule 2.6).
  */
-export const BROWSE_WITH_PERSONAL_DATA = false;
-
-/** Question 19 (C2.6), proposed default: a bot's routines browse only when the person turns that on for the bot. */
-export const ROUTINES_BROWSE_BY_DEFAULT = false;
+export const ROUTINES_BROWSE_BY_DEFAULT = true;
 
 /**
- * The tools a run offered `browse` may also hold while `BROWSE_WITH_PERSONAL_DATA` is false (C3.4): an allowlist, so a
- * person- or company-scoped read added later is withheld from browse runs until it is listed here on purpose. None of
- * these reads the person's or the company's own data. A single constant to change.
+ * The tools that belong to neither family of a run that may browse (question 18, ruled 2026-12-15: the first family a
+ * run calls, the web or the person's own records, locks it; `agents/run.ts`): they read no data of the person's or
+ * the company's and touch no page. An allowlist: any other read counts as the person's own, so a person- or
+ * company-scoped read added later is locked out of a run that browsed until it is listed here on purpose.
  */
 export const BROWSE_SAFE_TOOLS: readonly string[] = ['draft_job', 'explain', 'hand_off'];
 
-/** The person's and the company's own data reads known today (C3.4), for the tests: the filter is `BROWSE_SAFE_TOOLS`. */
+/** The person's and the company's own data reads known today (C3.4), for the tests: the rule is `BROWSE_SAFE_TOOLS`. */
 export const BROWSE_PERSONAL_READS: readonly string[] = ['my_payments', 'my_jobs', 'my_schedule', 'get_unlocks', 'get_plan', 'get_usage'];
 
-/** What decides whether a run may be offered `browse` (C7.2, C1.5, C2.6, C3.1): all of it, or none. */
+/**
+ * What decides whether a run may be offered `browse` (C7.2, C1.5, C2.6): all of it, or none. The per-bot opt-in of
+ * C3.1 is gone (the founder, 2026-12-15).
+ */
 export interface BrowseGate {
   /** The `COMPUTER_USE` flag's value; only `"on"` turns it on. */
   computerUse: unknown;
   /** Whether the person's plan includes computer use (Free does not, C5.1). */
   planAllows: boolean;
-  /** Whether the person turned computer use on for this bot (C3.1). */
-  botOptedIn: boolean;
   /** Whether the run's model can drive a browser (`BROWSE_MODELS`); never Gemma or Cofferdam Local (C1.5). */
   modelDrivesBrowser: boolean;
-  /** A routine's run: it browses only with the bot's routines opt-in (C2.6). */
+  /** A routine's run: it browses as Run now does (`ROUTINES_BROWSE_BY_DEFAULT`). */
   background: boolean;
-  routinesMayBrowse?: boolean;
 }
 
-/** Tools 1.1.0's `browseAllowed`: the flag, the plan, the bot's opt-in, the model and, for a routine, its own opt-in. */
+/**
+ * Whether a run may browse: the flag, the plan and the model and, for a routine, `ROUTINES_BROWSE_BY_DEFAULT`. Tools
+ * 1.1.0's `browseAllowed` still takes the bot's opt-in; the plane's copy dropped it on the founder's ruling.
+ */
 export function browseAllowed(g: BrowseGate): boolean {
-  if (!flagOn(g.computerUse) || !g.planAllows || !g.botOptedIn || !g.modelDrivesBrowser) return false;
-  return !g.background || (g.routinesMayBrowse ?? ROUTINES_BROWSE_BY_DEFAULT);
+  if (!flagOn(g.computerUse) || !g.planAllows || !g.modelDrivesBrowser) return false;
+  return !g.background || ROUTINES_BROWSE_BY_DEFAULT;
 }
 
 /** The models that may drive a browser (C1.1): DeepSeek V4.1 Flash's 1214 snapshot only ("-1017 was not trained for this"). */

@@ -17,6 +17,16 @@ export const BROWSE_RULES = [
   'You cannot sign in, submit a form, pay or download: when a page needs that, the run stops and the person finishes it.',
 ].join('\n');
 
+/**
+ * The lock rule (question 18, ruled by the founder on 2026-12-15), for a run offered `browse` and any of the person's
+ * own reads: the run's code enforces it (`agents/run.ts`); the prompt says it so the model picks deliberately.
+ */
+export const BROWSE_LOCK_RULE = [
+  'This run can either use the web (browse, web_read) or read the person\'s own records (their payments, schedule, jobs, plan or usage), not both.',
+  'The first of the two you call decides the run: after a web call the person\'s records are refused, and after a records call the web is refused.',
+  'Pick the one the instruction needs. If it needs both, do the part that matters most and say in one line what this run could not do.',
+].join('\n');
+
 /** Whether a run's tools include `browse`. */
 export function offersBrowse(tools: readonly { name: string }[]): boolean {
   return tools.some((t) => t.name === BROWSE_TOOL);

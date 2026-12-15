@@ -6,12 +6,16 @@
  * agent through the inference seam with the plane's tool gateway behind the action policy, settle. Built from the
  * env inside the object; the tests build the same thing from fakes.
  *
- * A browsing run (workspace decision 0136 C10 step 5, proposed): only when the run's bot opted in
- * (`ExecuteInput.browse`), the executor has a browse provider (`envBrowseProvider`: none unless `COMPUTER_USE` is "on")
- * and `browseAllowed` passes (the flag, the plan's `computerUse`, the bot's opt-in, `agent-browse`'s model in
- * `BROWSE_MODELS`, and for a routine the bot's routines opt-in). It then runs on `agent-browse`, reserves its first step
- * at `AGENT_BROWSE_STEP_INPUT_TOKENS` and `AGENT_BROWSE_MAX_TOKENS`, gets `AgentTools.browse` (`BrowseRun`, which
- * reserves the browser seconds before it opens one), and closes the browser and settles its seconds whatever happens.
+ * A run that may browse (workspace decision 0136 C10 step 5, proposed; the founder's ruling of 2026-12-15 retired the
+ * per-bot opt-in): Run now, a routine and a chat's task alike, whenever the executor has a browse provider
+ * (`envBrowseProvider`: none unless `COMPUTER_USE` is "on") and `browseAllowed` passes (the flag, the plan's
+ * `computerUse`, and both `agent-run`'s model and `agent-browse`'s pin in `BROWSE_MODELS`; the second stays an env
+ * switch that turns browsing off). It runs on `agent-run` (1214 too) and its first step is reserved as any run's,
+ * since no page is in it yet; it gets `AgentTools.browse` (`BrowseRun`, which reserves the browser seconds only when a
+ * browse call opens a browser), and after its first browse call the loop reserves and writes each later step at
+ * `AGENT_BROWSE_MAX_TOKENS` (`run.ts`; the input is counted from what the step sends, the page included). The browser
+ * closes and its seconds settle whatever happens. The person's own reads stay offered under the family lock
+ * (`run.ts` `familyOf`); a chat's task holds only `chatTaskTools`.
  */
 
 import { getAddress } from 'viem';
@@ -31,7 +35,7 @@ import type { ExecuteInput, ExecuteResult } from './core.js';
 import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
 import { monthlyCapMicro, planFor, type AgentPlan } from './plans.js';
 import { BROWSE_RUN_SAFE_TOOLS, runAgent, type AgentRunUsage, type AgentTools } from './run.js';
-import { AGENT_BROWSE_MAX_TOKENS, AGENT_BROWSE_STEP_INPUT_TOKENS, BrowseRun, PLANE_BROWSERS_AT_ONCE, type BrowseHandle, type BrowseSlots } from '../browse/agentBrowse.js';
+import { BrowseRun, PLANE_BROWSERS_AT_ONCE, type BrowseHandle, type BrowseSlots } from '../browse/agentBrowse.js';
 import { browseFlags, browserFor } from '../browse/browserEnv.js';
 import { BROWSE_MODELS, browseAllowed, flagOn } from '../browse/contract.js';
 import { dohResolver, PrivateHostCheck } from '../browse/privateHost.js';
@@ -58,7 +62,7 @@ export function registryTools(
   executor: CodeExecutor | null = null,
 ): AgentTools {
   // `web_read` (`WEB_READ` on and the root's plan's `webSearch`), read at each session so a flag flipped or a plan
-  // primed since applies; browsing runs keep them (`run.ts` `BROWSE_RUN_SAFE_TOOLS`: they read no data of the person's).
+  // primed since applies; in a run that may browse it is of the web family (`run.ts` `familyOf`).
   const session = () => agentSession({ agentId, now: now(), owner, gated: webToolsFor(env, owner?.root) });
   // Reads only, as the direct path offers; without an executor the layer is off and builds no sandbox.
   const layer = codeLayer({ env, deps, op: 'agent-run', session, codeMode: executor != null, executor, filter: (s) => s.mark === 'read' });
@@ -125,8 +129,9 @@ export interface BrowseProvider {
 }
 
 /**
- * A chat's task's tools (the founder, 2026-12-15): the reads a browsing run may hold (`BROWSE_RUN_SAFE_TOOLS`) and
- * nothing of the person's own, browsing or not, and no Code Mode; a call to any other name is refused here too.
+ * A chat's task's tools (the founder, 2026-12-15, kept by the ruling of the same day that retired the opt-in): the
+ * neutral reads and `web_read` (`BROWSE_RUN_SAFE_TOOLS`) and nothing of the person's own, browsing or not, and no Code
+ * Mode; a call to any other name is refused here too.
  */
 export function chatTaskTools(tools: AgentTools): AgentTools {
   const safe = (name: string) => BROWSE_RUN_SAFE_TOOLS.includes(name);
@@ -157,39 +162,33 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
       log: deps.log,
     });
     if (deps.owner) Object.assign(deps.owner, runPlace(input));
-    let model = await deps.inference.model('agent-run');
-    // A browsing run only when every part of the gate passes (C7.2); otherwise exactly the run of before.
+    const model = await deps.inference.model('agent-run');
+    // A run may browse only when every part of the gate passes (C7.2); otherwise exactly the run of before.
     let browsing = false;
-    if (deps.browse && input.browse) {
+    if (deps.browse) {
       const browseModel = await deps.inference.model('agent-browse');
+      const drives = BROWSE_MODELS.has(model) && BROWSE_MODELS.has(browseModel);
       browsing = browseAllowed({
         computerUse: deps.browse.computerUse(),
         planAllows: deps.browse.plan.computerUse,
-        botOptedIn: true,
-        modelDrivesBrowser: BROWSE_MODELS.has(browseModel),
+        modelDrivesBrowser: drives,
         background: input.background,
-        routinesMayBrowse: input.browse.routines,
       });
-      // A chat's task (`input.chatTask`) reaches here with the bot's opt-in off too: the person's ask is the consent.
-      if (browsing) model = browseModel;
-      // Which part of the gate held a browsing run back (2026-12-15, the first live test): booleans and the plan's id only.
+      // Which part of the gate held a run back (2026-12-15, the first live test): booleans and the plan's id only.
       deps.log({
         event: 'agent_browse_gate',
         browsing,
         flag: flagOn(deps.browse.computerUse()),
         plan: deps.browse.plan.id,
         planAllows: deps.browse.plan.computerUse,
-        model: BROWSE_MODELS.has(browseModel),
+        model: drives,
         background: input.background,
         ...(input.chatTask ? { chatTask: true } : {}),
       });
-    } else if (input.browse || deps.browse) {
-      deps.log({ event: 'agent_browse_gate', browsing: false, provider: Boolean(deps.browse), optedIn: Boolean(input.browse) });
     }
     const id = crypto.randomUUID();
-    const reserved = browsing
-      ? await meter.reserve(id, model, input.stepCap, { inputTokens: AGENT_BROWSE_STEP_INPUT_TOKENS, maxTokens: AGENT_BROWSE_MAX_TOKENS })
-      : await meter.reserve(id, model, input.stepCap);
+    // The first step carries no page, whether or not the run browses later: an ordinary step's reservation.
+    const reserved = await meter.reserve(id, model, input.stepCap);
     if (!reserved.ok) return { ok: false, refusal: reserved };
     // Ours, filled in place by the run, so the calls a run made before it threw are settled too.
     const usage: AgentRunUsage = { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
@@ -199,22 +198,15 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
     let browserSeconds = 0;
     try {
       // Every step after the first is reserved before its model call; a refusal ends the run `skipped` (`run.ts`).
-      const reserveStep = browse
-        ? (spentMicroUsd: number, inputTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens, AGENT_BROWSE_MAX_TOKENS)
-        : (spentMicroUsd: number, inputTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens);
+      // The loop says each step's most output: `AGENT_BROWSE_MAX_TOKENS` once the run has browsed (`run.ts`).
+      const reserveStep = (spentMicroUsd: number, inputTokens: number, maxTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens, maxTokens);
       // The last step always writes the report with the tools off, so a brief that needs every step for its reads
       // (Free's cap is 3) ends with an answer, never at `step_cap` (Coffy's run of 2026-12-15).
-      const out = browse
-        ? await runAgent(
-            { inference: deps.inference, op: 'agent-browse', tools: { ...tools, browse }, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
-            { ...input, answerLast: true, maxTokens: AGENT_BROWSE_MAX_TOKENS },
-            usage,
-          )
-        : await runAgent(
-            { inference: deps.inference, tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
-            { ...input, answerLast: true },
-            usage,
-          );
+      const out = await runAgent(
+        { inference: deps.inference, tools: browse ? { ...tools, browse } : tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
+        { ...input, answerLast: true },
+        usage,
+      );
       return { ok: true, card: out.card };
     } finally {
       // The browser closes whenever the run ends, for any reason, and its seconds settle with the run (C2.2, C5.5).

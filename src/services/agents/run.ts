@@ -29,10 +29,14 @@
  * own line (`STEP_CAP_FAILED_LINE`) when the run's reads all failed and none succeeded. The text of the instruction, the
  * answer and every tool result never reach a log.
  *
- * A browsing run (workspace decision 0136 C3 and C5, proposed; only while `COMPUTER_USE` is "on", the plan, the bot's
- * opt-in and the model allow it, `services/browse/agentBrowse.ts`) is the same loop on the op `agent-browse` with
- * `AgentTools.browse` present: the tools are the reads minus the person's own data (C3.4) plus `browse`, never Code
- * Mode; the step cap is the plan's `browseStepCap` and the `TurnBudget` stops at `browseSecondsPerRun`; browse calls run
+ * A run that may browse (workspace decision 0136 C3 and C5, proposed, as the founder ruled on 2026-12-15; only while
+ * `COMPUTER_USE` is "on", the plan and the model allow it, `services/browse/agentBrowse.ts`) is the same loop on the
+ * same op with `AgentTools.browse` present: the tools are every read plus `browse`, never Code Mode, under the lock
+ * (question 18): the first family the run calls, the web (`browse`, `web_read`) or the person's own records (any read
+ * outside `BROWSE_SAFE_TOOLS`), decides the run, and every call of the other family is refused for the rest of it with
+ * `WEB_LOCKED_REPLY` or `PERSONAL_LOCKED_REPLY` (a `resume` run's paid response is web content, so it starts locked to
+ * the web). Once the run has called `browse`, its step cap rises to the plan's `browseStepCap` and every later step
+ * writes and reserves at `AGENT_BROWSE_MAX_TOKENS`; the `TurnBudget` stops at `browseSecondsPerRun`; browse calls run
  * one at a time after the step's reads, at most `MAX_BROWSE_PER_STEP` a step; an ask the executor records (a submit, a
  * sign-in, a payment) is keyed by its `ref` and ends the run at once (`needs_you`); only the last page stays whole in
  * `messages`, the earlier ones collapse to a line each; a strict-gateway DLP block on a step ends it `browse_blocked`;
@@ -54,9 +58,9 @@ import type { MeterRefusal } from './meter.js';
 import { decide, type Policy } from '../../tools/policy.js';
 import { plainZone } from '../../tools/run/plainZone.js';
 import { CODE_TOOL, isGemmaModel, type CodeRunReport } from '../../codemode/layer.js';
-import { BROWSE_DESCRIPTION, BROWSE_INPUT_SCHEMA, BROWSE_SAFE_TOOLS, BROWSE_TITLE, BROWSE_TOOL, BROWSE_WITH_PERSONAL_DATA, paidResponseText } from '../browse/contract.js';
-import { BROWSE_RULES, browseCapabilityLine, offersBrowse } from '../browse/prompt.js';
-import { browseSummary, MAX_BROWSE_PER_STEP, type AgentBrowseTool } from '../browse/agentBrowse.js';
+import { BROWSE_DESCRIPTION, BROWSE_INPUT_SCHEMA, BROWSE_SAFE_TOOLS, BROWSE_TITLE, BROWSE_TOOL, paidResponseText } from '../browse/contract.js';
+import { BROWSE_LOCK_RULE, BROWSE_RULES, browseCapabilityLine, offersBrowse } from '../browse/prompt.js';
+import { AGENT_BROWSE_MAX_TOKENS, browseSummary, MAX_BROWSE_PER_STEP, type AgentBrowseTool } from '../browse/agentBrowse.js';
 import { browseModelFailure, type BrowseEnd } from '../browse/executor.js';
 import { offersWeb, WEB_READ_TEXT_MAX_CHARS, WEB_RULES, WEB_TOOL_NAMES } from '../web/contract.js';
 
@@ -143,11 +147,29 @@ export function capabilityLine(tools: Pick<ToolDescriptor, 'name' | 'title'>[]):
 }
 
 /**
- * The reads a browsing run may hold beside `browse` (C3.4): `BROWSE_SAFE_TOOLS` plus `web_read`, which reads no data
- * of the person's (the founder, 2026-12-15). TODO: move `web_read` into `browse/contract.ts` `BROWSE_SAFE_TOOLS`
- * once that file is free to edit; this list is then that constant again.
+ * The reads a chat's task may hold (`execute.ts` `chatTaskTools`): `BROWSE_SAFE_TOOLS` plus `web_read`, none of which
+ * reads data of the person's (the founder, 2026-12-15).
  */
 export const BROWSE_RUN_SAFE_TOOLS: readonly string[] = [...BROWSE_SAFE_TOOLS, ...WEB_TOOL_NAMES];
+
+/** The two families of a run that may browse (question 18, ruled 2026-12-15): the first one called locks the run. */
+export type RunFamily = 'web' | 'personal';
+
+/** What the model reads for a records call in a run locked to the web. */
+export const WEB_LOCKED_REPLY = "This run has browsed the web, so it can't read your records in the same run.";
+/** What the model reads for a web call in a run locked to the person's records. */
+export const PERSONAL_LOCKED_REPLY = "This run has read your records, so it can't browse the web in the same run.";
+
+/**
+ * A tool's family: `browse` and `web_read` are the web; any other read outside `BROWSE_SAFE_TOOLS` is the person's own
+ * records (an allowlist, so a read added later is locked out of a web run until listed); drafts, `finish`, an unknown
+ * name and the neutral reads are neither.
+ */
+export function familyOf(name: string, mark: 'read' | 'draft' | null): RunFamily | null {
+  if (name === BROWSE_TOOL || WEB_TOOL_NAMES.includes(name)) return 'web';
+  if (mark !== 'read' || name === FINISH_TOOL || name === CODE_TOOL || BROWSE_SAFE_TOOLS.includes(name)) return null;
+  return 'personal';
+}
 
 /** `web_read`'s result as a model reads it: the page's 12,000 characters with the frame's lines and the card around them. */
 export const WEB_RESULT_MAX_CHARS = WEB_READ_TEXT_MAX_CHARS + 2_000;
@@ -210,6 +232,7 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
       : 'Reply in the language of the instruction.',
     capabilityLine(tools),
     ...(offersBrowse(tools) ? [BROWSE_RULES] : []),
+    ...((offersBrowse(tools) || offersWeb(tools)) && tools.some((t) => familyOf(t.name, 'read') === 'personal') ? [BROWSE_LOCK_RULE] : []),
     ...(offersWeb(tools) ? [WEB_RULES] : []),
   ].join('\n');
 }
@@ -233,8 +256,8 @@ export interface AgentTools {
   code?: AgentCodeTool;
   /**
    * `browse` for this run (workspace decision 0136), present only when the executor's gate let the run browse
-   * (`COMPUTER_USE` "on", the plan, the bot's opt-in, a browser model); never offered to a Gemma model, and never with
-   * Code Mode.
+   * (`COMPUTER_USE` "on", the plan's `computerUse`, a browser model); never offered to a Gemma model, and never with
+   * Code Mode. A run offered it is under the family lock (`familyOf`).
    */
   browse?: AgentBrowseTool;
 }
@@ -250,7 +273,10 @@ export interface AgentCodeTool {
 
 export interface AgentRunDeps {
   inference: Pick<Inference, 'run' | 'model'>;
-  /** The op each step runs on: `agent-run` (default), `agent-browse` for a browsing run, or `chat-tool` for the chat's tool step. */
+  /**
+   * The op each step runs on: `agent-run` (default; a run that may browse too, since 2026-12-15), `chat-tool` for the
+   * chat's tool step; `agent-browse` is kept for callers that pin it, the executor no longer runs on it.
+   */
   op?: 'agent-run' | 'agent-browse' | 'chat-tool';
   /** The op's variant model (`chat-tool`'s `ordinary`: Gemma, never Code Mode). */
   variant?: InferenceVariant;
@@ -261,7 +287,7 @@ export interface AgentRunDeps {
    * Reserves the next step before its model call (`meter.ts` `RunMeter.reserveStep`): what the run has spent so far
    * and the step's estimated input. Absent, later steps are not reserved (the first step's reservation still is).
    */
-  reserveStep?(spentMicroUsd: number, inputTokens: number): Promise<{ ok: true } | MeterRefusal>;
+  reserveStep?(spentMicroUsd: number, inputTokens: number, maxTokens: number): Promise<{ ok: true } | MeterRefusal>;
   /** True once the person stopped the run (`AgentDO.stop`): it ends `cancelled` before its next step. */
   stopped?(): boolean;
 }
@@ -455,14 +481,18 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   const variant = deps.variant;
   const model = await (variant ? deps.inference.model(op, variant) : deps.inference.model(op));
   // Code Mode (0134 rule 4): one function, `cofferdam_code`, in place of the direct reads; never for a Gemma model.
-  // A browsing run (0136): never on Gemma (C1.5), never with Code Mode (C7.2), and with only the allowlisted reads beside it (C3.4).
+  // A run that may browse (0136): never on Gemma (C1.5), never with Code Mode (C7.2), every read beside it under the lock.
   const browse = deps.tools.browse && !isGemmaModel(model) ? deps.tools.browse : null;
   const code = deps.tools.code && !isGemmaModel(model) && !browse ? deps.tools.code : null;
+  // The family lock (question 18, ruled 2026-12-15): a run offered browse or `web_read` (a page is web content either
+  // way), or a `resume` run, whose paid response is web content and so starts locked to the web.
+  const locking = browse != null || input.resume != null || deps.tools.list().some((t) => t.name === 'web_read');
+  let family: RunFamily | null = input.resume ? 'web' : null;
   const offered = code
     ? []
     : deps.tools
         .list()
-        .filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL && !(browse && !BROWSE_WITH_PERSONAL_DATA && !BROWSE_RUN_SAFE_TOOLS.includes(t.name)));
+        .filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL && !(family === 'web' && familyOf(t.name, t.mark) === 'personal'));
   const offeredNames = new Set(offered.map((t) => t.name));
   const listedNames = new Set(deps.tools.list().map((t) => t.name));
   const usage: AgentRunUsage = acc ?? { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
@@ -471,7 +501,10 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   const loop = new LoopGuard();
   const budget = browse ? new TurnBudget(browseBudgetLimits(browse.secondsPerRun)) : new TurnBudget();
   budget.start(deps.now());
-  const stepCap = browse ? browse.stepCap : input.stepCap;
+  // A run's own step cap until it browses; then the plan's browse cap, and each step writes and reserves as a browse step.
+  let stepCap = input.stepCap;
+  let hasBrowsed = false;
+  const maxTokens = () => (hasBrowsed ? Math.max(AGENT_BROWSE_MAX_TOKENS, input.maxTokens ?? AGENT_MAX_TOKENS) : (input.maxTokens ?? AGENT_MAX_TOKENS));
   const asks: RunAsk[] = [];
   const cards: Record<string, unknown>[] = [];
   const tally = { ok: 0, failed: 0, refused: 0 };
@@ -488,7 +521,12 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       : [{ role: 'user', content: input.resume ? `${input.instruction}\n\n${paidResponseText(input.resume.host, input.resume.text)}` : input.instruction }]),
   ];
   let made = 0;
-  const finish = (text: string, status: RunStatus, reason: RunReason | null = null) => ({
+  const finish = (text: string, status: RunStatus, reason: RunReason | null = null) => {
+    // Which family locked the run, once at its end: the family alone, never a tool's arguments.
+    if (locking) deps.log({ event: 'agent_run_family', family });
+    return finishCard(text, status, reason);
+  };
+  const finishCard = (text: string, status: RunStatus, reason: RunReason | null) => ({
     card: buildRunCard({ agentId: input.agentId, title: input.name, text, status, reason, asks, cards, trigger: input.trigger, at: deps.now() }),
     usage,
     text,
@@ -515,7 +553,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     const toolsOff =
       nudge?.kind === 'stop' || (input.answerLast === true && step === stepCap - 1) || (input.maxCalls != null && made >= input.maxCalls);
     if (step > 0 && deps.reserveStep) {
-      const held = await deps.reserveStep(usage.microUsd ?? 0, estimateInputTokens(messages, toolsOff ? [] : defs));
+      const held = await deps.reserveStep(usage.microUsd ?? 0, estimateInputTokens(messages, toolsOff ? [] : defs), maxTokens());
       if (!held.ok) {
         const reason: RunReason = held.error === 'fair_use_cap' || held.error === 'ai_budget_reached' ? held.error : 'model_failed';
         return finish(lastSaid(), reason === 'model_failed' ? 'failed' : 'skipped', reason);
@@ -524,7 +562,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     const body = {
       messages,
       ...(toolsOff ? {} : { tools: defs }),
-      max_completion_tokens: input.maxTokens ?? AGENT_MAX_TOKENS,
+      max_completion_tokens: maxTokens(),
       ...(input.params ?? { reasoning_effort: 'low' }),
     };
     let res: unknown;
@@ -573,6 +611,13 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       made += 1;
       const looping = loop.check(call.name, call.args);
       if (looping) return { call, run: false, reply: looping };
+      // The family lock, in the model's order, so a step that mixes the two runs only the first family it named.
+      const fam = locking ? familyOf(call.name, call.name === BROWSE_TOOL ? null : deps.tools.markOf(call.name)) : null;
+      if (fam && family && fam !== family) {
+        tally.refused += 1;
+        deps.log({ event: 'agent_tool', tool: deps.tools.markOf(call.name) || call.name === BROWSE_TOOL ? call.name : 'unknown', policy: 'block', outcome: 'family_locked' });
+        return { call, run: false, reply: family === 'web' ? WEB_LOCKED_REPLY : PERSONAL_LOCKED_REPLY };
+      }
       // One code run counts as one call of the step; its inner calls are the run budget's. One run a step at most.
       if (code && call.name === CODE_TOOL) {
         if (codeRuns >= MAX_CODE_RUNS_PER_STEP) {
@@ -589,12 +634,20 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
           return { call, run: false, reply: `Refused: one ${BROWSE_TOOL} action per step. Read the page it returns before the next action.` };
         }
         browseCalls += 1;
+        family = 'web';
+        if (!hasBrowsed) {
+          hasBrowsed = true;
+          stepCap = Math.max(stepCap, browse.stepCap);
+        }
         return { call, run: true, policy: 'allow' };
       }
       const mark = deps.tools.markOf(call.name);
       // Offered: a read the model was given; a draft the gateway lists for the agent's session (it becomes an ask).
       const policy = decide({ mark, background: input.background, offered: mark === 'read' ? offeredNames.has(call.name) : listedNames.has(call.name) });
-      if (policy === 'allow') return { call, run: true, policy };
+      if (policy === 'allow') {
+        if (fam) family = fam;
+        return { call, run: true, policy };
+      }
       if (policy === 'ask' && !asks.some((a) => a.tool === call.name)) {
         asks.push({ tool: call.name, title: deps.tools.titleOf(call.name) ?? call.name });
       }

@@ -30,9 +30,12 @@
  *    the trial is over the routine switches off as the failures path does, with no run and no card; a hub that cannot
  *    be asked skips the run (Free fails closed). A missed or busy skip takes none, and Run now never consults it.
  *  - A task the person asks in the chat (`startTask`, the founder, 2026-12-15) is accepted at once, sealed and run by
- *    the object's alarm (`runTask`) as a `manual` run whose instruction is the brief plus "The person asked in the chat:"
- *    and the task; it claims the agent from its acceptance, may browse though the bot's opt-in is off, and is never
- *    offered the person's own reads (`ExecuteInput.chatTask`). Its card is recorded with the bot's results, a meter
+ *    the object's alarm (`runTask`) as a `manual` run whose instruction is one role line from the bot's name plus "The
+ *    person asked in the chat:" and the task, never the bot's brief (`chatTaskInstruction`); it claims the agent from
+ *    its acceptance, may browse as every run may, and is never offered the person's own reads (`ExecuteInput.chatTask`).
+ *  - Every run may browse (the founder, 2026-12-15, replacing the per-bot opt-in of decision 0136 C3.1 and C2.6): the
+ *    executor alone gates it (the flag, the plan's `computerUse`, the model); the row's `browse_on` and
+ *    `browse_routines` columns stay, unread. Its card is recorded with the bot's results, a meter
  *    refusal's included.
  *  - The run's input carries the person's locale and IANA zone, kept with the agent as the phone sent them on create
  *    or update (sealed, like the instruction), for the system prompt's "today" and the tools' days; without a kept
@@ -63,8 +66,17 @@ export const RUN_LEASE_MS = 10 * 60_000;
 
 /** The most of a chat's task a run reads (the chat's own message cap). */
 export const CHAT_TASK_MAX_CHARS = 4_000;
-/** How a chat's task joins the bot's brief (the founder, 2026-12-15). */
+/** How a chat's task is put to the run (the founder, 2026-12-15). */
 export const CHAT_TASK_LEAD = 'The person asked in the chat:';
+
+/**
+ * A chat's task's instruction (the founder, 2026-12-15, after the live test where Coffy answered its money brief beside
+ * the request): one line of role from the bot's name, then the person's request alone. Never the bot's brief or its
+ * routine's instruction.
+ */
+export function chatTaskInstruction(name: string, task: string): string {
+  return `You are ${name}, running one task the person asked for in the chat; do only that task.\n\n${CHAT_TASK_LEAD} ${task}`;
+}
 
 /** What `startTask` answers: accepted (the run waits for the object's alarm), or why not. */
 export type StartTaskResult = 'started' | 'identifier' | 'empty' | CoreError;
@@ -82,17 +94,12 @@ export interface ExecuteInput {
   zone?: string | null;
   /** The person's locale, when known (the answer's language when the instruction leaves it open). */
   locale?: string | null;
-  /**
-   * Present only when the person turned computer use on for this bot (workspace decision 0136 C3.1): whether its routines
-   * may browse too (C2.6). The executor still asks the flag, the plan and the model (`browseAllowed`).
-   */
-  browse?: { routines: boolean };
   /** A `resume` run's paid response, redacted (decision 0136 C6.5); only with trigger `resume`. */
   resume?: { host: string; text: string };
   /**
-   * A run the person started from the chat (`AgentCore.startTask`): it may browse though the bot's own opt-in is off
-   * (the person's ask is the consent; the flag, the plan and the model still gate), and it is never offered the person's
-   * own reads, browsing or not (C3.4).
+   * A run the person started from the chat (`AgentCore.startTask`): its instruction is the request alone
+   * (`chatTaskInstruction`), it may browse as every run may (the flag, the plan and the model gate, `browseAllowed`),
+   * and it is never offered the person's own reads, browsing or not (`execute.ts` `chatTaskTools`).
    */
   chatTask?: true;
 }
@@ -149,11 +156,13 @@ export interface AgentView {
   createdAt: string;
   updatedAt: string;
   lastRunAt: string | null;
-  /** Present only once the person turned computer use on for the bot (decision 0136 C3.1); absent is off. */
-  computerUse?: ComputerUseOptIn;
 }
 
-/** The per-bot computer-use opt-in (decision 0136 C3.1, C2.6). */
+/**
+ * The per-bot computer-use opt-in of decision 0136 C3.1 and C2.6, retired by the founder's ruling of 2026-12-15: every
+ * run of a bot may browse while the flag is on and the plan has `computerUse`. `PATCH /v1/agents/:id` still accepts
+ * `computerUse` (validated, then ignored) so older apps keep working; the view no longer carries it.
+ */
 export interface ComputerUseOptIn {
   on: boolean;
   /** Its routines browse too (read-only); only with `on`. */
@@ -191,8 +200,6 @@ export interface UpdateInput {
   stepCap?: number;
   /** null forgets both. */
   place?: AgentPlace | null;
-  /** Computer use for this bot (decision 0136 C3.1); the route takes it only while `COMPUTER_USE` is "on". */
-  computerUse?: ComputerUseOptIn;
 }
 
 const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
@@ -309,7 +316,6 @@ export class AgentCore {
       createdAt: iso(row.createdAt)!,
       updatedAt: iso(row.updatedAt)!,
       lastRunAt: iso(row.lastRunAt),
-      ...(row.browseOn || row.browseRoutines ? { computerUse: { on: row.browseOn === true, routines: row.browseOn === true && row.browseRoutines === true } } : {}),
     };
   }
 
@@ -365,10 +371,6 @@ export class AgentCore {
     if (patch.push !== undefined) next.push = patch.push;
     if (patch.stepCap !== undefined) next.stepCap = patch.stepCap;
     if (patch.place !== undefined) next.placeSealed = await this.sealPlace(key, patch.place);
-    if (patch.computerUse !== undefined) {
-      next.browseOn = patch.computerUse.on;
-      next.browseRoutines = patch.computerUse.on && patch.computerUse.routines;
-    }
     if (patch.routine !== undefined) {
       next.routine = patch.routine ? JSON.stringify(patch.routine) : null;
       // A routine turned on again starts its count of failures afresh.
@@ -446,17 +448,15 @@ export class AgentCore {
     try {
       const place = await this.openPlace(key, row);
       const zone = place.zone ?? routineOf(row)?.zone ?? null;
-      const brief = await effectiveInstruction(row, instruction);
       const out = await this.deps.execute({
         agentId: row.id,
         name,
-        instruction: chat ? `${brief}\n\n${CHAT_TASK_LEAD} ${chat.task}` : brief,
+        instruction: chat ? chatTaskInstruction(name, chat.task) : await effectiveInstruction(row, instruction),
         background,
         stepCap: row.stepCap,
         trigger,
         zone,
         locale: place.locale,
-        ...(row.browseOn || chat ? { browse: { routines: row.browseRoutines === true } } : {}),
         ...(chat ? { chatTask: true as const } : {}),
         ...(trigger === 'resume' && resume ? { resume } : {}),
       });

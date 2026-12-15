@@ -28,7 +28,7 @@ import { createChatRoutes, startChatBrowse } from '../src/routes/chat.js';
 import { AgentDO } from '../src/services/agents/agentDO.js';
 import type { AgentPort, AgentPorts, HubPort } from '../src/routes/agents.js';
 import { buildRunCard } from '../src/services/agents/card.js';
-import { AgentCore, CHAT_TASK_LEAD, RUN_LEASE_MS, type ExecuteInput } from '../src/services/agents/core.js';
+import { AgentCore, CHAT_TASK_LEAD, chatTaskInstruction, RUN_LEASE_MS, type ExecuteInput } from '../src/services/agents/core.js';
 import { agentKey } from '../src/services/agents/seal.js';
 import { migrateAgentTables, readAgentRow, readChatTask, type AgentSql } from '../src/services/agents/store.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
@@ -454,8 +454,13 @@ describe('AgentCore: a chat’s task', () => {
     expect(await w.core.runTask()).toBe('ran');
     expect(w.runs).toHaveLength(1);
     const run = w.runs[0]!;
-    expect(run).toMatchObject({ trigger: 'manual', background: false, chatTask: true, browse: { routines: false } });
-    expect(run.instruction).toBe(`Help me with my day.\n\n${CHAT_TASK_LEAD} ${ASK}`);
+    expect(run).toMatchObject({ trigger: 'manual', background: false, chatTask: true });
+    expect(run).not.toHaveProperty('browse');
+    // The request alone, under one role line from the bot's name: never the bot's brief (the live test of 2026-12-15).
+    expect(run.instruction).toBe(chatTaskInstruction(run.name, ASK));
+    expect(run.instruction).toContain(`${CHAT_TASK_LEAD} ${ASK}`);
+    expect(run.instruction).not.toContain('Help me with my day.');
+    expect(run.instruction.split('\n')[0]).toBe(`You are ${run.name}, running one task the person asked for in the chat; do only that task.`);
     expect(readAgentRow(w.sql)!.runningSince).toBeNull();
     expect(w.core.hasTask()).toBe(false);
     const results = await w.core.results();
@@ -463,16 +468,14 @@ describe('AgentCore: a chat’s task', () => {
     for (const l of w.logs) expect(JSON.stringify(l)).not.toMatch(/Museu|opening/);
   });
 
-  it('passes browse with the bot’s own opt-in off (the person’s ask is the consent)', async () => {
+  it('marks only the chat’s task as one; an ordinary Run now keeps the brief', async () => {
     const w = await makeCore();
-    expect(readAgentRow(w.sql)!.browseOn).toBe(false);
     await w.core.startTask(ASK);
     await w.core.runTask();
-    expect(w.runs[0]!.browse).toEqual({ routines: false });
-    // An ordinary Run now of the same bot still does not browse.
+    expect(w.runs[0]!.chatTask).toBe(true);
     await w.core.run('manual');
-    expect(w.runs[1]).not.toHaveProperty('browse');
     expect(w.runs[1]).not.toHaveProperty('chatTask');
+    expect(w.runs[1]!.instruction).toBe('Help me with my day.');
   });
 
   it('refuses an identifier and an empty task, and drops a task whose claim lapsed', async () => {

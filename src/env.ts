@@ -877,7 +877,10 @@ export interface Env {
   AGENT_KEY?: string;
   /** One step of an agent's run (`services/agents/run.ts`); unset, DeepSeek V4.1 Flash, today's Thinking model. */
   AGENT_RUN_MODEL?: string;
-  /** The pin of `agent-browse` (workspace decision 0136 C1.1); a model outside `BROWSE_MODELS` turns browsing off. */
+  /**
+   * The pin of `agent-browse` (workspace decision 0136 C1.1). Runs that may browse run on `agent-run` since 2026-12-15;
+   * this pin is the switch: a model outside `BROWSE_MODELS` here (or on `agent-run`) turns browsing off.
+   */
   AGENT_BROWSE_MODEL?: string;
 
   // ── Code Mode (workspace decision 0134 rule 4; src/codemode/) ──

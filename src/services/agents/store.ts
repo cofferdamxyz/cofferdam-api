@@ -306,9 +306,12 @@ export interface AgentRow {
    * for an agent made before it was kept (`core.ts` `followedLang`).
    */
   templateBase?: string | null;
-  /** Computer use turned on for this bot by the person (decision 0136 C3.1); absent or false, off. */
+  /**
+   * The retired per-bot opt-in (decision 0136 C3.1), kept in the row and never read for a run since the founder's
+   * ruling of 2026-12-15 (every run may browse; `core.ts`). Nothing writes it any more.
+   */
   browseOn?: boolean;
-  /** And for its routines (C2.6, question 19: `ROUTINES_BROWSE_BY_DEFAULT`, off); read only with `browseOn`. */
+  /** The retired routines opt-in (C2.6); as `browseOn`. */
   browseRoutines?: boolean;
 }
 

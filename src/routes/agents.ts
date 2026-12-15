@@ -17,9 +17,11 @@
  *   GET    /v1/agents/:id/results?account=0x…     the last 20 cards, newest first
  *   POST   /v1/agents/:id/stop                    { account }: stop the running run (`cancelled`), closing its browser
  *
- * Computer use (workspace decision 0136 C2.4 and C3.1, proposed): only while `COMPUTER_USE` is exactly "on", `PATCH`
- * also takes `computerUse: { on, routines }` (the per-bot opt-in, off by default; `routines` only with `on`) and
- * `/stop` exists. With the flag off `computerUse` is an unknown key (`400`) and `/stop` a `404`, as before.
+ * Computer use (workspace decision 0136 C2.4, proposed): only while `COMPUTER_USE` is exactly "on", `/stop` exists and
+ * `PATCH` accepts `computerUse: { on, routines }`, read strictly and then ignored: the per-bot opt-in (C3.1, C2.6) is
+ * retired (the founder, 2026-12-15; every run may browse while the flag and the plan allow), and the key stays only so
+ * older apps that still send it are not refused. The agent view no longer carries it. With the flag off `computerUse`
+ * is an unknown key (`400`) and `/stop` a `404`, as before.
  *
  * x402 payments (workspace decision 0136 rules 2 to 6 and C6, proposed; build step 7). Every route below answers
  * `404 not_found` unless `X402_PAYMENTS` is exactly "on", before the body is read, and otherwise passes the same gate
@@ -288,6 +290,7 @@ function placeInput(b: Record<string, unknown>, kept: AgentPlace | null): AgentP
   };
 }
 
+/** The retired opt-in as an older app sends it: validated, so a malformed body is still a `400`, then dropped. */
 function computerUseInput(v: unknown): ComputerUseOptIn {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new BadRequest('computerUse must be an object');
   const o = v as Record<string, unknown>;
@@ -523,10 +526,11 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     if (agent instanceof Response) return agent;
     const patch: UpdateInput = {};
     try {
-      // The opt-in is a key only while computer use is on (decision 0136 C8): off, it is unknown, as before.
+      // The retired opt-in is a key only while computer use is on (decision 0136 C8): off, it is unknown, as before; on,
+      // it is read and ignored (the founder, 2026-12-15: no per-bot setting).
       const computerUse = flagOn(c.env.COMPUTER_USE);
       strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push', 'locale', 'zone', ...(computerUse ? ['computerUse'] : [])]);
-      if (computerUse && body.computerUse !== undefined) patch.computerUse = computerUseInput(body.computerUse);
+      if (computerUse && body.computerUse !== undefined) computerUseInput(body.computerUse);
       if (body.name !== undefined) patch.name = text(body.name, 'name', NAME_MAX_CHARS);
       if (body.instruction !== undefined) patch.instruction = text(body.instruction, 'instruction', INSTRUCTION_MAX_CHARS);
       if (body.routine !== undefined) patch.routine = routineInput(body.routine, g.plan, deps.now());
