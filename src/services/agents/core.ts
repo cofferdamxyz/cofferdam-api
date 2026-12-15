@@ -118,6 +118,13 @@ export interface AgentCoreDeps {
   /** The sealing key, or the key ring when `AGENT_KEY` holds several (`seal.ts`). */
   key: SealKey | null;
   now(): number;
+  /**
+   * When this incarnation of the object began (the DO's constructor). A run lease taken before it is stale: a reset
+   * (a deploy, Cloudflare's runtime update, an exceeded limit) kills every run in memory, and a dead run's lease must
+   * not hold the agent busy for the rest of its ten minutes (the founder's stuck routine, 2026-12-15). Absent, every
+   * lease counts until it lapses, as before.
+   */
+  bornAt?: number;
   setAlarm(at: number | null): Promise<void>;
   /** Meter, run and settle one run; throws when the run itself failed. */
   execute(input: ExecuteInput): Promise<ExecuteResult>;
@@ -288,6 +295,20 @@ export class AgentCore {
   }
 
   /** The next run of an enabled routine after `after`, or null. */
+  /** Whether a run holds the agent: a lease under ten minutes old, taken in this incarnation (`bornAt`). */
+  leaseHeld(row: { runningSince: number | null }, now: number): boolean {
+    if (row.runningSince == null || now - row.runningSince >= RUN_LEASE_MS) return false;
+    return this.deps.bornAt == null || row.runningSince >= this.deps.bornAt;
+  }
+
+  /** Clears a lease no run in this incarnation holds; true when one was cleared. */
+  clearStaleLease(): boolean {
+    const row = readAgentRow(this.deps.sql);
+    if (!row || row.runningSince == null || this.leaseHeld(row, this.deps.now())) return false;
+    writeAgentRow(this.deps.sql, { ...row, runningSince: null });
+    return true;
+  }
+
   private planNext(routine: Routine | null, after: number): number | null {
     if (!routine?.enabled) return null;
     return nextRun(parseCron(routine.cron), routine.zone, after);
@@ -312,7 +333,7 @@ export class AgentCore {
       failures: row.failures,
       stepCap: row.stepCap,
       pushOn: row.push != null,
-      running: row.runningSince != null && now - row.runningSince < RUN_LEASE_MS,
+      running: this.leaseHeld(row, now),
       createdAt: iso(row.createdAt)!,
       updatedAt: iso(row.updatedAt)!,
       lastRunAt: iso(row.lastRunAt),
@@ -432,7 +453,7 @@ export class AgentCore {
     const now = this.deps.now();
     // A chat's task holds the agent from its acceptance (`startTask`); its own claim is not another run.
     const claimed = chat != null && row.runningSince === chat.claimedAt;
-    if (row.runningSince != null && now - row.runningSince < RUN_LEASE_MS && !claimed) return 'busy';
+    if (this.leaseHeld(row, now) && !claimed) return 'busy';
     const background = trigger === 'routine';
     const [name, instruction] = await Promise.all([open(key, row.nameSealed, this.ctx('name')), open(key, row.instructionSealed, this.ctx('instruction'))]);
     if (name == null || instruction == null) {
@@ -509,7 +530,7 @@ export class AgentCore {
     const row = readAgentRow(this.deps.sql);
     if (!row) return 'not_found';
     const now = this.deps.now();
-    if ((row.runningSince != null && now - row.runningSince < RUN_LEASE_MS) || readChatTask(this.deps.sql)) return 'busy';
+    if (this.leaseHeld(row, now) || readChatTask(this.deps.sql)) return 'busy';
     const text = task.trim().slice(0, CHAT_TASK_MAX_CHARS);
     if (!text) return 'empty';
     if (findIdentifier(text) !== null) return 'identifier';
@@ -598,7 +619,7 @@ export class AgentCore {
     let trialOver = false;
     if (alarmDecision(row.nextRunAt, now) === 'missed') {
       await skipped('missed');
-    } else if (row.runningSince != null && now - row.runningSince < RUN_LEASE_MS) {
+    } else if (this.leaseHeld(row, now)) {
       // Run now is going: this run is not made, and not caught up; the person sees why. Seen before the trial is asked,
       // so a busy skip takes no trial run.
       await skipped('busy');

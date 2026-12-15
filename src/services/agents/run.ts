@@ -237,6 +237,19 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
   ].join('\n');
 }
 
+/** A run opens one URL at most this often. */
+export const MAX_OPENS_PER_URL = 2;
+export const REOPEN_REPLY =
+  'Refused: this run already opened that page twice and has its text. Answer now from the pages you read; do not open them again.';
+
+/** The URL a browse `open` asks for, normalised (no fragment, no trailing slash), or null for any other action. */
+export function openedUrlOf(args: unknown): string | null {
+  if (!args || typeof args !== 'object') return null;
+  const a = args as { action?: unknown; url?: unknown };
+  if (a.action !== 'open' || typeof a.url !== 'string') return null;
+  return a.url.trim().replace(/#.*$/, '').replace(/\/+$/, '').toLowerCase();
+}
+
 /**
  * Adds a tool's card to the run's: every `web_sources` card joins the first one (up to the card's own limit), since
  * the run card keeps only a few cards and each source must stay citable (the founder, 2026-12-15).
@@ -530,6 +543,8 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   /** The browse results still whole in `messages`, oldest first, each with the line it collapses to (C5.4). */
   const observations: { index: number; line: string }[] = [];
   let browseSteps = 0;
+  /** How often this run opened each URL (`MAX_OPENS_PER_URL`). */
+  const opened = new Map<string, number>();
   const messages: Msg[] = [
     { role: 'system', content: input.system ? input.system(capabilities) : agentSystem(input, deps.now(), capabilities) },
     ...(input.conversation?.length
@@ -709,6 +724,16 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
         browsed.set(i, null);
         continue;
       }
+      // A page opened twice already is not opened again: the model has its text, and alternating between two pages
+      // (A, B, A, B) passes the loop guard while it burns the run's steps and seconds (the founder's routine, 2026-12-15).
+      const openUrl = openedUrlOf(p.call.args);
+      if (openUrl && (opened.get(openUrl) ?? 0) >= MAX_OPENS_PER_URL) {
+        tally.refused += 1;
+        deps.log({ event: 'agent_tool', tool: BROWSE_TOOL, policy: 'allow', outcome: 'reopen_refused' });
+        browsed.set(i, { text: REOPEN_REPLY, line: null, outcome: 'reopen_refused' });
+        continue;
+      }
+      if (openUrl) opened.set(openUrl, (opened.get(openUrl) ?? 0) + 1);
       const r = await browse.step(p.call.args);
       if (!r.ok) {
         if (r.error === 'unavailable') tally.failed += 1;

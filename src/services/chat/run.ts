@@ -60,6 +60,7 @@ import {
   asksToShow,
   CHAT_ACTIONS,
   decideRoute,
+  namesSite,
   jobQuestions,
   readJob,
   ROUTER_THRESHOLDS,
@@ -305,8 +306,16 @@ export function agentBrief(instruction: string | null | undefined): string | nul
   return t;
 }
 
-export function answerSystem(profile?: string | null, language?: ChatLanguage | null, context?: string | null, brief?: string | null): string {
-  const facts = `${SYSTEM_PROMPT}\n\n${PRODUCT_FACTS}`;
+/**
+ * The answer model's line while the chat can use the web (`COMPUTER_USE` or `WEB_READ` on): a turn the router did not
+ * send to the web is still one the chat could serve, so the model never says it cannot browse ("I can't open links or
+ * browse websites", a news bot's answer to "Hi", 2026-12-15).
+ */
+export const WEB_ANSWER_RULE =
+  'This chat can read public web pages and browse sites for the person. When they want something from the web, say you can do it and ask which site or link, or tell them to ask for it directly (for example "Open news.ycombinator.com and give me the top stories"). Never say you cannot open links or browse.';
+
+export function answerSystem(profile?: string | null, language?: ChatLanguage | null, context?: string | null, brief?: string | null, web = false): string {
+  const facts = `${SYSTEM_PROMPT}\n\n${PRODUCT_FACTS}${web ? `\n\n${WEB_ANSWER_RULE}` : ''}`;
   const helped = context ? `${facts}\n\n${HELP_RULE}\n\n${context}` : facts;
   const base = brief ? `${helped}\n\n${BRIEF_RULE}\n\n${brief}` : helped;
   return profile ? `${base}\n\n${PROFILE_RULE}\n\n${profile}\n\n${profileClose(language)}` : base;
@@ -854,7 +863,7 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
   const { inference, messages } = opts;
   const latest = messages[messages.length - 1]!.text;
   const brief = agentBrief(opts.brief);
-  const system = answerSystem(opts.profile, opts.language, opts.context, brief);
+  const system = answerSystem(opts.profile, opts.language, opts.context, brief, opts.web != null);
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
   const started = Date.now();
@@ -1098,6 +1107,7 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
             hireFloor: opts.hireFloor,
             lookup: opts.tools != null,
             web: opts.web != null,
+            namesSite: namesSite(messages[messages.length - 1]!.text),
             // A request to see the schedule or the payments opens the screen; a question about them is a lookup.
             show: opts.tools != null && asksToShow(messages[messages.length - 1]!.text),
           });

@@ -249,6 +249,14 @@ const ACT_VERBS: ReadonlySet<string> = new Set([
 ]);
 const ACT_PHRASES = /\b(?:log in|sign in|sign up|check out|fill (?:in|out)|look for|search for|faz login|fazer login|inicia sesion|iniciar sesion)\b/;
 
+/** A bare domain in a message ("news.ycombinator.com", "theverge.com/tech"): a site named without a link. */
+const DOMAIN = /\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.(?:[a-z]{2,24})\b(?![@.])/i;
+
+/** Whether the message names a site: an https link or a bare domain. Read in code. */
+export function namesSite(text: string): boolean {
+  return publicLinks(text).length > 0 || DOMAIN.test(text.replace(/\S+@\S+/g, ' '));
+}
+
 /**
  * Whether the latest message names one or more public `https` links and only asks to read them (read, summarise, what
  * it says, the opening hours on it): a `web` turn the chat answers inline with `web_read`. Read in code, never by a
@@ -345,6 +353,12 @@ export const ROUTER_THRESHOLDS = {
   lookup: 0.6,
   /** The web check's score at or above which a turn is `web` (when `COMPUTER_USE` or `WEB_READ` is on); a starting point, not yet measured. */
   web: 0.6,
+  /**
+   * The web check's floor for a message that names no site (no link, no domain): "waiting" in a news bot's thread scored
+   * 0.62 and started a browser for nothing, while asks such as "what's new on Hacker News?" scored 0.88 and up (the
+   * founder's walk-through, 2026-12-15).
+   */
+  webNoSite: 0.8,
 } as const;
 
 /**
@@ -463,7 +477,7 @@ export function decideRoute(
   answers: unknown,
   thresholds = ROUTER_THRESHOLDS,
   actions: ChatActionDef[] = CHAT_ACTIONS,
-  opts: { hireFloor?: number | null; lookup?: boolean; show?: boolean; web?: boolean } = {},
+  opts: { hireFloor?: number | null; lookup?: boolean; show?: boolean; web?: boolean; namesSite?: boolean } = {},
 ): RouteDecision {
   const a = (answers && typeof answers === 'object' ? answers : {}) as Record<string, ClefChoice & ClefNoul & ClefScore>;
   const lang = a.language?.choice;
@@ -492,7 +506,8 @@ export function decideRoute(
   if (opts.web) {
     const web = Number(a.web?.noul ?? 0);
     const actionWins = id != null && id !== 'none' && actionP >= thresholds.action;
-    if (Number.isFinite(web) && web >= thresholds.web && !actionWins) return { ...none, route: 'web', confidence: web };
+    const floor = opts.namesSite === false ? Math.max(thresholds.web, thresholds.webNoSite) : thresholds.web;
+    if (Number.isFinite(web) && web >= floor && !actionWins) return { ...none, route: 'web', confidence: web };
   }
   // The lookup check, when asked: the person's own records answer the question, unless the action question chose
   // another screen at its floor (a payment or a message is never a lookup), or the schedule or the payments screen and

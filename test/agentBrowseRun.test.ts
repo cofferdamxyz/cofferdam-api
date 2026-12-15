@@ -39,7 +39,7 @@ import { createExecutor, envBrowseProvider, type BrowseProvider } from '../src/s
 import { browseBudgetLimits, STOP_AFTER_MS, TurnBudget, WRAP_UP_AFTER_MS } from '../src/services/agents/guards.js';
 import { BROWSER_METER_MODEL, BROWSER_MICRO_USD_PER_SECOND, browserDelta, createRunMeter, estimateStepMicroUsd, type ReservationPort } from '../src/services/agents/meter.js';
 import { AGENT_PLANS, planFor } from '../src/services/agents/plans.js';
-import { BROWSE_UNAVAILABLE_REPLY, capabilityLine, familyOf, PERSONAL_LOCKED_REPLY, runAgent, WEB_LOCKED_REPLY, type AgentTools } from '../src/services/agents/run.js';
+import { BROWSE_UNAVAILABLE_REPLY, capabilityLine, familyOf, PERSONAL_LOCKED_REPLY, REOPEN_REPLY, runAgent, WEB_LOCKED_REPLY, type AgentTools } from '../src/services/agents/run.js';
 import { agentKey } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
@@ -308,6 +308,25 @@ describe('the run loop with browse', () => {
     expect(out.card.status).toBe('done');
     expect(inference.seen).toHaveLength(2);
     expect(logs.filter((l) => l.event === 'agent_run_family')).toEqual([{ event: 'agent_run_family', family: 'web' }]);
+  });
+
+  it('refuses a third open of the same page (A, B, A, B, A loops), and the model answers', async () => {
+    const t = tools();
+    const b = fakeBrowse([page('a.example', 'A'), page('b.example', 'B')]);
+    const open = (u: string) => ({ calls: [{ name: 'browse', args: { action: 'open', url: u } }] });
+    const inference = fakeInference([
+      open('https://a.example/'),
+      open('https://b.example'),
+      open('https://a.example'),
+      open('https://b.example/'),
+      open('https://A.example/#top'),
+      { content: 'Done [[cite:a.example]]' },
+    ]);
+    const out = await runAgent(runDeps(inference, { ...t, browse: b }), { ...input(), stepCap: 8 });
+    expect(b.args).toHaveLength(4);
+    const msgs = inference.seen[5]!.body.messages as { role: string; name?: string; content: string }[];
+    expect(msgs.filter((m) => m.role === 'tool').at(-1)!.content).toBe(REOPEN_REPLY);
+    expect(out.card.status).toBe('done');
   });
 
   it('keeps each page the browser showed as a web source the reply may cite, and tells the model how to cite', async () => {

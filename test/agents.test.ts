@@ -40,10 +40,12 @@ import {
   listResults,
   migrateAgentTables,
   migrateHubTables,
+  readAgentRow,
   release,
   reserve,
   RESULTS_KEPT,
   setHubRoutine,
+  writeAgentRow,
   type AgentSql,
 } from '../src/services/agents/store.js';
 import type { ChatMonthUsage, ChatUsageDelta, ChatUsageStore } from '../src/services/chatUsageStore.js';
@@ -536,7 +538,7 @@ describe('the meter', () => {
 
 // ── One agent ────────────────────────────────────────────────────────────────
 
-async function makeCore(over: { execute?: (i: ExecuteInput) => Promise<ExecuteResult>; now?: () => number; key?: CryptoKey | null } = {}) {
+async function makeCore(over: { execute?: (i: ExecuteInput) => Promise<ExecuteResult>; now?: () => number; key?: CryptoKey | null; bornAt?: number } = {}) {
   const sql = sqlite();
   migrateAgentTables(sql);
   const alarms: (number | null)[] = [];
@@ -550,6 +552,7 @@ async function makeCore(over: { execute?: (i: ExecuteInput) => Promise<ExecuteRe
     objectName: `${ROOT}:a1`,
     key,
     now: over.now ?? (() => Date.UTC(2026, 11, 14, 12)),
+    ...(over.bornAt != null ? { bornAt: over.bornAt } : {}),
     setAlarm: async (at) => void alarms.push(at),
     execute:
       over.execute ??
@@ -577,6 +580,23 @@ describe('an agent', () => {
     expect(await (await makeCore({ key: null })).core.create({ id: 'a1', owner: ROOT, name: 'J', instruction: 'x', routine: null, stepCap: 3, push: null })).toBe(
       'agent_key_unprovisioned',
     );
+  });
+
+  it('treats a lease taken before this incarnation as a dead run: not busy, not running, and clearable (2026-12-15)', async () => {
+    const now = Date.UTC(2026, 11, 14, 12);
+    const first = await makeCore({ now: () => now });
+    await first.core.create({ id: 'a1', owner: ROOT, name: 'Jobs', instruction: 'x', routine: null, stepCap: 3, push: null });
+    const row = readAgentRow(first.sql)!;
+    writeAgentRow(first.sql, { ...row, runningSince: now - 60_000 });
+    // The same storage after a reset: the lease predates this incarnation.
+    const after = new AgentCore({ ...(first.core as unknown as { deps: ConstructorParameters<typeof AgentCore>[0] }).deps, bornAt: now - 1_000 });
+    expect(after.leaseHeld(readAgentRow(first.sql)!, now)).toBe(false);
+    expect(after.clearStaleLease()).toBe(true);
+    expect(readAgentRow(first.sql)!.runningSince).toBeNull();
+    // A lease taken in this incarnation still holds.
+    writeAgentRow(first.sql, { ...readAgentRow(first.sql)!, runningSince: now - 500 });
+    expect(after.leaseHeld(readAgentRow(first.sql)!, now)).toBe(true);
+    expect(await after.run('manual')).toBe('busy');
   });
 
   it('runs now, keeps the card sealed, and refuses a second run while one runs', async () => {

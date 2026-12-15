@@ -53,6 +53,8 @@ export const DISABLED_RETRY_MS = 15 * 60_000;
 export class AgentDO extends DurableObject<Env> {
   /** The running run's browser, while it has one (decision 0136 C2.2). */
   private liveBrowse: BrowseRun | null = null;
+  /** When this incarnation began: a run lease older than it belongs to a run a reset killed (`AgentCoreDeps.bornAt`). */
+  private readonly bornAt = Date.now();
   /** The person asked to stop the running run (C2.4). */
   private stopRequested = false;
 
@@ -206,6 +208,7 @@ export class AgentDO extends DurableObject<Env> {
       objectName: `${owner}:${id}`,
       key: keyP ? await keyP : null,
       now: () => Date.now(),
+      bornAt: this.bornAt,
       setAlarm: (at) => this.setAlarmAt(at),
       // The runtime's RpcTarget for Code Mode's dispatcher, read only when the op is on (0134 rule 4).
       execute: (input) =>
@@ -292,6 +295,13 @@ export class AgentDO extends DurableObject<Env> {
    */
   async stop(): Promise<'stopped' | 'idle'> {
     const row = readAgentRow(this.ctx.storage.sql);
+    // A lease left by a run a reset killed: nothing is running, so the stop clears it at once.
+    if (!this.liveBrowse && row?.runningSince != null && row.runningSince < this.bornAt) {
+      if ((await this.core()).clearStaleLease()) {
+        log({ event: 'agent_run_stop', browser: false, stale: true });
+        return 'stopped';
+      }
+    }
     const running = row?.runningSince != null && Date.now() - row.runningSince < RUN_LEASE_MS;
     if (!running && !this.liveBrowse) return 'idle';
     this.stopRequested = true;
