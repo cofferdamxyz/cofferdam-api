@@ -5,6 +5,13 @@
  * The executor `AgentDO` runs a run through (workspace decision 0133 rules 5 and 7): reserve on the meter, run the
  * agent through the inference seam with the plane's tool gateway behind the action policy, settle. Built from the
  * env inside the object; the tests build the same thing from fakes.
+ *
+ * A browsing run (workspace decision 0136 C10 step 5, proposed): only when the run's bot opted in
+ * (`ExecuteInput.browse`), the executor has a browse provider (`envBrowseProvider`: none unless `COMPUTER_USE` is "on")
+ * and `browseAllowed` passes (the flag, the plan's `computerUse`, the bot's opt-in, `agent-browse`'s model in
+ * `BROWSE_MODELS`, and for a routine the bot's routines opt-in). It then runs on `agent-browse`, reserves its first step
+ * at `AGENT_BROWSE_STEP_INPUT_TOKENS` and `AGENT_BROWSE_MAX_TOKENS`, gets `AgentTools.browse` (`BrowseRun`, which
+ * reserves the browser seconds before it opens one), and closes the browser and settles its seconds whatever happens.
  */
 
 import { getAddress } from 'viem';
@@ -21,7 +28,13 @@ import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } fr
 import { createInference, type Inference } from '../inference/index.js';
 import type { ExecuteInput, ExecuteResult } from './core.js';
 import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
+import { planFor, type AgentPlan } from './plans.js';
 import { runAgent, type AgentRunUsage, type AgentTools } from './run.js';
+import { AGENT_BROWSE_MAX_TOKENS, AGENT_BROWSE_STEP_INPUT_TOKENS, BrowseRun, PLANE_BROWSERS_AT_ONCE, type BrowseHandle, type BrowseSlots } from '../browse/agentBrowse.js';
+import { browseFlags, browserFor } from '../browse/browserEnv.js';
+import { BROWSE_MODELS, browseAllowed, flagOn } from '../browse/contract.js';
+import { dohResolver, PrivateHostCheck } from '../browse/privateHost.js';
+import type { PaymentCheck } from '../browse/executor.js';
 
 /**
  * The gateway's tools as an agent sees them (workspace decision 0134 rules 3, 4 and 5a): the session is the agent's own
@@ -91,6 +104,21 @@ export interface ExecutorDeps {
    * locale from the run's input (`ExecuteInput.zone`, `ExecuteInput.locale`, when the core passes them).
    */
   owner?: ToolOwner | null;
+  /** Browsing (decision 0136): null or absent, no run browses. */
+  browse?: BrowseProvider | null;
+  /** True once the person stopped the run (`AgentDO.stop`). */
+  stopped?: () => boolean;
+}
+
+/** What the executor needs to give a run a browser (decision 0136); built only while `COMPUTER_USE` is "on". */
+export interface BrowseProvider {
+  /** `COMPUTER_USE` as it is now. */
+  computerUse(): unknown;
+  plan: AgentPlan;
+  /** One run's browser, which reserves its seconds through `reserveSeconds` before it opens. */
+  forRun(runId: string, reserveSeconds: (seconds: number) => Promise<boolean>): BrowseRun;
+  /** Told when a run gets its browser and when the run ends (null), so the object can stop it. */
+  live?(run: BrowseRun | null): void;
 }
 
 /** One run: meter, run, settle. A missing seam is a refusal, never a run unmetered. */
@@ -109,21 +137,57 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
       log: deps.log,
     });
     if (deps.owner) Object.assign(deps.owner, runPlace(input));
-    const model = await deps.inference.model('agent-run');
+    let model = await deps.inference.model('agent-run');
+    // A browsing run only when every part of the gate passes (C7.2); otherwise exactly the run of before.
+    let browsing = false;
+    if (deps.browse && input.browse) {
+      const browseModel = await deps.inference.model('agent-browse');
+      browsing = browseAllowed({
+        computerUse: deps.browse.computerUse(),
+        planAllows: deps.browse.plan.computerUse,
+        botOptedIn: true,
+        modelDrivesBrowser: BROWSE_MODELS.has(browseModel),
+        background: input.background,
+        routinesMayBrowse: input.browse.routines,
+      });
+      if (browsing) model = browseModel;
+    }
     const id = crypto.randomUUID();
-    const reserved = await meter.reserve(id, model, input.stepCap);
+    const reserved = browsing
+      ? await meter.reserve(id, model, input.stepCap, { inputTokens: AGENT_BROWSE_STEP_INPUT_TOKENS, maxTokens: AGENT_BROWSE_MAX_TOKENS })
+      : await meter.reserve(id, model, input.stepCap);
     if (!reserved.ok) return { ok: false, refusal: reserved };
     // Ours, filled in place by the run, so the calls a run made before it threw are settled too.
     const usage: AgentRunUsage = { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
+    const browse = browsing && deps.browse ? deps.browse.forRun(id, async (seconds) => (await meter.reserveBrowser(id, seconds)).ok) : null;
+    if (browse) deps.browse?.live?.(browse);
+    let browserSeconds = 0;
     try {
       // Every step after the first is reserved before its model call; a refusal ends the run `skipped` (`run.ts`).
-      const reserveStep = (spentMicroUsd: number, inputTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens);
+      const reserveStep = browse
+        ? (spentMicroUsd: number, inputTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens, AGENT_BROWSE_MAX_TOKENS)
+        : (spentMicroUsd: number, inputTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens);
       // The last step always writes the report with the tools off, so a brief that needs every step for its reads
       // (Free's cap is 3) ends with an answer, never at `step_cap` (Coffy's run of 2026-12-15).
-      const out = await runAgent({ inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log, reserveStep }, { ...input, answerLast: true }, usage);
+      const out = browse
+        ? await runAgent(
+            { inference: deps.inference, op: 'agent-browse', tools: { ...deps.tools, browse }, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
+            { ...input, answerLast: true, maxTokens: AGENT_BROWSE_MAX_TOKENS },
+            usage,
+          )
+        : await runAgent(
+            { inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
+            { ...input, answerLast: true },
+            usage,
+          );
       return { ok: true, card: out.card };
     } finally {
-      await meter.settle(id, usage);
+      // The browser closes whenever the run ends, for any reason, and its seconds settle with the run (C2.2, C5.5).
+      if (browse) {
+        browserSeconds = (await browse.close()).seconds;
+        deps.browse?.live?.(null);
+      }
+      await meter.settle(id, usage, browserSeconds);
     }
   };
 }
@@ -140,6 +204,85 @@ export function envReservations(env: Env, owner: string): ReservationPort | null
 }
 
 /**
+ * The env's browse slots (C5.1, C5.2): the account's hub (browsers at once, the day's caps, the run's limits clamped to
+ * the day) and then the plane's (`PLANE_BROWSERS_AT_ONCE`, swept by its alarm for the kill switch); a refusal at the
+ * plane gives the account's slot back.
+ */
+export function envBrowseSlots(env: Env, owner: string, agent: string, plan: AgentPlan): BrowseSlots | null {
+  const ns = env.AGENT_HUB_DO;
+  if (!ns) return null;
+  const account = () => ns.getByName(owner.toLowerCase());
+  const plane = () => ns.getByName(GLOBAL_HUB_NAME);
+  return {
+    async acquire(runId, now, deadline) {
+      const a = await account().acquireBrowse({
+        runId,
+        agent,
+        now,
+        deadline,
+        max: plan.browsersAtOnce,
+        daily: { stepsPerDay: plan.browseStepsPerDay, secondsPerDay: plan.browseSecondsPerDay, steps: plan.browseStepCap, seconds: plan.browseSecondsPerRun },
+      });
+      if (!a.ok) return { ok: false, reason: a.reason === 'busy' ? 'account_busy' : 'daily_cap' };
+      const g = await plane().acquireBrowse({ runId, agent, now, deadline, max: PLANE_BROWSERS_AT_ONCE, daily: null }, true);
+      if (!g.ok) {
+        await account().releaseBrowse(runId, null, now);
+        return { ok: false, reason: 'plane_busy' };
+      }
+      return a;
+    },
+    async release(runId, used, now) {
+      await Promise.all([account().releaseBrowse(runId, used, now), plane().releaseBrowse(runId, null, now)]);
+    },
+  };
+}
+
+/** The env's browse provider: null unless `COMPUTER_USE` is exactly "on" and the hubs are bound, so the flag-off path builds nothing. */
+export function envBrowseProvider(
+  env: Env,
+  owner: string,
+  agentId: string,
+  log: (f: Record<string, unknown>) => void,
+  hooks: { handle?: BrowseHandle; live?: (run: BrowseRun | null) => void; payment?: (runId: string) => PaymentCheck | null } = {},
+): BrowseProvider | null {
+  if (!flagOn(env.COMPUTER_USE) || !owner) return null;
+  const plan = planFor(owner);
+  const slots = envBrowseSlots(env, owner, `${owner}:${agentId}`, plan);
+  if (!slots) return null;
+  return {
+    computerUse: () => env.COMPUTER_USE,
+    plan,
+    forRun: (runId, reserveSeconds) =>
+      new BrowseRun({
+        runId,
+        plan,
+        slots,
+        reserveSeconds,
+        driver: () => browserFor(env),
+        hosts: new PrivateHostCheck(dohResolver(fetch)),
+        flags: () => browseFlags(env),
+        log,
+        now: () => Date.now(),
+        ...(hooks.handle ? { handle: hooks.handle } : {}),
+        // x402 (decision 0136 C6.1): only while `X402_PAYMENTS` is "on"; the executor asks the flag again at the 402.
+        ...(flagOn(env.X402_PAYMENTS) && hooks.payment ? paymentDep(hooks.payment(runId)) : {}),
+      }),
+    ...(hooks.live ? { live: hooks.live } : {}),
+  };
+}
+
+const paymentDep = (p: PaymentCheck | null): { payment?: PaymentCheck } => (p ? { payment: p } : {});
+
+/** What `AgentDO` gives the executor for computer use: the session handle, the live run, the stop flag and, for x402, a run's payment check. */
+export interface AgentBrowseHooks {
+  handle?: BrowseHandle;
+  live?: (run: BrowseRun | null) => void;
+  stopped?: () => boolean;
+  /** A run's payment check (`PaymentsCore.paymentCheck`), read only while `X402_PAYMENTS` is "on" (decision 0136 C6.1). */
+  payment?: (runId: string) => PaymentCheck | null;
+}
+
+/**
  * The env's executor. `RpcTarget` is the runtime's class, which only the Worker can pass (`agentDO.ts`); with it, the
  * `LOADER` binding and `CODEMODE` listing `agent-run`, the agent writes code (the Gemma check is the run's, on the
  * model it resolves).
@@ -151,6 +294,7 @@ export function envExecutor(
   waitUntil: (p: Promise<unknown>) => void,
   log: (f: Record<string, unknown>) => void,
   RpcTarget: RpcTargetClass | null = null,
+  hooks: AgentBrowseHooks = {},
 ) {
   const now = () => Date.now();
   const person = owner ? toolOwnerOf(owner) : null;
@@ -166,5 +310,7 @@ export function envExecutor(
     cap: parseUsdMicro(env.CHAT_MONTHLY_USD_CAP),
     budget: parseUsdMicro(env.AI_MONTHLY_BUDGET_USD),
     strictGateway: env.ENVIRONMENT === 'development' || Boolean(env.AI_GATEWAY_ID),
+    browse: envBrowseProvider(env, owner, agentId, log, hooks),
+    ...(hooks.stopped ? { stopped: hooks.stopped } : {}),
   });
 }

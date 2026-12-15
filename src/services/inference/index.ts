@@ -45,6 +45,7 @@ export type InferenceOp =
   | 'work-document'
   | 'work-job-profile'
   | 'agent-run'
+  | 'agent-browse'
   | 'chat-tool'
   | 'chat-speak';
 
@@ -67,6 +68,7 @@ export type InferenceModelVar =
   | 'WORK_DECIDE_MODEL'
   | 'WORK_JOB_PROFILE_MODEL'
   | 'AGENT_RUN_MODEL'
+  | 'AGENT_BROWSE_MODEL'
   | 'CHAT_TOOL_MODEL'
   | 'CHAT_TOOL_ORDINARY_MODEL'
   | 'CHAT_SPEAK_MODEL'
@@ -168,6 +170,11 @@ export const OPS: Record<InferenceOp, OpSpec> = {
   // 1017 until Cloudflare aliases 1017 to 1214 on 2026-12-28. Not a document op, so it goes through the strict gateway,
   // whose DLP is the second shield on an instruction the person typed. The Thinking tier's window.
   'agent-run': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', envVar: 'AGENT_RUN_MODEL', timeoutMs: 45_000 },
+  // One step of a browsing run (workspace decision 0136 C1.1, proposed; reached only while `COMPUTER_USE` is "on" and
+  // the bot opted in): the same 1214 snapshot as `agent-run` ("-1017 was not trained for this"), its own `max_tokens`
+  // (`services/browse/agentBrowse.ts` `AGENT_BROWSE_MAX_TOKENS`) and the same 45 s, through the strict gateway, whose
+  // DLP reads the page text the step carries. A pin to any other model turns browsing off for the run (`BROWSE_MODELS`).
+  'agent-browse': { model: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', envVar: 'AGENT_BROWSE_MODEL', timeoutMs: 45_000 },
   // One step of the hosted chat's tool step on a `lookup` turn (workspace decision 0134 rule 5 (b), phase 2;
   // `services/chat/run.ts`): the agents' loop with the person's read tools, on the user's tier. Thinking: DeepSeek V4.1
   // Flash 1214 at low effort, as `agent-run`. Ordinary (the `ordinary` variant): Gemma 4 26B with its thinking off, on

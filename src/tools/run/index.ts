@@ -9,6 +9,7 @@
  */
 
 import type { ToolRunner } from '../types.js';
+import { runBrowse } from './browse.js';
 import { runDraftJob } from './draftJob.js';
 import { runExplain } from './explain.js';
 import { runHandOff } from './handOff.js';
@@ -28,4 +29,13 @@ export const RUNNERS: Readonly<Record<string, ToolRunner<never, unknown>>> = {
   my_schedule: runMySchedule,
   my_jobs: runMyJobs,
   my_payments: runMyPayments,
+} as Readonly<Record<string, ToolRunner<never, unknown>>>;
+
+/**
+ * The runners of `@cofferdam/tools`' `GATED_CATALOGUE` (contract 1.1.0): tools behind a flag, never listed by the
+ * gateway from `RUNNERS`. Today only `browse` (workspace decision 0136, behind `COMPUTER_USE`); the plane's pin of the
+ * package is still at 1.0.0, so nothing maps this to the gated specs yet.
+ */
+export const GATED_RUNNERS: Readonly<Record<string, ToolRunner<never, unknown>>> = {
+  browse: runBrowse,
 } as Readonly<Record<string, ToolRunner<never, unknown>>>;

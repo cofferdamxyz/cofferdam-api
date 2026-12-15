@@ -62,6 +62,13 @@ export interface ExecuteInput {
   zone?: string | null;
   /** The person's locale, when known (the answer's language when the instruction leaves it open). */
   locale?: string | null;
+  /**
+   * Present only when the person turned computer use on for this bot (workspace decision 0136 C3.1): whether its routines
+   * may browse too (C2.6). The executor still asks the flag, the plan and the model (`browseAllowed`).
+   */
+  browse?: { routines: boolean };
+  /** A `resume` run's paid response, redacted (decision 0136 C6.5); only with trigger `resume`. */
+  resume?: { host: string; text: string };
 }
 
 /** Routine statuses that count toward the failure streak: real failures only, never the model's own `cant_do`. */
@@ -110,6 +117,15 @@ export interface AgentView {
   createdAt: string;
   updatedAt: string;
   lastRunAt: string | null;
+  /** Present only once the person turned computer use on for the bot (decision 0136 C3.1); absent is off. */
+  computerUse?: ComputerUseOptIn;
+}
+
+/** The per-bot computer-use opt-in (decision 0136 C3.1, C2.6). */
+export interface ComputerUseOptIn {
+  on: boolean;
+  /** Its routines browse too (read-only); only with `on`. */
+  routines: boolean;
 }
 
 export interface AgentResult {
@@ -143,6 +159,8 @@ export interface UpdateInput {
   stepCap?: number;
   /** null forgets both. */
   place?: AgentPlace | null;
+  /** Computer use for this bot (decision 0136 C3.1); the route takes it only while `COMPUTER_USE` is "on". */
+  computerUse?: ComputerUseOptIn;
 }
 
 const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
@@ -197,7 +215,7 @@ function placeOf(text: string | null): AgentPlace {
 export class AgentCore {
   constructor(private readonly deps: AgentCoreDeps) {}
 
-  private ctx(field: 'name' | 'instruction' | 'place' | 'result') {
+  private ctx(field: 'name' | 'instruction' | 'place' | 'result' | 'paid') {
     return sealContext(this.deps.objectName, field);
   }
 
@@ -210,6 +228,24 @@ export class AgentCore {
   /** The kept place; a blob that does not open reads as unknown, never as a failed agent. */
   private async openPlace(key: SealKey, row: AgentRow): Promise<AgentPlace> {
     return placeOf(row.placeSealed ? await open(key, row.placeSealed, this.ctx('place')) : null);
+  }
+
+  /** The person's IANA zone as kept (else the routine's), for x402's days and weeks (decision 0136 rule 3); null is UTC. */
+  async zone(): Promise<string | null> {
+    const key = this.deps.key;
+    const row = readAgentRow(this.deps.sql);
+    if (!key || !row) return null;
+    return (await this.openPlace(key, row)).zone ?? routineOf(row)?.zone ?? null;
+  }
+
+  /** Seals a paid x402 response for the ledger (decision 0136 C6.5), bound to this agent and the field `paid`. */
+  async sealPaid(text: string): Promise<string> {
+    if (!this.deps.key) throw new Error('agent_key_unprovisioned');
+    return seal(this.deps.key, text, this.ctx('paid'));
+  }
+
+  async openPaid(sealed: string): Promise<string | null> {
+    return this.deps.key ? open(this.deps.key, sealed, this.ctx('paid')) : null;
   }
 
   /** The next run of an enabled routine after `after`, or null. */
@@ -241,6 +277,7 @@ export class AgentCore {
       createdAt: iso(row.createdAt)!,
       updatedAt: iso(row.updatedAt)!,
       lastRunAt: iso(row.lastRunAt),
+      ...(row.browseOn || row.browseRoutines ? { computerUse: { on: row.browseOn === true, routines: row.browseOn === true && row.browseRoutines === true } } : {}),
     };
   }
 
@@ -296,6 +333,10 @@ export class AgentCore {
     if (patch.push !== undefined) next.push = patch.push;
     if (patch.stepCap !== undefined) next.stepCap = patch.stepCap;
     if (patch.place !== undefined) next.placeSealed = await this.sealPlace(key, patch.place);
+    if (patch.computerUse !== undefined) {
+      next.browseOn = patch.computerUse.on;
+      next.browseRoutines = patch.computerUse.on && patch.computerUse.routines;
+    }
     if (patch.routine !== undefined) {
       next.routine = patch.routine ? JSON.stringify(patch.routine) : null;
       // A routine turned on again starts its count of failures afresh.
@@ -345,7 +386,7 @@ export class AgentCore {
   /**
    * One run. Answers the card, a meter refusal (recorded as a skipped card when a routine made it), or a core error.
    */
-  async run(trigger: RunTrigger): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError> {
+  async run(trigger: RunTrigger, resume?: { host: string; text: string }): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError> {
     const key = this.deps.key;
     if (!key) return 'agent_key_unprovisioned';
     const row = readAgentRow(this.deps.sql);
@@ -366,7 +407,18 @@ export class AgentCore {
     try {
       const place = await this.openPlace(key, row);
       const zone = place.zone ?? routineOf(row)?.zone ?? null;
-      const out = await this.deps.execute({ agentId: row.id, name, instruction: await effectiveInstruction(row, instruction), background, stepCap: row.stepCap, trigger, zone, locale: place.locale });
+      const out = await this.deps.execute({
+        agentId: row.id,
+        name,
+        instruction: await effectiveInstruction(row, instruction),
+        background,
+        stepCap: row.stepCap,
+        trigger,
+        zone,
+        locale: place.locale,
+        ...(row.browseOn ? { browse: { routines: row.browseRoutines === true } } : {}),
+        ...(trigger === 'resume' && resume ? { resume } : {}),
+      });
       if (out.ok) {
         card = out.card;
       } else {

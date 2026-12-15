@@ -53,11 +53,34 @@ export const STOP_AFTER_MS = 5 * 60_000;
 
 export type BudgetAction = { kind: 'update'; note: string } | { kind: 'wrap_up'; note: string } | { kind: 'stop'; note: string };
 
+/** A budget's limits; a browsing run's stop is its plan's `browseSecondsPerRun` (workspace decision 0136 C5.1). */
+export interface TurnBudgetLimits {
+  stopAfterMs: number;
+  wrapUpAfterMs: number;
+}
+
+/**
+ * The browse `TurnBudget`'s limits: the stop at the run's wall clock, the wrap-up nudge a minute before it (never before
+ * half of it), so a browsing run reports before the executor closes the browser at the same limit.
+ */
+export function browseBudgetLimits(secondsPerRun: number): TurnBudgetLimits {
+  const stopAfterMs = Math.max(1, Math.floor(secondsPerRun)) * 1000;
+  return { stopAfterMs, wrapUpAfterMs: Math.max(Math.floor(stopAfterMs / 2), stopAfterMs - 60_000) };
+}
+
 /** Keeps a run from going quiet or grinding on. Each nudge is given once per run. */
 export class TurnBudget {
+  readonly #stopAfterMs: number;
+  readonly #wrapUpAfterMs: number;
   #startedAt: number | null = null;
   #lastUpdateAt = 0;
   #given = new Set<BudgetAction['kind']>();
+
+  /** Without limits, the fork's five minutes and three; a browsing run passes `browseBudgetLimits`. */
+  constructor(limits?: TurnBudgetLimits) {
+    this.#stopAfterMs = limits?.stopAfterMs ?? STOP_AFTER_MS;
+    this.#wrapUpAfterMs = limits?.wrapUpAfterMs ?? WRAP_UP_AFTER_MS;
+  }
 
   start(now: number): void {
     this.#startedAt = now;
@@ -75,14 +98,14 @@ export class TurnBudget {
     if (this.#startedAt === null) return null;
     const worked = now - this.#startedAt;
     const minutes = Math.max(1, Math.round(worked / 60_000));
-    if (worked >= STOP_AFTER_MS && !this.#given.has('stop')) {
+    if (worked >= this.#stopAfterMs && !this.#given.has('stop')) {
       this.#given.add('stop');
       return {
         kind: 'stop',
         note: `[From the app, not the user] You have worked ${minutes} minutes on this and tools are now off. Reply now with what you have: the answer so far (even partial, with its sources), what blocked you, and one line offering the next step you would take if they want you to keep going.`,
       };
     }
-    if (worked >= WRAP_UP_AFTER_MS && !this.#given.has('wrap_up')) {
+    if (worked >= this.#wrapUpAfterMs && !this.#given.has('wrap_up')) {
       this.#given.add('wrap_up');
       return {
         kind: 'wrap_up',

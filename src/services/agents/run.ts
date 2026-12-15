@@ -29,6 +29,15 @@
  * own line (`STEP_CAP_FAILED_LINE`) when the run's reads all failed and none succeeded. The text of the instruction, the
  * answer and every tool result never reach a log.
  *
+ * A browsing run (workspace decision 0136 C3 and C5, proposed; only while `COMPUTER_USE` is "on", the plan, the bot's
+ * opt-in and the model allow it, `services/browse/agentBrowse.ts`) is the same loop on the op `agent-browse` with
+ * `AgentTools.browse` present: the tools are the reads minus the person's own data (C3.4) plus `browse`, never Code
+ * Mode; the step cap is the plan's `browseStepCap` and the `TurnBudget` stops at `browseSecondsPerRun`; browse calls run
+ * one at a time after the step's reads, at most `MAX_BROWSE_PER_STEP` a step; an ask the executor records (a submit, a
+ * sign-in, a payment) is keyed by its `ref` and ends the run at once (`needs_you`); only the last page stays whole in
+ * `messages`, the earlier ones collapse to a line each; a strict-gateway DLP block on a step ends it `browse_blocked`;
+ * a stop or the kill switch ends it `cancelled`.
+ *
  * The same loop runs the hosted chat's tool step (workspace decision 0134 rule 5 (b), phase 2; `services/chat/run.ts`):
  * the op `chat-tool` (and its `ordinary` variant) instead of `agent-run`, the chat's own system prompt and turns in
  * place of the instruction, a cap on the run's tool calls (Gemma's restricted read step: two) and a last step with the
@@ -40,11 +49,15 @@ import type { ToolDescriptor, ToolResult } from '../../tools/types.js';
 import { MICRO_USD_PER_NEURON } from '../chatUsageStore.js';
 import { MODEL_PRICES, modelCostMicroUsd, type Inference, type InferenceVariant } from '../inference/index.js';
 import { buildRunCard, isCardDocument, RUN_CARD_LIMITS, type AgentRunCard, type RunAsk, type RunReason, type RunStatus, type RunTrigger } from './card.js';
-import { capResult, LoopGuard, TurnBudget } from './guards.js';
+import { browseBudgetLimits, capResult, LoopGuard, TurnBudget } from './guards.js';
 import type { MeterRefusal } from './meter.js';
 import { decide, type Policy } from '../../tools/policy.js';
 import { plainZone } from '../../tools/run/plainZone.js';
 import { CODE_TOOL, isGemmaModel, type CodeRunReport } from '../../codemode/layer.js';
+import { BROWSE_DESCRIPTION, BROWSE_INPUT_SCHEMA, BROWSE_SAFE_TOOLS, BROWSE_TITLE, BROWSE_TOOL, BROWSE_WITH_PERSONAL_DATA, paidResponseText } from '../browse/contract.js';
+import { BROWSE_RULES, browseCapabilityLine, offersBrowse } from '../browse/prompt.js';
+import { browseSummary, MAX_BROWSE_PER_STEP, type AgentBrowseTool } from '../browse/agentBrowse.js';
+import { browseModelFailure, type BrowseEnd } from '../browse/executor.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
 export const AGENT_MAX_TOKENS = 1_200;
@@ -117,6 +130,8 @@ const LOCALE_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
 
 /** The capability line: what the agent can read, from the tools it was offered, and what it cannot do. */
 export function capabilityLine(tools: Pick<ToolDescriptor, 'name' | 'title'>[]): string {
+  // Only a run offered `browse` (never while `COMPUTER_USE` is off, workspace decision 0136 C8) reads differently.
+  if (offersBrowse(tools)) return browseCapabilityLine(tools.filter((t) => t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL).map((t) => `${t.name} (${t.title})`));
   const reads = tools.filter((t) => t.name !== FINISH_TOOL).map((t) => `${t.name} (${t.title})`);
   const can = reads.length > 0 ? `You can read: ${reads.join('; ')}.` : 'You have no tools: you answer from the instruction and what you know.';
   return `${can} Nothing else: you cannot browse the web, read messages, read single transactions or change anything.`;
@@ -179,6 +194,7 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
       ? `Reply in the language of the instruction; when it is unclear, in the person's language (${locale}).`
       : 'Reply in the language of the instruction.',
     capabilityLine(tools),
+    ...(offersBrowse(tools) ? [BROWSE_RULES] : []),
   ].join('\n');
 }
 
@@ -199,6 +215,12 @@ export interface AgentTools {
    * Not offered to a Gemma model whatever the pin says.
    */
   code?: AgentCodeTool;
+  /**
+   * `browse` for this run (workspace decision 0136), present only when the executor's gate let the run browse
+   * (`COMPUTER_USE` "on", the plan, the bot's opt-in, a browser model); never offered to a Gemma model, and never with
+   * Code Mode.
+   */
+  browse?: AgentBrowseTool;
 }
 
 export interface AgentCodeTool {
@@ -212,8 +234,8 @@ export interface AgentCodeTool {
 
 export interface AgentRunDeps {
   inference: Pick<Inference, 'run' | 'model'>;
-  /** The op each step runs on: `agent-run` (default), or `chat-tool` for the chat's tool step. */
-  op?: 'agent-run' | 'chat-tool';
+  /** The op each step runs on: `agent-run` (default), `agent-browse` for a browsing run, or `chat-tool` for the chat's tool step. */
+  op?: 'agent-run' | 'agent-browse' | 'chat-tool';
   /** The op's variant model (`chat-tool`'s `ordinary`: Gemma, never Code Mode). */
   variant?: InferenceVariant;
   tools: AgentTools;
@@ -224,6 +246,8 @@ export interface AgentRunDeps {
    * and the step's estimated input. Absent, later steps are not reserved (the first step's reservation still is).
    */
   reserveStep?(spentMicroUsd: number, inputTokens: number): Promise<{ ok: true } | MeterRefusal>;
+  /** True once the person stopped the run (`AgentDO.stop`): it ends `cancelled` before its next step. */
+  stopped?(): boolean;
 }
 
 export interface AgentRunInput extends AgentPlace {
@@ -245,6 +269,11 @@ export interface AgentRunInput extends AgentPlace {
   params?: Record<string, unknown>;
   /** The most a step may write (default `AGENT_MAX_TOKENS`). */
   maxTokens?: number;
+  /**
+   * A `resume` run's paid response (decision 0136 C6.5): redacted by the plane, read after the instruction inside the
+   * untrusted frame (`paidResponseText`). Absent on every other run.
+   */
+  resume?: { host: string; text: string };
 }
 
 export interface AgentRunUsage {
@@ -373,6 +402,18 @@ type Planned =
   | { call: ToolCallOut; run: false; reply: string }
   | { call: ToolCallOut; run: true; policy: Policy };
 
+/** How a browsing run's end shows on its card (C7.1): an ask ends it `needs_you`, a stop `skipped` with `cancelled`. */
+const BROWSE_END: Record<BrowseEnd, { status: RunStatus; reason: RunReason }> = {
+  write_wanted: { status: 'needs_you', reason: 'write_wanted' },
+  login_wanted: { status: 'needs_you', reason: 'login_wanted' },
+  payment_wanted: { status: 'needs_you', reason: 'payment_wanted' },
+  step_cap: { status: 'needs_you', reason: 'step_cap' },
+  cancelled: { status: 'skipped', reason: 'cancelled' },
+};
+
+/** What the model reads when a browse call cannot run (C5: no browser for the account, the plane or the day). */
+export const BROWSE_UNAVAILABLE_REPLY = `Browsing is not available for this run. Answer without it, or call ${FINISH_TOOL} with "cant_do".`;
+
 const TOOL_FAILED: ToolResult = { status: 'error', content: [{ type: 'text', text: 'The tool failed.' }], isError: true, error: 'unavailable', card: null };
 
 /**
@@ -398,24 +439,37 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
   const variant = deps.variant;
   const model = await (variant ? deps.inference.model(op, variant) : deps.inference.model(op));
   // Code Mode (0134 rule 4): one function, `cofferdam_code`, in place of the direct reads; never for a Gemma model.
-  const code = deps.tools.code && !isGemmaModel(model) ? deps.tools.code : null;
-  const offered = code ? [] : deps.tools.list().filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL);
+  // A browsing run (0136): never on Gemma (C1.5), never with Code Mode (C7.2), and with only the allowlisted reads beside it (C3.4).
+  const browse = deps.tools.browse && !isGemmaModel(model) ? deps.tools.browse : null;
+  const code = deps.tools.code && !isGemmaModel(model) && !browse ? deps.tools.code : null;
+  const offered = code
+    ? []
+    : deps.tools
+        .list()
+        .filter((t) => t.mark === 'read' && t.name !== FINISH_TOOL && t.name !== BROWSE_TOOL && !(browse && !BROWSE_WITH_PERSONAL_DATA && !BROWSE_SAFE_TOOLS.includes(t.name)));
   const offeredNames = new Set(offered.map((t) => t.name));
   const listedNames = new Set(deps.tools.list().map((t) => t.name));
   const usage: AgentRunUsage = acc ?? { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
   usage.model = model;
   usage.microUsd ??= 0;
   const loop = new LoopGuard();
-  const budget = new TurnBudget();
+  const budget = browse ? new TurnBudget(browseBudgetLimits(browse.secondsPerRun)) : new TurnBudget();
   budget.start(deps.now());
+  const stepCap = browse ? browse.stepCap : input.stepCap;
   const asks: RunAsk[] = [];
   const cards: Record<string, unknown>[] = [];
   const tally = { ok: 0, failed: 0, refused: 0 };
-  const defs = code ? [code.def(), FINISH_DEF] : [...toolDefs(offered), FINISH_DEF];
-  const capabilities = code ? code.offered() : offered;
+  const browseDef = { type: 'function', function: { name: BROWSE_TOOL, description: BROWSE_DESCRIPTION, parameters: BROWSE_INPUT_SCHEMA } };
+  const defs = code ? [code.def(), FINISH_DEF] : [...toolDefs(offered), ...(browse ? [browseDef] : []), FINISH_DEF];
+  const capabilities: Pick<ToolDescriptor, 'name' | 'title'>[] = code ? code.offered() : browse ? [...offered, { name: BROWSE_TOOL, title: BROWSE_TITLE }] : offered;
+  /** The browse results still whole in `messages`, oldest first, each with the line it collapses to (C5.4). */
+  const observations: { index: number; line: string }[] = [];
+  let browseSteps = 0;
   const messages: Msg[] = [
     { role: 'system', content: input.system ? input.system(capabilities) : agentSystem(input, deps.now(), capabilities) },
-    ...(input.conversation?.length ? input.conversation.map((m) => ({ role: m.role, content: m.content })) : [{ role: 'user', content: input.instruction }]),
+    ...(input.conversation?.length
+      ? input.conversation.map((m) => ({ role: m.role, content: m.content }))
+      : [{ role: 'user', content: input.resume ? `${input.instruction}\n\n${paidResponseText(input.resume.host, input.resume.text)}` : input.instruction }]),
   ];
   let made = 0;
   const finish = (text: string, status: RunStatus, reason: RunReason | null = null) => ({
@@ -436,11 +490,14 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     return typeof last?.content === 'string' ? last.content : '';
   };
 
-  for (let step = 0; step < input.stepCap; step++) {
+  const cancelled = () => deps.stopped?.() === true || browse?.stopped() === true;
+
+  for (let step = 0; step < stepCap; step++) {
+    if (cancelled()) return finish(lastSaid(), BROWSE_END.cancelled.status, BROWSE_END.cancelled.reason);
     const nudge = budget.check(deps.now());
     if (nudge) messages.push({ role: 'user', content: nudge.note });
     const toolsOff =
-      nudge?.kind === 'stop' || (input.answerLast === true && step === input.stepCap - 1) || (input.maxCalls != null && made >= input.maxCalls);
+      nudge?.kind === 'stop' || (input.answerLast === true && step === stepCap - 1) || (input.maxCalls != null && made >= input.maxCalls);
     if (step > 0 && deps.reserveStep) {
       const held = await deps.reserveStep(usage.microUsd ?? 0, estimateInputTokens(messages, toolsOff ? [] : defs));
       if (!held.ok) {
@@ -454,7 +511,17 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       max_completion_tokens: input.maxTokens ?? AGENT_MAX_TOKENS,
       ...(input.params ?? { reasoning_effort: 'low' }),
     };
-    const res = await (variant ? deps.inference.run(op, body, { variant }) : deps.inference.run(op, body));
+    let res: unknown;
+    try {
+      res = await (variant ? deps.inference.run(op, body, { variant }) : deps.inference.run(op, body));
+    } catch (err) {
+      // A page the strict gateway's DLP blocked ends the browsing run, never the plane (C4.2).
+      if (browse && browseModelFailure(err)) {
+        deps.log({ event: 'agent_tool', tool: BROWSE_TOOL, policy: 'allow', outcome: 'browse_blocked' });
+        return finish(lastSaid(), 'failed', 'browse_blocked');
+      }
+      throw err;
+    }
     const u = usageOf(res);
     usage.calls += 1;
     usage.tokensIn += u.in;
@@ -482,6 +549,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
 
     // Decide every call in the model's order (the loop guard counts in that order), then run the allowed reads at once.
     let codeRuns = 0;
+    let browseCalls = 0;
     const planned: Planned[] = calls.map((call, i) => {
       if (call.name === FINISH_TOOL) return { call, run: false, reply: 'Refused: finish takes a known outcome, "cant_do" or "nothing_new", and ends the run alone.' };
       if (i >= MAX_CALLS_PER_STEP) return { call, run: false, reply: 'Refused: too many tool calls in one step.' };
@@ -496,6 +564,15 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
           return { call, run: false, reply: `Refused: one ${CODE_TOOL} run per step. Put every call in one code.` };
         }
         codeRuns += 1;
+        return { call, run: true, policy: 'allow' };
+      }
+      // Browse actions run one at a time, in the model's order, after the step's reads (C3.3).
+      if (browse && call.name === BROWSE_TOOL) {
+        if (browseCalls >= MAX_BROWSE_PER_STEP) {
+          deps.log({ event: 'agent_tool', tool: BROWSE_TOOL, policy: 'block', outcome: 'not_run' });
+          return { call, run: false, reply: `Refused: one ${BROWSE_TOOL} action per step. Read the page it returns before the next action.` };
+        }
+        browseCalls += 1;
         return { call, run: true, policy: 'allow' };
       }
       const mark = deps.tools.markOf(call.name);
@@ -521,6 +598,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
     const results = await Promise.all(
       planned.map(async (p, i) => {
         if (!p.run) return null;
+        if (browse && p.call.name === BROWSE_TOOL) return null;
         if (code && p.call.name === CODE_TOOL) {
           try {
             const r = await code.run(p.call.args, { background: input.background });
@@ -537,8 +615,59 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
         }
       }),
     );
+    // The browse calls, one at a time in the model's order; the first that ends the run stops the rest (C3.3, C3.6).
+    const browsed = new Map<number, { text: string; line: string | null; outcome: string } | null>();
+    let ended: { end: BrowseEnd; text: string } | null = null;
+    for (const [i, p] of planned.entries()) {
+      if (!browse || !p.run || p.call.name !== BROWSE_TOOL) continue;
+      if (ended) {
+        browsed.set(i, null);
+        continue;
+      }
+      const r = await browse.step(p.call.args);
+      if (!r.ok) {
+        if (r.error === 'unavailable') tally.failed += 1;
+        else tally.refused += 1;
+        deps.log({ event: 'agent_tool', tool: BROWSE_TOOL, policy: 'allow', outcome: r.error });
+        browsed.set(i, { text: r.error === 'unavailable' ? BROWSE_UNAVAILABLE_REPLY : `Refused: ${r.error === 'identifier' ? 'an action never carries an address or another long identifier' : 'that is not a valid browse action'}.`, line: null, outcome: r.error });
+        continue;
+      }
+      browseSteps += 1;
+      const out = r.step.output;
+      const outcome = r.step.end ?? ('blocked' in out ? out.blocked : 'ok');
+      if ('blocked' in out) tally.refused += 1;
+      else tally.ok += 1;
+      deps.log({ event: 'agent_tool', tool: BROWSE_TOOL, policy: 'allow', outcome, bytes: r.step.text.length });
+      if (r.step.ask) {
+        // Keyed by its ref, never by the tool's name: each ask is its own step for the person (C6.2).
+        const ask = r.step.ask;
+        if (!asks.some((a) => a.ref === ask.ref)) asks.push({ tool: BROWSE_TOOL, title: ask.title, ref: ask.ref });
+      }
+      if (r.step.end) ended = { end: r.step.end, text: r.step.text };
+      browsed.set(i, { text: r.step.text, line: browseSummary(browseSteps, p.call.args, r.step), outcome });
+    }
+    if (ended) {
+      // A submit, a sign-in, a payment, a cap or a stop ends the run at once with what the model said (C3.6, C6.1).
+      const how = BROWSE_END[ended.end];
+      return finish(text || lastSaid(), how.status, how.reason);
+    }
+
     for (const [i, p] of planned.entries()) {
       const reply = (content: string) => messages.push({ role: 'tool', tool_call_id: p.call.id, name: p.call.name, content });
+      if (browsed.has(i)) {
+        const b = browsed.get(i);
+        if (!b) {
+          reply('Not run: the run ended on an earlier action.');
+          continue;
+        }
+        // Only the last page stays whole; the earlier ones collapse to their line each (C5.4).
+        if (b.line) {
+          for (const o of observations.splice(0)) messages[o.index] = { ...messages[o.index], content: o.line };
+          observations.push({ index: messages.length, line: b.line });
+        }
+        reply(b.text);
+        continue;
+      }
       const result = results[i];
       if (!p.run || !result) {
         reply(p.run ? 'The tool failed.' : p.reply);

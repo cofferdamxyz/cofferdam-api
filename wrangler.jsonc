@@ -194,6 +194,11 @@
     // The chat's tool step (workspace decision 0134 rule 5 (b), phase 2): "on" routes questions about the person's
     // own money, schedule and jobs to the read tools (`lookup`). Turned on by the founder on 2026-12-15.
     "CHAT_TOOLS": "on",
+    // Computer use and x402 payments from a browsing run (workspace decision 0136 C8, proposed, not ruled): both stay
+    // "off" until the founder's rulings and the C9 gates. "off" for COMPUTER_USE is also the kill switch. No "browser"
+    // binding is declared yet (C11, the founder's step).
+    "COMPUTER_USE": "off",
+    "X402_PAYMENTS": "off",
     // Global brake: the most the plane spends on hosted AI (chat and, once
     // built, cloud document extraction) in a UTC month, in US dollars, as the
     // usage meter estimates it (founder, 2026-10-20). Remove for no brake.

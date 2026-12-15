@@ -838,6 +838,16 @@ export interface Env {
   /** One object per agent, named `<root>:<id>`: its sealed instruction, routine, last 20 results. Migration `v13-agents`. */
   AGENT_DO?: DurableObjectNamespace<AgentDO>;
   /**
+   * Computer use (workspace decision 0136 C8, proposed): exactly `"on"` lets a bot that opted in browse; anything else,
+   * or unset, and the `browse` tool is never offered and `BROWSER` is never read (`services/browse/browserEnv.ts`).
+   * `"off"` in `wrangler.jsonc`. Setting it back to `"off"` is the kill switch: the executor reads it before every action.
+   */
+  COMPUTER_USE?: string;
+  /** x402 payments from a browsing run (decision 0136 C6, C8, proposed): exactly `"on"`, Base Sepolia only; `"off"` in `wrangler.jsonc`. */
+  X402_PAYMENTS?: string;
+  /** Browser Run (decision 0136 C2.1): not bound in `wrangler.jsonc` until the founder's step 9; unbound, no browser. */
+  BROWSER?: Fetcher;
+  /**
    * The secret an agent's name, instruction and results are sealed under at rest (AES-256-GCM, a key derived with
    * HKDF-SHA-256; at least 32 characters). Unset, the routes answer `503 agent_key_unprovisioned`. Rotating it makes
    * every stored agent unreadable.
@@ -845,6 +855,8 @@ export interface Env {
   AGENT_KEY?: string;
   /** One step of an agent's run (`services/agents/run.ts`); unset, DeepSeek V4.1 Flash, today's Thinking model. */
   AGENT_RUN_MODEL?: string;
+  /** The pin of `agent-browse` (workspace decision 0136 C1.1); a model outside `BROWSE_MODELS` turns browsing off. */
+  AGENT_BROWSE_MODEL?: string;
 
   // ── Code Mode (workspace decision 0134 rule 4; src/codemode/) ──
   /**

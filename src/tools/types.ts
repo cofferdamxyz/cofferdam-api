@@ -17,6 +17,7 @@ import type { AnyToolSpec, CallOrigin, CardType, Grant, ToolErrorCode } from '@c
 
 import type { Env } from '../env.js';
 import type { ChatUsageStore } from '../services/chatUsageStore.js';
+import type { AgentBrowseTool } from '../services/browse/agentBrowse.js';
 import type { Inference } from '../services/inference/index.js';
 import type { WorkCall } from '../services/work/fields.js';
 import type { WorkStores } from '../services/work/stores.js';
@@ -72,6 +73,11 @@ export interface ToolDeps {
   ledger(env: Env): LedgerReader | null;
   /** The person-scoped reads (`run/personSources.ts`); absent, the env's (`envPersonSources`). */
   person?(env: Env): PersonSources;
+  /**
+   * The run's browser (workspace decision 0136), for `browse`'s runner (`run/browse.ts`); absent or null outside a
+   * browsing run, so `browse` answers `unavailable`. Never set while `COMPUTER_USE` is off.
+   */
+  browse?(): AgentBrowseTool | null;
   /** Work that may finish after the answer (the meter's writes). */
   waitUntil(p: Promise<unknown>): void;
   /** One JSON line: never arguments, text or a result's content. */

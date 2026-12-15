@@ -14,7 +14,8 @@
  *    `nothing_new` (a routine found nothing worth telling) or `tool_failed` (the tools it needed failed, so it has no
  *    answer). A refusal is never `done`. The statuses are shared with `cofferdam-common`'s `AGENT_RUN_STATUSES`;
  *  - `needsYou`: true for `needs_you`, so a host can badge it without reading `status`;
- *  - `asks`: the writes the agent wanted and did not make (a tool name and its title), each a step the person opens;
+ *  - `asks`: the writes the agent wanted and did not make (a tool name and its title, and for an ask the browse
+ *    executor recorded, its opaque `ref`), each a step the person opens;
  *  - `cards`: the documents of the read tools it called that draw as cards (`{ card, v, … }`), at most four;
  *  - `reason`: why it stopped short, a fixed code the host words in the person's language;
  *  - `trigger` and `at`.
@@ -24,7 +25,8 @@
 
 export const RUN_STATUSES = ['done', 'needs_you', 'failed', 'skipped', 'cant_do', 'nothing_new', 'tool_failed'] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
-export type RunTrigger = 'manual' | 'routine';
+/** `resume` (contract 1.1.0, workspace decision 0136 C6.5): a run handed a paid response after the person paid; nothing starts one yet. */
+export type RunTrigger = 'manual' | 'routine' | 'resume';
 export type RunReason =
   | 'step_cap'
   | 'write_wanted'
@@ -35,11 +37,25 @@ export type RunReason =
   | 'missed'
   | 'unreadable'
   /** A routine's run that met a run already going (Run now), recorded skipped. */
-  | 'busy';
+  | 'busy'
+  // Contract 1.1.0 (workspace decision 0136 C7.1), append-only, reached only by a browsing run (`COMPUTER_USE` on):
+  /** A browsing run met a sign-in wall: the bot cannot sign in for the person (C3.5). */
+  | 'login_wanted'
+  /** A browsing run met an x402 payment that passed the policy: the person approves it on the phone (C6.1). */
+  | 'payment_wanted'
+  /** A page was blocked by the strict gateway's DLP (C4.2). */
+  | 'browse_blocked'
+  /** The person stopped the run, or `COMPUTER_USE` was turned off under it (C2.4). */
+  | 'cancelled';
 
 export interface RunAsk {
   tool: string;
   title: string;
+  /**
+   * The ask's opaque handle (contract 1.1.0, decision 0136 C6.2), set only when the browse executor recorded the ask
+   * itself: 8 to 64 of `[A-Za-z0-9_-]`, bound to this bot and run, never an identifier. The run keys such asks by it.
+   */
+  ref?: string;
 }
 
 export interface AgentRunCard {

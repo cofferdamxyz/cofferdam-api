@@ -58,6 +58,12 @@ export interface ChatUsageDelta {
   model: string | null;
   /** That model's own share of `estimatedMicroUsd`, without the router's. */
   modelMicroUsd: number;
+  /**
+   * Browser seconds a browsing run kept a browser open (workspace decision 0136 C5.5, proposed): priced into
+   * `estimatedMicroUsd` by the caller (`agents/meter.ts` `browserDelta`) and counted in the month's `browserSeconds`.
+   * Absent on every other delta.
+   */
+  browserSeconds?: number;
   /** Unix milliseconds. */
   at: number;
 }
@@ -83,6 +89,8 @@ export interface ChatMonthUsage {
   estimatedMicroUsd: number;
   /** Unix milliseconds of the last recorded turn. */
   lastTurnAt: number;
+  /** Browser seconds this month (decision 0136 C5.5); present only once a browsing run recorded some. */
+  browserSeconds?: number;
   /** The month per model, most-used first: by turns, then tokens, then id. */
   models: ChatModelUsage[];
 }
@@ -241,6 +249,9 @@ export function migrateUsageTables(sql: UsageSql): void {
        last_turn_at INTEGER NOT NULL DEFAULT 0
      )`,
   );
+  // Browser seconds (decision 0136 C5.5) came after the table: added to a table made before it, zero for earlier months.
+  const cols = sql.exec('PRAGMA table_info(months)').toArray().map((r) => String(r.name));
+  if (!cols.includes('browser_seconds')) sql.exec('ALTER TABLE months ADD COLUMN browser_seconds INTEGER NOT NULL DEFAULT 0');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS month_models (
        month TEXT NOT NULL,
@@ -263,15 +274,16 @@ export function recordUsage(sql: UsageSql, month: string, delta: ChatUsageDelta)
   if (!MONTH.test(month)) throw new Error(`invalid month ${month}`);
   const estimated = int(delta.estimatedMicroUsd);
   sql.exec(
-    `INSERT INTO months (month, turns, tokens_in, tokens_out, router_calls, estimated_micro_usd, last_turn_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO months (month, turns, tokens_in, tokens_out, router_calls, estimated_micro_usd, last_turn_at, browser_seconds)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (month) DO UPDATE SET
        turns = turns + excluded.turns,
        tokens_in = tokens_in + excluded.tokens_in,
        tokens_out = tokens_out + excluded.tokens_out,
        router_calls = router_calls + excluded.router_calls,
        estimated_micro_usd = estimated_micro_usd + excluded.estimated_micro_usd,
-       last_turn_at = MAX(last_turn_at, excluded.last_turn_at)`,
+       last_turn_at = MAX(last_turn_at, excluded.last_turn_at),
+       browser_seconds = browser_seconds + excluded.browser_seconds`,
     month,
     int(delta.turns),
     int(delta.tokensIn),
@@ -279,6 +291,7 @@ export function recordUsage(sql: UsageSql, month: string, delta: ChatUsageDelta)
     int(delta.routerCalls),
     estimated,
     int(delta.at),
+    int(delta.browserSeconds),
   );
   const model = delta.model;
   if (typeof model !== 'string' || model.length === 0 || model.length > MODEL_ID_MAX) return;
@@ -327,6 +340,7 @@ export function readUsage(sql: UsageSql, month: string): ChatMonthUsage | null {
     routerCalls: Number(r.router_calls),
     estimatedMicroUsd: Number(r.estimated_micro_usd),
     lastTurnAt: Number(r.last_turn_at),
+    ...(Number(r.browser_seconds ?? 0) > 0 ? { browserSeconds: Number(r.browser_seconds) } : {}),
     models,
   };
 }

@@ -27,6 +27,11 @@
  *    model row named `agent-run` with no turns (`capEstimate` keeps it out of the cost of a chat turn), priced call by
  *    call (`run.ts` `callMicroUsd`: a call's neurons when it reported some, else its tokens; zero neurons with tokens
  *    is priced by its tokens), then both reservations are released.
+ *  - **Browser seconds** (workspace decision 0136 C5.5, proposed; only a browsing run, so never while `COMPUTER_USE` is
+ *    off): `reserveBrowser` adds the run's whole browser time at `BROWSER_MICRO_USD_PER_SECOND` (Browser Run's $0.09 a
+ *    browser-hour) to the run's hold before the browser opens, under the same two checks; later steps keep it in the
+ *    hold. `settle` with the seconds the browser was open records them as a row of their own, `browser-run`, no turns,
+ *    with `browserSeconds` (`chatUsageStore.ts`), to the account and `plane:global`, then releases the hold.
  */
 
 import type { Address } from 'viem';
@@ -38,14 +43,26 @@ import { AGENT_MAX_TOKENS, AGENT_STEP_INPUT_TOKENS, type AgentRunUsage } from '.
 export const RESERVATION_TTL_MS = 15 * 60_000;
 /** The meter's model row for agent runs. */
 export const AGENT_RUN_METER_MODEL = 'agent-run';
+/** The meter's row for a browsing run's browser time (C5.5). */
+export const BROWSER_METER_MODEL = 'browser-run';
+/** Browser Run at $0.09 a browser-hour: 25 micro-dollars a second (C5.5; re-check against Cloudflare's pricing page). */
+export const BROWSER_MICRO_USD_PER_SECOND = 25;
+
+/** What a browsing run's browser time adds to the meter. */
+export function browserDelta(seconds: number, at: number): ChatUsageDelta {
+  const s = Math.max(0, Math.ceil(seconds));
+  const cost = s * BROWSER_MICRO_USD_PER_SECOND;
+  return { turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd: cost, model: BROWSER_METER_MODEL, modelMicroUsd: cost, browserSeconds: s, at };
+}
+
 /** The hub that holds the plane's reservations; accounts' hubs are named by address, so it cannot collide. */
 export const GLOBAL_HUB_NAME = 'plane:global';
 
 /** The worst-case cost of one step in micro-dollars, or null when the model has no price. */
-export function estimateStepMicroUsd(model: string, inputTokens: number = AGENT_STEP_INPUT_TOKENS): number | null {
+export function estimateStepMicroUsd(model: string, inputTokens: number = AGENT_STEP_INPUT_TOKENS, maxTokens: number = AGENT_MAX_TOKENS): number | null {
   const price = MODEL_PRICES[model];
   if (!price) return null;
-  return Math.ceil(Math.max(0, inputTokens) * price.input + AGENT_MAX_TOKENS * price.output);
+  return Math.ceil(Math.max(0, inputTokens) * price.input + Math.max(0, maxTokens) * price.output);
 }
 
 /** The worst case of a whole run at the first step's estimate (what a plan's cap could cost), or null. */
@@ -91,15 +108,20 @@ export interface MeterLimits {
 }
 
 export interface RunMeter {
-  /** Reserves the run's first step (`stepCap` only has to be at least one), or the refusal. */
-  reserve(id: string, model: string, stepCap: number): Promise<{ ok: true } | MeterRefusal>;
+  /**
+   * Reserves the run's first step (`stepCap` only has to be at least one), or the refusal. A browsing run passes its
+   * first step's input and output (`AGENT_BROWSE_STEP_INPUT_TOKENS`, `AGENT_BROWSE_MAX_TOKENS`).
+   */
+  reserve(id: string, model: string, stepCap: number, step?: { inputTokens: number; maxTokens: number }): Promise<{ ok: true } | MeterRefusal>;
   /**
    * Before a later step: raises the run's hold to `spentMicroUsd` plus the step's estimate at `inputTokens`, or the
    * refusal (the run then stops; what it spent is still settled).
    */
-  reserveStep(id: string, model: string, spentMicroUsd: number, inputTokens: number): Promise<{ ok: true } | MeterRefusal>;
-  /** Records what the run used and releases its reservation; never throws. */
-  settle(id: string, usage: AgentRunUsage | null): Promise<void>;
+  reserveStep(id: string, model: string, spentMicroUsd: number, inputTokens: number, maxTokens?: number): Promise<{ ok: true } | MeterRefusal>;
+  /** Adds the run's browser seconds to its hold before the browser opens (C5.5), or the refusal. */
+  reserveBrowser(id: string, seconds: number): Promise<{ ok: true } | MeterRefusal>;
+  /** Records what the run used, its browser seconds included, and releases its reservation; never throws. */
+  settle(id: string, usage: AgentRunUsage | null, browserSeconds?: number): Promise<void>;
 }
 
 export function createRunMeter(opts: {
@@ -114,6 +136,9 @@ export function createRunMeter(opts: {
   const { account, month, limits, usage, hold, log } = opts;
   /** Each run's hold, as last reserved, so raising it does not count the run's own hold twice. */
   const held = new Map<string, number>();
+  /** The part of each run's hold that is its model's, and the part that is its browser's (a browsing run only). */
+  const modelHeld = new Map<string, number>();
+  const browserHeld = new Map<string, number>();
   const take = async (id: string, microUsd: number): Promise<{ ok: true } | MeterRefusal> => {
     const resetsAt = monthResetsAt(opts.now()).toISOString();
     let spent: number;
@@ -149,27 +174,41 @@ export function createRunMeter(opts: {
     held.set(id, microUsd);
     return { ok: true };
   };
+  /** The model's part of the hold set to `model`, the browser's kept; the refusal leaves both as they were. */
+  const takeModel = async (id: string, model: number) => {
+    const r = await take(id, model + (browserHeld.get(id) ?? 0));
+    if (r.ok) modelHeld.set(id, model);
+    return r;
+  };
   return {
-    async reserve(id, model) {
-      const estimate = estimateStepMicroUsd(model);
+    async reserve(id, model, _stepCap, step) {
+      const estimate = step ? estimateStepMicroUsd(model, step.inputTokens, step.maxTokens) : estimateStepMicroUsd(model);
       if (estimate == null) return { ok: false, status: 503, error: 'unpriced_model' };
-      return take(id, estimate);
+      return takeModel(id, estimate);
     },
-    async reserveStep(id, model, spentMicroUsd, inputTokens) {
-      const estimate = estimateStepMicroUsd(model, inputTokens);
+    async reserveStep(id, model, spentMicroUsd, inputTokens, maxTokens) {
+      const estimate = estimateStepMicroUsd(model, inputTokens, maxTokens);
       if (estimate == null) return { ok: false, status: 503, error: 'unpriced_model' };
-      return take(id, Math.max(0, Math.round(spentMicroUsd)) + estimate);
+      return takeModel(id, Math.max(0, Math.round(spentMicroUsd)) + estimate);
     },
-    async settle(id, run) {
+    async reserveBrowser(id, seconds) {
+      const browser = Math.max(0, Math.ceil(seconds)) * BROWSER_MICRO_USD_PER_SECOND;
+      const r = await take(id, (modelHeld.get(id) ?? 0) + browser);
+      if (r.ok) browserHeld.set(id, browser);
+      return r;
+    },
+    async settle(id, run, browserSeconds = 0) {
       try {
-        if (run && run.calls > 0) {
-          const delta = runDelta(run, opts.now());
-          await Promise.all([usage.record(account, month, delta), usage.recordGlobal(month, delta)]);
-        }
+        const deltas: ChatUsageDelta[] = [];
+        if (run && run.calls > 0) deltas.push(runDelta(run, opts.now()));
+        if (browserSeconds > 0) deltas.push(browserDelta(browserSeconds, opts.now()));
+        for (const delta of deltas) await Promise.all([usage.record(account, month, delta), usage.recordGlobal(month, delta)]);
       } catch (err) {
         log({ event: 'agent_meter_settle_failed', reason: err instanceof Error ? err.name : 'error' });
       } finally {
         held.delete(id);
+        modelHeld.delete(id);
+        browserHeld.delete(id);
         await Promise.allSettled([hold.release('global', id), hold.release('account', id)]);
       }
     },

@@ -7,6 +7,7 @@
  *
  *   GET    /v1/agents/templates?lang=en|pt|es     the templates (`templates.ts`), Coffy first; no session, no account
  *   GET    /v1/agents?account=0x…                 the agents (each with its `template`), the plan's caps and `coffy`
+ *                                                 (and `features` while COMPUTER_USE or X402_PAYMENTS is "on", `featuresOf`)
  *   POST   /v1/agents                             { account, template?, name?, instruction?, routine?, push?, locale?, zone? }
  *   GET    /v1/agents/:id?account=0x…
  *   PATCH  /v1/agents/:id                         { account, name?, instruction?, routine?, push?, locale?, zone? }
@@ -14,6 +15,49 @@
  *   DELETE /v1/agents/:id?account=0x…
  *   POST   /v1/agents/:id/run                     { account }: one run now, answered as its `agent_run` card
  *   GET    /v1/agents/:id/results?account=0x…     the last 20 cards, newest first
+ *   POST   /v1/agents/:id/stop                    { account }: stop the running run (`cancelled`), closing its browser
+ *
+ * Computer use (workspace decision 0136 C2.4 and C3.1, proposed): only while `COMPUTER_USE` is exactly "on", `PATCH`
+ * also takes `computerUse: { on, routines }` (the per-bot opt-in, off by default; `routines` only with `on`) and
+ * `/stop` exists. With the flag off `computerUse` is an unknown key (`400`) and `/stop` a `404`, as before.
+ *
+ * x402 payments (workspace decision 0136 rules 2 to 6 and C6, proposed; build step 7). Every route below answers
+ * `404 not_found` unless `X402_PAYMENTS` is exactly "on", before the body is read, and otherwise passes the same gate
+ * and the agent's ownership check (`404 not_found` for an agent the account's root does not hold). Amounts are decimal
+ * strings of USDC (at most six decimals, as the cards carry them). `:ref` is the ask's opaque ref from the run card's
+ * ask (`asks[].ref`, 8 to 64 of `[A-Za-z0-9_-]`, else `400 bad_ref`); a ref lives in its bot's object only, so another
+ * bot's ref is `404 ref_unknown`.
+ *
+ *   GET   /v1/agents/:id/payments?account=0x…
+ *         → { ok, limits, payments: [{ ref, state, card }] }   newest 20; `card` an `x402_payment@1` while open, an
+ *           `x402_receipt@1` once signed, null once declined or expired; `state` shown|quoted|signed|settled|expired|declined
+ *         `limits` = { daily, weekly, left: { today, week }, account: { daily, weekly, left: { today, week } } | null }
+ *   PATCH /v1/agents/:id/payments/limits        { account, daily, weekly }   the bot's limits (rule 3; 10 and 50 by
+ *         default), 0 to 1000, daily ≤ weekly (`400 bad_limits`) → { ok, limits }
+ *   GET   /v1/agents/:id/payments/:ref?account=0x…
+ *         → { ok, state, card, resumable }   `card` null once declined or expired, and for a signed ask whose paid
+ *           retry the merchant refused or failed, until the watcher settles or expires it
+ *   POST  /v1/agents/:id/payments/:ref/quote    { account }   the re-quote when the person taps Pay (C6.4): the plane
+ *         fetches the resource again (https, the host checks, no redirect) and runs the policy and the holds again
+ *         → { ok, card, changed, paymentRequired, accepted, resource }
+ *           `changed`: amount, payee or network differ from the card shown, show `card` again before signing;
+ *           `paymentRequired`: the merchant's `PAYMENT-REQUIRED` value as fetched now (for the phone's own policy,
+ *           cofferdam-app `src/lib/x402/requirements.ts`); `accepted`: the one requirement quoted, which the phone signs
+ *           (`authorization.ts`, `sign.ts`) and echoes unchanged as the payload's `accepted` (`payload.ts`)
+ *   POST  /v1/agents/:id/payments/:ref          { account, paymentSignature }   `paymentSignature` is
+ *         `encodePaymentSignatureHeader(buildPaymentPayload(…))`, from the session's own account, for the quote just
+ *         answered; the plane checks it against the quote, marks the ref used and retries the resource with it unchanged
+ *         → { ok, receipt, resumable, status, resume? }   `receipt` an `x402_receipt@1` (`state: 'reported'` until the
+ *           authorization is seen used on Base); `resume` = { ran, card? , reason? }, the `resume` run's `agent_run` card
+ *   POST  /v1/agents/:id/payments/:ref/decline  { account }   releases the hold → { ok }
+ *   POST  /v1/agents/:id/payments/:ref/resume   { account }   runs the `resume` run again → { ok, ran, card?, reason? }
+ *
+ * Errors: `404 ref_unknown`, `409 ref_used | declined | not_quoted | host_changed | not_402`, `410 ref_expired`,
+ * `422 policy_refused | over_limit | over_account_limit | payment_mismatch` (with `reason`), `502 quote_refused |
+ * payment_refused | merchant_failed`, `503 x402_unavailable`. The quote's answer carries the merchant's payee address
+ * (`accepted.payTo`, and inside the raw `paymentRequired`), which the phone needs to sign; no card does. The paying
+ * address, the nonce and the signature never come back from these routes, and no log line carries them, the payee, the
+ * host or the amount.
  *
  * `routine` is `{ cron, zone, enabled }` or null; `push` is the phone's sealed push address (decision 0131) or null.
  * `template` is a template id: the name and instruction come from it, in the language of `locale`, unless the body
@@ -60,8 +104,24 @@ import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js'
 import type { PasskeySession } from '../services/sessionAttestation.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
 import { findIdentifier } from '../tools/identifiers.js';
+import { flagOn } from '../services/browse/contract.js';
+import type { ComputerUseOptIn } from '../services/agents/core.js';
+import type { Limits } from '../services/x402/ledger.js';
+import { PAYMENT_REF, type LimitsView, type PaymentError, type PaymentView, type QuoteAnswer } from '../services/x402/payments.js';
+import { usdcBaseUnits } from '../services/x402/policy.js';
 
 type C = Context<{ Bindings: Env }>;
+
+/**
+ * What the app may show of decision 0136 (build step 8): `features: { computerUse, x402 }` on `GET /v1/agents` and
+ * `GET /v1/agents/:id`, only while at least one of `COMPUTER_USE` and `X402_PAYMENTS` is exactly "on". With both off
+ * the answers carry no `features` key, as before, and the app shows none of it.
+ */
+export function featuresOf(env: Pick<Env, 'COMPUTER_USE' | 'X402_PAYMENTS'>): { features?: { computerUse: boolean; x402: boolean } } {
+  const computerUse = flagOn(env.COMPUTER_USE);
+  const x402 = flagOn(env.X402_PAYMENTS);
+  return computerUse || x402 ? { features: { computerUse, x402 } } : {};
+}
 
 /** The account's hub, as the routes call it. */
 export interface HubPort {
@@ -84,6 +144,16 @@ export interface AgentPort {
   remove(): Promise<boolean>;
   results(limit?: number): Promise<AgentResult[] | CoreError>;
   run(trigger: RunTrigger): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError>;
+  /** The app's stop (decision 0136 C2.4); absent on an object that predates it. */
+  stop?(): Promise<'stopped' | 'idle'>;
+  // x402 (decision 0136 C6): each answers 'not_found' while `X402_PAYMENTS` is off in the object.
+  paymentList?(): Promise<{ limits: LimitsView; payments: unknown[] } | 'not_found'>;
+  paymentLimits?(set?: Limits): Promise<LimitsView | 'bad_limits' | 'not_found'>;
+  paymentCard?(ref: string): Promise<PaymentView | PaymentError | 'not_found'>;
+  paymentQuote?(ref: string): Promise<QuoteAnswer | PaymentError | 'not_found'>;
+  paymentPay?(ref: string, account: string, paymentSignature: string): Promise<unknown>;
+  paymentDecline?(ref: string): Promise<true | PaymentError | 'not_found'>;
+  paymentResume?(ref: string): Promise<unknown>;
 }
 
 export interface AgentPorts {
@@ -203,6 +273,14 @@ function placeInput(b: Record<string, unknown>, kept: AgentPlace | null): AgentP
   };
 }
 
+function computerUseInput(v: unknown): ComputerUseOptIn {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new BadRequest('computerUse must be an object');
+  const o = v as Record<string, unknown>;
+  for (const k of Object.keys(o)) if (k !== 'on' && k !== 'routines') throw new BadRequest(`unknown key computerUse.${k}`);
+  if (typeof o.on !== 'boolean' || (o.routines !== undefined && typeof o.routines !== 'boolean')) throw new BadRequest('computerUse needs on, and routines as a boolean');
+  return { on: o.on, routines: o.on && o.routines === true };
+}
+
 function strictKeys(b: Record<string, unknown>, allowed: string[]): void {
   for (const k of Object.keys(b)) if (!allowed.includes(k)) throw new BadRequest(`unknown key ${k}`);
 }
@@ -318,7 +396,7 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
       }
     }
     const coffy = await hub.coffy();
-    return c.json({ ok: true, agents, plan: planView(g.plan), coffy });
+    return c.json({ ok: true, agents, plan: planView(g.plan), coffy, ...featuresOf(c.env) });
   });
 
   routes.post('/', async (c) => {
@@ -390,7 +468,7 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     const agent = await owned(c, g);
     if (agent instanceof Response) return agent;
     const view = await agent.get();
-    return isCoreError(view) ? coreFail(c, view) : c.json({ ok: true, agent: view });
+    return isCoreError(view) ? coreFail(c, view) : c.json({ ok: true, agent: view, ...featuresOf(c.env) });
   });
 
   routes.patch('/:id', async (c) => {
@@ -406,7 +484,10 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     if (agent instanceof Response) return agent;
     const patch: UpdateInput = {};
     try {
-      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push', 'locale', 'zone']);
+      // The opt-in is a key only while computer use is on (decision 0136 C8): off, it is unknown, as before.
+      const computerUse = flagOn(c.env.COMPUTER_USE);
+      strictKeys(body, ['account', 'name', 'instruction', 'routine', 'push', 'locale', 'zone', ...(computerUse ? ['computerUse'] : [])]);
+      if (computerUse && body.computerUse !== undefined) patch.computerUse = computerUseInput(body.computerUse);
       if (body.name !== undefined) patch.name = text(body.name, 'name', NAME_MAX_CHARS);
       if (body.instruction !== undefined) patch.instruction = text(body.instruction, 'instruction', INSTRUCTION_MAX_CHARS);
       if (body.routine !== undefined) patch.routine = routineInput(body.routine, g.plan, deps.now());
@@ -499,6 +580,158 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
       return c.json({ ok: false, error: r.error, ...(r.resetsAt ? { resetsAt: r.resetsAt } : {}) }, r.status);
     }
     return c.json({ ok: true, result: out.card });
+  });
+
+  // Stop the running run (decision 0136 C2.4): a 404 unless computer use is on, so nothing changes with the flag off.
+  routes.post('/:id/stop', async (c) => {
+    if (!flagOn(c.env.COMPUTER_USE)) return c.json({ ok: false, error: 'not_found' }, 404);
+    let body: Record<string, unknown>;
+    try {
+      body = await jsonBody(c);
+      strictKeys(body, ['account']);
+    } catch (err) {
+      return fail(c, err);
+    }
+    const g = await gate(c, body.account);
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const state = agent.stop ? await agent.stop() : 'idle';
+    return c.json({ ok: true, stopped: state === 'stopped' });
+  });
+
+  // ── x402 payments (decision 0136 C6): a 404 unless `X402_PAYMENTS` is "on", before anything is read ─────────────
+  const PAY_STATUS: Record<PaymentError | 'not_found' | 'bad_limits', 400 | 404 | 409 | 410 | 422 | 502 | 503> = {
+    not_found: 404,
+    ref_unknown: 404,
+    ref_used: 409,
+    declined: 409,
+    not_quoted: 409,
+    host_changed: 409,
+    not_402: 409,
+    ref_expired: 410,
+    policy_refused: 422,
+    over_limit: 422,
+    over_account_limit: 422,
+    payment_mismatch: 422,
+    quote_refused: 502,
+    payment_refused: 502,
+    merchant_failed: 502,
+    x402_unavailable: 503,
+    bad_limits: 400,
+  };
+  const payFail = (c: C, e: PaymentError | 'not_found' | 'bad_limits', reason?: string) =>
+    c.json({ ok: false, error: e, ...(reason ? { reason } : {}) }, PAY_STATUS[e] ?? 400);
+  const isPayError = (v: unknown): v is PaymentError | 'not_found' | 'bad_limits' => typeof v === 'string' && v in PAY_STATUS;
+  const paymentsOff = (c: C) => (flagOn(c.env.X402_PAYMENTS) ? null : c.json({ ok: false, error: 'not_found' }, 404));
+  const refOf = (c: C): string | null => {
+    const ref = c.req.param('ref') ?? '';
+    return PAYMENT_REF.test(ref) ? ref : null;
+  };
+  const badRef = (c: C) => c.json({ ok: false, error: 'bad_ref', message: 'ref must be 8 to 64 of [A-Za-z0-9_-]' }, 400);
+
+  /** A POST's body, the gate and the agent, for the payment routes. */
+  async function payPost(c: C, keys: string[]): Promise<Response | { agent: AgentPort; body: Record<string, unknown> }> {
+    let body: Record<string, unknown>;
+    try {
+      body = await jsonBody(c);
+      strictKeys(body, ['account', ...keys]);
+    } catch (err) {
+      return fail(c, err);
+    }
+    const g = await gate(c, body.account);
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    return { agent, body };
+  }
+
+  routes.get('/:id/payments', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const out = agent.paymentList ? await agent.paymentList() : 'not_found';
+    return out === 'not_found' ? payFail(c, out) : c.json({ ok: true, ...out });
+  });
+
+  routes.patch('/:id/payments/limits', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const p = await payPost(c, ['daily', 'weekly']);
+    if (p instanceof Response) return p;
+    const daily = usdcBaseUnits(p.body.daily);
+    const weekly = usdcBaseUnits(p.body.weekly);
+    if (daily == null || weekly == null) return c.json({ ok: false, error: 'bad_limits', message: 'daily and weekly must be USDC amounts as decimal strings' }, 400);
+    const out = p.agent.paymentLimits ? await p.agent.paymentLimits({ daily: Number(daily), weekly: Number(weekly) }) : 'not_found';
+    return isPayError(out) ? payFail(c, out) : c.json({ ok: true, limits: out });
+  });
+
+  routes.get('/:id/payments/:ref', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const ref = refOf(c);
+    if (!ref) return badRef(c);
+    const g = await gate(c, c.req.query('account'));
+    if (g instanceof Response) return g;
+    const agent = await owned(c, g);
+    if (agent instanceof Response) return agent;
+    const out = agent.paymentCard ? await agent.paymentCard(ref) : 'not_found';
+    return isPayError(out) ? payFail(c, out) : c.json({ ok: true, ...out });
+  });
+
+  routes.post('/:id/payments/:ref/quote', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const ref = refOf(c);
+    if (!ref) return badRef(c);
+    const p = await payPost(c, []);
+    if (p instanceof Response) return p;
+    const out = p.agent.paymentQuote ? await p.agent.paymentQuote(ref) : 'not_found';
+    if (isPayError(out)) return payFail(c, out);
+    c.header('cache-control', 'no-store');
+    return c.json(out);
+  });
+
+  routes.post('/:id/payments/:ref/decline', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const ref = refOf(c);
+    if (!ref) return badRef(c);
+    const p = await payPost(c, []);
+    if (p instanceof Response) return p;
+    const out = p.agent.paymentDecline ? await p.agent.paymentDecline(ref) : 'not_found';
+    return out === true ? c.json({ ok: true }) : payFail(c, out);
+  });
+
+  routes.post('/:id/payments/:ref/resume', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const ref = refOf(c);
+    if (!ref) return badRef(c);
+    const p = await payPost(c, []);
+    if (p instanceof Response) return p;
+    const out = p.agent.paymentResume ? await p.agent.paymentResume(ref) : 'not_found';
+    return isPayError(out) ? payFail(c, out) : c.json({ ok: true, ...(out as Record<string, unknown>) });
+  });
+
+  routes.post('/:id/payments/:ref', async (c) => {
+    const off = paymentsOff(c);
+    if (off) return off;
+    const ref = refOf(c);
+    if (!ref) return badRef(c);
+    const p = await payPost(c, ['paymentSignature']);
+    if (p instanceof Response) return p;
+    const sig = p.body.paymentSignature;
+    if (typeof sig !== 'string' || !sig || sig.length > 12_000) return c.json({ ok: false, error: 'bad_request', message: 'paymentSignature must be the PAYMENT-SIGNATURE value' }, 400);
+    const out = p.agent.paymentPay ? await p.agent.paymentPay(ref, getAddress(p.body.account as string), sig) : 'not_found';
+    if (isPayError(out)) return payFail(c, out);
+    const o = out as { ok?: true; error?: PaymentError; reason?: string };
+    if (o.error) return payFail(c, o.error, o.reason);
+    c.header('cache-control', 'no-store');
+    return c.json(out as Record<string, unknown>);
   });
 
   routes.get('/:id/results', async (c) => {

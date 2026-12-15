@@ -15,10 +15,11 @@
  * locale and time zone, sealed; its routine, the next run, the failures in a row, the step cap, the phone's sealed push
  * address, the template id it came from and `template_base`, the language and hash of the template text its
  * instruction follows, plain: fixed ids and the hash of a fixed text, never the person's) and its last `RESULTS_KEPT`
- * results, each card sealed. `place_sealed`, `template` and `template_base` came after `v13-agents` was deployed, so
+ * results, each card sealed, and its x402 ledger and limits (`x402/ledger.ts`). `place_sealed`, `template` and `template_base` came after `v13-agents` was deployed, so
  * `migrateAgentTables` adds them to a table made before them.
  */
 
+import { migrateX402AgentTables } from '../x402/ledger.js';
 import { RESERVATION_TTL_MS } from './meter.js';
 
 /** The slice of `ctx.storage.sql` these use; the tests pass `node:sqlite` behind the same shape. */
@@ -198,6 +199,9 @@ export function migrateAgentTables(sql: AgentSql): void {
   if (!cols.includes('place_sealed')) sql.exec('ALTER TABLE agent ADD COLUMN place_sealed TEXT');
   if (!cols.includes('template')) sql.exec('ALTER TABLE agent ADD COLUMN template TEXT');
   if (!cols.includes('template_base')) sql.exec('ALTER TABLE agent ADD COLUMN template_base TEXT');
+  // The per-bot computer-use opt-in (workspace decision 0136 C3.1 and C2.6, proposed): off until the person turns it on.
+  if (!cols.includes('browse_on')) sql.exec('ALTER TABLE agent ADD COLUMN browse_on INTEGER NOT NULL DEFAULT 0');
+  if (!cols.includes('browse_routines')) sql.exec('ALTER TABLE agent ADD COLUMN browse_routines INTEGER NOT NULL DEFAULT 0');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS results (
        seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -207,6 +211,9 @@ export function migrateAgentTables(sql: AgentSql): void {
        sealed TEXT NOT NULL
      )`,
   );
+  // The bot's x402 ledger and limits (workspace decision 0136 rule 3, C6.6): empty until a payment ask, which needs
+  // `X402_PAYMENTS` "on" (`x402/ledger.ts`).
+  migrateX402AgentTables(sql);
 }
 
 export interface AgentRow {
@@ -236,6 +243,10 @@ export interface AgentRow {
    * for an agent made before it was kept (`core.ts` `followedLang`).
    */
   templateBase?: string | null;
+  /** Computer use turned on for this bot by the person (decision 0136 C3.1); absent or false, off. */
+  browseOn?: boolean;
+  /** And for its routines (C2.6, question 19: `ROUTINES_BROWSE_BY_DEFAULT`, off); read only with `browseOn`. */
+  browseRoutines?: boolean;
 }
 
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
@@ -261,20 +272,22 @@ export function readAgentRow(sql: AgentSql): AgentRow | null {
     placeSealed: strOrNull(r.place_sealed),
     template: strOrNull(r.template),
     templateBase: strOrNull(r.template_base),
+    browseOn: Number(r.browse_on ?? 0) === 1,
+    browseRoutines: Number(r.browse_routines ?? 0) === 1,
   };
 }
 
 export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
   sql.exec(
-    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed, template, template_base)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed, template, template_base, browse_on, browse_routines)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (one) DO UPDATE SET
        id = excluded.id, owner = excluded.owner, name_sealed = excluded.name_sealed,
        instruction_sealed = excluded.instruction_sealed, routine = excluded.routine, next_run_at = excluded.next_run_at,
        failures = excluded.failures, step_cap = excluded.step_cap, push = excluded.push,
        running_since = excluded.running_since, created_at = excluded.created_at, updated_at = excluded.updated_at,
        last_run_at = excluded.last_run_at, place_sealed = excluded.place_sealed, template = excluded.template,
-       template_base = excluded.template_base`,
+       template_base = excluded.template_base, browse_on = excluded.browse_on, browse_routines = excluded.browse_routines`,
     row.id,
     row.owner,
     row.nameSealed,
@@ -291,6 +304,8 @@ export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
     row.placeSealed ?? null,
     row.template ?? null,
     row.templateBase ?? null,
+    row.browseOn ? 1 : 0,
+    row.browseRoutines ? 1 : 0,
   );
 }
 
