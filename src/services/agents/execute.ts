@@ -118,7 +118,9 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
     try {
       // Every step after the first is reserved before its model call; a refusal ends the run `skipped` (`run.ts`).
       const reserveStep = (spentMicroUsd: number, inputTokens: number) => meter.reserveStep(id, model, spentMicroUsd, inputTokens);
-      const out = await runAgent({ inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log, reserveStep }, input, usage);
+      // The last step always writes the report with the tools off, so a brief that needs every step for its reads
+      // (Free's cap is 3) ends with an answer, never at `step_cap` (Coffy's run of 2026-12-15).
+      const out = await runAgent({ inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log, reserveStep }, { ...input, answerLast: true }, usage);
       return { ok: true, card: out.card };
     } finally {
       await meter.settle(id, usage);

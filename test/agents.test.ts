@@ -479,6 +479,17 @@ describe('the meter', () => {
     expect(usage.rows.get(ROOT)!.estimatedMicroUsd).toBe(550);
   });
 
+  it('ends an agent run with a report on its last step, never at the step cap (Coffy, 2026-12-15)', async () => {
+    const seen: Record<string, unknown>[] = [];
+    // A model that keeps reading: without answerLast every step asks for tools and the run stops at `step_cap`.
+    const inference = fakeInference([{ calls: [{ name: 'explain' }] }, { calls: [{ name: 'explain' }] }, { content: 'Brief.' }], seen);
+    const base = { usage: new MemoryUsage(), hold: memoryHold(), tools: fakeTools(), now: () => Date.UTC(2026, 11, 15), log: () => {}, cap: 60_000, budget: null, strictGateway: true };
+    const out = await createExecutor(ROOT, { ...base, inference: inference as never })({ ...input(), stepCap: 3 });
+    expect(out).toMatchObject({ ok: true, card: { status: 'done' } });
+    expect(seen).toHaveLength(3);
+    expect(seen[2]!.tools ?? []).toEqual([]);
+  });
+
   it('settles the model calls a run made before it threw', async () => {
     const usage = new MemoryUsage();
     const hold = memoryHold();
