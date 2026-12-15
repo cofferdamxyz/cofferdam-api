@@ -31,7 +31,7 @@
  */
 
 import { rootRefusal } from '../services/accountSuccession.js';
-import { accountRootOf } from '../services/accountSuccession.js';
+import { AccountMovedError, accountRootOf, chainRootOf } from '../services/accountSuccession.js';
 import { accountCapMicro } from '../services/agents/plans.js';
 import type { Context } from 'hono';
 import { getAddress, type Address } from 'viem';
@@ -67,7 +67,18 @@ export interface WorkRouteDeps {
 }
 
 export function envUsageStore(env: Env): ChatUsageStore | null {
-  return env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO, (a) => accountRootOf(env, a)) : null;
+  // A moved chain's root (a meter keyed on the root, as web_read's and the tool gateway's are) still meters: the
+  // gates refuse a moved account's own requests before any meter is read.
+  return env.CHAT_USAGE_DO
+    ? new DurableChatUsageStore(env.CHAT_USAGE_DO, async (a) => {
+        try {
+          return await accountRootOf(env, a);
+        } catch (err) {
+          if (err instanceof AccountMovedError) return chainRootOf(env, a);
+          throw err;
+        }
+      })
+    : null;
 }
 
 /** One instance per isolate: the three Work routers share its authority memo. */

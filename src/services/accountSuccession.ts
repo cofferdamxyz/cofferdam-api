@@ -179,6 +179,22 @@ export async function accountRootOf(
 }
 
 /**
+ * The root of the chain an account belongs to, walking predecessors only and ignoring any successor: for callers
+ * that already hold a root (a meter keyed on it), where `accountRootOf` would answer `AccountMovedError` for a chain
+ * whose first account has moved on. Never a gate: a moved account's own requests are refused by `rootRefusal`.
+ */
+export async function chainRootOf(env: SuccessionEnv, account: string, port: AccountSuccessionPort | null = successionPortOf(env)): Promise<string> {
+  let cur = checkAddress(account);
+  if (!port) return cur;
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
+    const prev = await port.previousOf(cur);
+    if (!prev) return cur;
+    cur = checkAddress(prev);
+  }
+  throw new Error('account succession: the chain is too long');
+}
+
+/**
  * A route's gate on the root, after its session and High checks: null when the
  * account may go on, else the answer: 409 `account_moved` (with the successor)
  * or 503 `succession_unavailable`.
