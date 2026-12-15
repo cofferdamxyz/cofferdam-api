@@ -138,14 +138,16 @@ class PuppeteerDriver implements BrowserDriver {
     if (this.page && this.cdp) return { page: this.page, cdp: this.cdp };
     const browser = await puppeteer.launch(this.binding, { keep_alive: KEEP_ALIVE_MS, recording: false });
     this.browser = browser;
+    const page = await browser.newPage();
+    // C3.11: a popup or new tab is refused, never followed into a page the guards were not set on. Registered after
+    // the run's own page exists and compared with it: registered before, the event for that page fired while
+    // `this.page` was still unset, and the run's own page was closed (TargetCloseError on the first open, 2026-12-15).
     browser.on('targetcreated', (target) => {
-      // C3.11: a popup or new tab is refused, never followed into a page the guards were not set on.
       void target
         .page()
-        .then((p) => (p && p !== this.page ? p.close() : undefined))
+        .then((p) => (p && p !== page ? p.close() : undefined))
         .catch(() => undefined);
     });
-    const page = await browser.newPage();
     page.setDefaultTimeout(ACTION_MS);
     page.setDefaultNavigationTimeout(NAVIGATION_MS);
     const cdp = await page.createCDPSession();
