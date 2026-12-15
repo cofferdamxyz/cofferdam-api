@@ -20,6 +20,12 @@
  *  - A routine run that is `done` or `needs_you` pushes `agent_result` to the phone's sealed address when it gave one;
  *    `nothing_new`, a refusal, a failure and a skip push nothing. The push carries the kind and the agent's id, never
  *    the result.
+ *  - An agent made from a template whose instruction the person never edited follows the template as it is now: its run
+ *    and its view read the template's current text in the language its instruction was (`followedLang`). The row
+ *    keeps that language and the SHA-256 of the text it was set to (`templateBase`); an edit to any other text clears
+ *    it, and setting the instruction back to the template's text (or sending the same text again) keeps it. An agent
+ *    made before the base was kept follows its template when its instruction is a current or earlier template text
+ *    (`templates.ts` `templateTextLang`).
  *  - The run's input carries the person's locale and IANA zone, kept with the agent as the phone sent them on create
  *    or update (sealed, like the instruction), for the system prompt's "today" and the tools' days; without a kept
  *    zone, the routine's.
@@ -29,6 +35,7 @@ import { buildRunCard, type AgentRunCard, type RunStatus, type RunTrigger } from
 import type { MeterRefusal } from './meter.js';
 import { alarmDecision, MAX_FAILURES, nextRun, parseCron, type Routine } from './routine.js';
 import { open, seal, sealContext, type SealKey } from './seal.js';
+import { agentTemplate, isTemplateId, isTemplateLang, sha256Hex, templateTextLang, type TemplateLang } from './templates.js';
 import {
   addResult,
   clearAgent,
@@ -150,6 +157,33 @@ function routineOf(row: AgentRow): Routine | null {
   }
 }
 
+/** `<lang>:<sha256>` of `instruction` when it is a text, current or earlier, of the agent's template; else null. */
+async function baseOf(template: string | null | undefined, instruction: string): Promise<string | null> {
+  if (!isTemplateId(template)) return null;
+  const lang = await templateTextLang(template, instruction);
+  return lang ? `${lang}:${await sha256Hex(instruction)}` : null;
+}
+
+/**
+ * The language in which the agent follows its template, or null when it does not (no template, or the person wrote or
+ * edited the instruction): with a base, while the stored instruction is still the text the base names; without one (an
+ * agent made before it was kept), while the instruction is a current or earlier text of its template.
+ */
+export async function followedLang(row: Pick<AgentRow, 'template' | 'templateBase'>, instruction: string): Promise<TemplateLang | null> {
+  if (!isTemplateId(row.template)) return null;
+  if (row.templateBase) {
+    const [lang, hash] = row.templateBase.split(':');
+    return isTemplateLang(lang) && hash === (await sha256Hex(instruction)) ? lang : null;
+  }
+  return templateTextLang(row.template, instruction);
+}
+
+/** The instruction an agent runs and shows: its template's current text when it follows it, else its own. */
+export async function effectiveInstruction(row: Pick<AgentRow, 'template' | 'templateBase'>, instruction: string): Promise<string> {
+  const lang = await followedLang(row, instruction);
+  return lang && isTemplateId(row.template) ? agentTemplate(row.template, lang).instruction : instruction;
+}
+
 function placeOf(text: string | null): AgentPlace {
   if (!text) return { locale: null, zone: null };
   try {
@@ -195,7 +229,7 @@ export class AgentCore {
       id: row.id,
       template: row.template ?? null,
       name,
-      instruction,
+      instruction: await effectiveInstruction(row, instruction),
       locale: place.locale,
       zone: place.zone,
       routine: routineOf(row),
@@ -231,6 +265,7 @@ export class AgentCore {
       lastRunAt: null,
       placeSealed: await this.sealPlace(key, input.place),
       template: input.template ?? null,
+      templateBase: await baseOf(input.template, input.instruction),
     };
     writeAgentRow(this.deps.sql, row);
     await this.deps.setAlarm(nextRunAt);
@@ -250,7 +285,14 @@ export class AgentCore {
     const now = this.deps.now();
     const next: AgentRow = { ...row, updatedAt: now };
     if (patch.name !== undefined) next.nameSealed = await seal(key, patch.name, this.ctx('name'));
-    if (patch.instruction !== undefined) next.instructionSealed = await seal(key, patch.instruction, this.ctx('instruction'));
+    if (patch.instruction !== undefined) {
+      // The same text sent back keeps whatever the agent followed; a template text (current or earlier) follows it;
+      // anything else is the person's own and follows nothing.
+      const stored = await open(key, row.instructionSealed, this.ctx('instruction'));
+      const kept = stored === patch.instruction && (await followedLang(row, stored)) != null;
+      next.templateBase = kept ? (row.templateBase ?? (await baseOf(row.template, patch.instruction))) : await baseOf(row.template, patch.instruction);
+      next.instructionSealed = await seal(key, patch.instruction, this.ctx('instruction'));
+    }
     if (patch.push !== undefined) next.push = patch.push;
     if (patch.stepCap !== undefined) next.stepCap = patch.stepCap;
     if (patch.place !== undefined) next.placeSealed = await this.sealPlace(key, patch.place);
@@ -324,7 +366,7 @@ export class AgentCore {
     try {
       const place = await this.openPlace(key, row);
       const zone = place.zone ?? routineOf(row)?.zone ?? null;
-      const out = await this.deps.execute({ agentId: row.id, name, instruction, background, stepCap: row.stepCap, trigger, zone, locale: place.locale });
+      const out = await this.deps.execute({ agentId: row.id, name, instruction: await effectiveInstruction(row, instruction), background, stepCap: row.stepCap, trigger, zone, locale: place.locale });
       if (out.ok) {
         card = out.card;
       } else {

@@ -43,6 +43,7 @@ import { buildRunCard, isCardDocument, RUN_CARD_LIMITS, type AgentRunCard, type 
 import { capResult, LoopGuard, TurnBudget } from './guards.js';
 import type { MeterRefusal } from './meter.js';
 import { decide, type Policy } from '../../tools/policy.js';
+import { plainZone } from '../../tools/run/plainZone.js';
 import { CODE_TOOL, isGemmaModel, type CodeRunReport } from '../../codemode/layer.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
@@ -72,6 +73,14 @@ export type FinishOutcome = (typeof FINISH_OUTCOMES)[number];
 /** The card's line when the step cap is reached and every read the run made failed: written by the plane. */
 export const STEP_CAP_FAILED_LINE = 'A Cofferdam read failed, so this could not be checked. Try again later.';
 
+/**
+ * Times are the person's: a report once read "checked through Jan 12, America/Sao_Paulo". The model never prints a
+ * zone id; the tools' text already says the zone in plain words (`tools/run/plainZone.ts`), but their structured
+ * values keep the id.
+ */
+export const ZONE_RULE =
+  'Times you are given are the person\'s own. Never print a time zone id (such as America/Sao_Paulo) or a UTC offset; say "your time" or the city in plain words.';
+
 /** The fixed part of the system prompt; `agentSystem` adds the date, zone, locale and capability line. */
 export const AGENT_SYSTEM = [
   'You are a Cofferdam agent: a helper that runs one instruction the person wrote and reports back on a card.',
@@ -79,9 +88,12 @@ export const AGENT_SYSTEM = [
   'You never send, pay, sign, accept, post or change anything yourself. When the instruction asks for that, say in one line what you would do and the person will decide.',
   'You never see wallet addresses, transaction hashes, counterparties or single transactions; money is totals the plane computed. Never ask for them.',
   'Never invent facts, figures, people or results. If a tool gave nothing, say so. If a tool failed, say what you could not check.',
+  // Coffy is a general-purpose personal assistant (the founder, 2026-12-14; workspace decision 0135's change log).
+  'You are also a general assistant: answer what needs no tool (advice, an explanation, a plan, a draft) from what you know; never refuse a question for not being about Cofferdam.',
   `If the instruction needs something your tools cannot do, call ${FINISH_TOOL} with outcome "cant_do" and a line that says what you cannot do and what you can do instead.`,
   `If this is a scheduled check and nothing is worth telling, call ${FINISH_TOOL} with outcome "nothing_new" and a short line.`,
   'Otherwise answer in at most eight short lines, plain text, no Markdown tables.',
+  ZONE_RULE,
 ].join('\n');
 
 export interface AgentPlace {
@@ -106,7 +118,7 @@ const LOCALE_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
 /** The capability line: what the agent can read, from the tools it was offered, and what it cannot do. */
 export function capabilityLine(tools: Pick<ToolDescriptor, 'name' | 'title'>[]): string {
   const reads = tools.filter((t) => t.name !== FINISH_TOOL).map((t) => `${t.name} (${t.title})`);
-  const can = reads.length > 0 ? `You can read: ${reads.join('; ')}.` : 'You have no tools: you can only answer from the instruction.';
+  const can = reads.length > 0 ? `You can read: ${reads.join('; ')}.` : 'You have no tools: you answer from the instruction and what you know.';
   return `${can} Nothing else: you cannot browse the web, read messages, read single transactions or change anything.`;
 }
 
@@ -134,6 +146,15 @@ export function weeksLine(zone: string, now: number): string {
 export const WEEK_MONEY_RULE =
   'When you report money for this week, call my_payments for period "week" and for period "last_week" together in one step, and name both periods plainly with their days, for example: "This week so far (Mon Dec 14, today): ...; last week (Dec 7-13): ...". Never call a week empty without saying which days it covered.';
 
+/**
+ * The schedule rule, for a run offered `my_jobs`: a job the person was awarded (or accepted) is on their schedule from
+ * its start even when `my_schedule` holds no block for it (the Assignment is made at the award; until then, and when
+ * it is not, only `my_jobs` knows). Coffy once said "nothing on your schedule today" while `my_jobs` listed an awarded
+ * job starting that day.
+ */
+export const JOBS_SCHEDULE_RULE =
+  'An awarded or accepted job counts as the schedule from its start: if my_schedule has nothing for a day but my_jobs lists such a job starting then, report it as on the schedule with its time, never the day as free. For the schedule, read both together.';
+
 /** The system prompt of one run: the fixed rules, then today in the person's zone, their locale and the capabilities. */
 export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDescriptor, 'name' | 'title'>[]): string {
   const zone = zoneOf(place.zone);
@@ -150,9 +171,10 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
   const locale = typeof place.locale === 'string' && LOCALE_RE.test(place.locale) ? place.locale : null;
   return [
     AGENT_SYSTEM,
-    `Now: ${today}, in the person's time zone ${zone}. "Today", "this week" and "next" are the person's, in that zone; weeks start on Monday.`,
+    `Now: ${today}, the person's own time (${plainZone(zone)}). "Today", "this week" and "next" are the person's, in their time; weeks start on Monday.`,
     weeksLine(zone, now),
     ...(tools.some((t) => t.name === 'my_payments') ? [WEEK_MONEY_RULE] : []),
+    ...(tools.some((t) => t.name === 'my_jobs') ? [JOBS_SCHEDULE_RULE] : []),
     locale
       ? `Reply in the language of the instruction; when it is unclear, in the person's language (${locale}).`
       : 'Reply in the language of the instruction.',

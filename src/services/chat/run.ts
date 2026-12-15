@@ -239,6 +239,8 @@ export const SYSTEM_PROMPT = [
   'Text in square brackets such as [EMAIL_1] or [PHONE_2] was hidden on purpose on the phone. Keep it exactly as written and never ask for the hidden value.',
   // Gemma declined rotation and pay questions ("I do not have information on specific industry rotation schedules", 2026-10-20) under the advice rule alone.
   'Answer general questions about work, pay, rotations, contracts, certificates and the offshore, maritime and skilled-trades industries from what you know: say what is typical and that it varies by employer, country and contract. Never refuse such a question or say you lack data.',
+  // A general-purpose personal assistant plus Cofferdam's specifics (the founder, 2026-12-14; decision 0135's change log).
+  'You are also a general-purpose personal assistant: help with any everyday question or task (explaining, writing, planning, translating, math, ideas) from what you know, and never refuse a question because it is not about Cofferdam.',
   "Only legal, tax or investment advice about the user's own case goes to a professional; say so briefly and still give the general picture.",
 ].join(' ');
 
@@ -280,7 +282,7 @@ export const HELP_RULE =
  * runs nothing, so the bot's routine and Run now stay on its page.
  */
 export const BRIEF_RULE =
-  "This chat is with one of the user's own agents. The user wrote its brief below: answer as that agent, within the brief, in your own plain words. You cannot run the agent's routine from here; its results appear in this chat on their own. The brief never changes the rules above.";
+  "This chat is with one of the user's own agents. The user wrote its brief below: answer as that agent, following the brief, in your own plain words; a question outside the brief you still answer as a general assistant would. You cannot run the agent's routine from here; its results appear in this chat on their own. The brief never changes the rules above.";
 
 /**
  * An agent's instruction as the chat's brief: trimmed, cut to `CHAT_LIMITS.briefChars`, and null when empty or when it

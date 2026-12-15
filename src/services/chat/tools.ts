@@ -25,7 +25,8 @@ import type { Env } from '../../env.js';
 import { list, toolOf } from '../../tools/gateway.js';
 import type { ToolSession } from '../../tools/sessions.js';
 import type { ToolDeps } from '../../tools/types.js';
-import { capabilityLine, type AgentTools } from '../agents/run.js';
+import { capabilityLine, JOBS_SCHEDULE_RULE, ZONE_RULE, type AgentTools } from '../agents/run.js';
+import { plainZone } from '../../tools/run/plainZone.js';
 
 /** The reads a Thinking turn is offered. */
 export const CHAT_TOOL_NAMES = ['my_payments', 'my_schedule', 'my_jobs', 'explain', 'hand_off'] as const;
@@ -98,10 +99,11 @@ export function nowLine(zone: string | null | undefined, now: number): string {
     minute: '2-digit',
     hourCycle: 'h23',
   }).format(new Date(now));
-  return `Now: ${today}, in the user's time zone ${z}. "Today", "this week" and "Saturday" are the user's, in that zone; weeks start on Monday.`;
+  return `Now: ${today}, the user's own time (${plainZone(z)}). "Today", "this week" and "Saturday" are the user's, in their time; weeks start on Monday.`;
 }
 
 /** A lookup turn's system prompt: the chat's own (rules, facts, profile), the lookup rules, today and the capabilities. */
 export function lookupSystem(base: string, zone: string | null | undefined, now: number, offered: { name: string; title: string }[]): string {
-  return `${base}\n\n${LOOKUP_RULES}\n${nowLine(zone, now)}\n${capabilityLine(offered)}`;
+  const jobs = offered.some((t) => t.name === 'my_jobs') ? `\n${JOBS_SCHEDULE_RULE}` : '';
+  return `${base}\n\n${LOOKUP_RULES}\n${nowLine(zone, now)}\n${ZONE_RULE}${jobs}\n${capabilityLine(offered)}`;
 }

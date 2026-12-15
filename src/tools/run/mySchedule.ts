@@ -15,6 +15,7 @@ import { localOf, rangeWindow, zoneOr, type ScheduleRange } from '@cofferdam/too
 import type { AssignmentView } from '../../services/schedule/store.js';
 import type { ToolRunner } from '../types.js';
 import { personSourcesOf } from './personSources.js';
+import { withPlainZone } from './plainZone.js';
 
 const KIND: Record<AssignmentView['issuer'], string> = { self: 'Own entry', hirer: 'Job', company: 'Company shift' };
 const PLACE = { onsite: 'on site', remote: 'remote' } as const;
@@ -67,5 +68,6 @@ export const runMySchedule: ToolRunner<{ range: ScheduleRange }, MySchedule> = a
   }
   const { blocks, count, truncated } = scheduleBlocks(read.assignments, window, input.range, now, zone);
   const value: MySchedule = { range: input.range, zone, from: window.fromDay, to: window.toDay, blocks, count, truncated };
-  return { ok: true, value, text: myScheduleText(value) };
+  // The value keeps the zone id (the card's field); the text the model reads says it in plain words (`plainZone.ts`).
+  return { ok: true, value, text: withPlainZone(myScheduleText(value), zone) };
 };

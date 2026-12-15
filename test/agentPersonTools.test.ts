@@ -386,6 +386,8 @@ describe('my_payments on a Monday, and the blocks before the record', () => {
     const last = await callTool(ENV, d, 'my_payments', { period: 'last_week', direction: 'in' }, agentCall(owner(), MONDAY));
     expect(last.structuredContent).toMatchObject({ from: '2026-12-07', to: '2026-12-13', received: [{ token: 'USDC', total: '250' }], countIn: 1 });
     expectClean(last);
+    expect(last.content.map((c) => c.text).join('\n')).not.toContain(SAO_PAULO);
+    expect(last.content.map((c) => c.text).join('\n')).toContain('Sao Paulo time');
   });
 
   it('tells the agent, on that Monday, to read this week and last week together and name both', () => {
@@ -527,6 +529,8 @@ describe('my_jobs', () => {
     expect(jobs.map((j) => j.title)).not.toContain('Not mine');
     expectClean(r);
     expect(r.content[0]!.text).toContain('As hirer: Paint a bedroom (award due, 80 USDC');
+    expect(r.content[0]!.text).toContain('Times in Sao Paulo time.');
+    expect(r.content[0]!.text).not.toContain(SAO_PAULO);
   });
 
   it('reads an expired open job as unfilled, leaves out a stale offer and a lapsed choice', async () => {
@@ -703,6 +707,10 @@ describe('my_schedule', () => {
     });
     expectClean(r);
     expect(JSON.stringify(r)).not.toContain('c2VjcmV0');
+    // The text the model reads names the zone in plain words, never the id (the value keeps it for the card).
+    const text = r.content.map((c) => c.text).join('\n');
+    expect(text).toContain('(Sao Paulo time)');
+    expect(text).not.toContain(SAO_PAULO);
   });
 
   it('answers the next blocks coming up for range next', async () => {

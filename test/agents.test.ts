@@ -608,7 +608,7 @@ describe('an agent', () => {
     const system = String((seen[0]!.messages as { content: string }[])[0]!.content);
     // 20:30 UTC on the 14th is 05:30 on Tuesday the 15th in Tokyo.
     expect(system).toContain('Tuesday, December 15, 2026');
-    expect(system).toContain('time zone Asia/Tokyo');
+    expect(system).toContain("the person's own time (Tokyo time)");
     expect(system).toContain('(ja-JP)');
     expect(system).toContain('explain (Explain)');
   });

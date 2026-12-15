@@ -25,6 +25,7 @@ import { localStamp, zoneOr, type HirerJobRow, type WorkerOfferRow } from '@coff
 import { ACCEPT_WINDOW_MS, CHOSEN_TTL_MS } from '../../services/work/jobRequests.js';
 import type { ToolRunner } from '../types.js';
 import { formatUnits, offerDeadline, personSourcesOf } from './personSources.js';
+import { withPlainZone } from './plainZone.js';
 
 /** The decimals of the tokens a job's terms may name (cofferdam-app `src/lib/work/terms.ts`). */
 const TERMS_DECIMALS: Record<string, number> = { USDC: 6, BRS: 6 };
@@ -128,5 +129,5 @@ export const runMyJobs: ToolRunner<Record<string, never>, MyJobs> = async (ctx) 
     ...read.hirer.map((r) => hirerView(r, now, zone)),
   ].filter((j): j is JobView => j !== null);
   const value: MyJobs = { zone, jobs };
-  return { ok: true, value, text: myJobsText(value) };
+  return { ok: true, value, text: withPlainZone(myJobsText(value), zone) };
 };

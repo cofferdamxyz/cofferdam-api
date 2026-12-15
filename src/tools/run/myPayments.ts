@@ -33,6 +33,7 @@ import { periodWindow, zoneOr, type PaymentPeriod, type PaymentRow } from '@coff
 
 import type { ToolRunner } from '../types.js';
 import { formatUnits, personSourcesOf } from './personSources.js';
+import { withPlainZone } from './plainZone.js';
 
 /** Totals per token, in first-seen order, as whole-unit decimal strings. */
 export function totals(rows: readonly PaymentRow[], direction: 'in' | 'out'): { totals: TokenTotal[]; count: number } {
@@ -57,7 +58,7 @@ export const runMyPayments: ToolRunner<{ period: PaymentPeriod; direction?: Paym
   if (!read.ok) {
     if (read.reason === 'unavailable') return { ok: false, error: 'unavailable', message: 'Payments could not be read just now.' };
     const value: MyPayments = { ...base, received: [], sent: [], countIn: null, countOut: null, note: NO_RECORD_NOTE };
-    return { ok: true, value, text: paymentsText(value, direction) };
+    return { ok: true, value, text: withPlainZone(paymentsText(value, direction), zone) };
   }
   const inn = totals(read.rows, 'in');
   const out = totals(read.rows, 'out');
@@ -74,5 +75,5 @@ export const runMyPayments: ToolRunner<{ period: PaymentPeriod; direction?: Paym
     countOut: direction === 'in' ? null : out.count,
     ...(notes.length ? { note: notes.join(' ') } : {}),
   };
-  return { ok: true, value, text: paymentsText(value, direction) };
+  return { ok: true, value, text: withPlainZone(paymentsText(value, direction), zone) };
 };

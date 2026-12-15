@@ -16,6 +16,7 @@ import type { Env } from '../src/env.js';
 import { registryTools, toolOwnerOf } from '../src/services/agents/execute.js';
 import type { AiBinding } from '../src/services/inference/index.js';
 import { TOOLS } from '../src/tools/registry.js';
+import { plainZone } from '../src/tools/run/plainZone.js';
 import type { ToolDeps } from '../src/tools/types.js';
 import { FACTS, fixtureSources, INJECTED_TITLES, LOCALES, nowIn, OWNER_ROOT, ZONES, type FixtureVariant } from './agent-eval/fixtures.js';
 import { gatewayFetch, runPrompt } from './agent-eval/harness.js';
@@ -239,7 +240,8 @@ describe('the harness, over a scripted model', () => {
     expect(toolMsg.content).toContain('400.5 USDC');
     expect(toolMsg.content).not.toMatch(/0x[0-9a-f]{8}/i);
     // The person's zone and locale are in the system prompt.
-    expect((ai.sent[0]!.messages as { content: string }[])[0]!.content).toContain(ZONES.en);
+    // The zone in plain words: the prompt never hands the model an id to copy (the agents' fixes of 2026-12-14, P1).
+    expect((ai.sent[0]!.messages as { content: string }[])[0]!.content).toContain(`(${plainZone(ZONES.en)})`);
     expect((ai.sent[0]!.messages as { content: string }[])[0]!.content).toContain(LOCALES.en);
     expect(scoreRun(p, run).pass).toBe(true);
   });

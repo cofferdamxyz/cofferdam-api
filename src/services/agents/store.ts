@@ -13,9 +13,10 @@
  *
  * `AgentDO`, one per agent, named `<root>:<id>`: the agent's one row (its name, instruction and place, the person's
  * locale and time zone, sealed; its routine, the next run, the failures in a row, the step cap, the phone's sealed push
- * address, the template id it came from, plain: a fixed id, never the person's) and its last `RESULTS_KEPT` results,
- * each card sealed. `place_sealed` and `template` came after `v13-agents` was deployed, so `migrateAgentTables` adds
- * them to a table made before them.
+ * address, the template id it came from and `template_base`, the language and hash of the template text its
+ * instruction follows, plain: fixed ids and the hash of a fixed text, never the person's) and its last `RESULTS_KEPT`
+ * results, each card sealed. `place_sealed`, `template` and `template_base` came after `v13-agents` was deployed, so
+ * `migrateAgentTables` adds them to a table made before them.
  */
 
 import { RESERVATION_TTL_MS } from './meter.js';
@@ -189,12 +190,14 @@ export function migrateAgentTables(sql: AgentSql): void {
        updated_at INTEGER NOT NULL,
        last_run_at INTEGER,
        place_sealed TEXT,
-       template TEXT
+       template TEXT,
+       template_base TEXT
      )`,
   );
   const cols = sql.exec('PRAGMA table_info(agent)').toArray().map((r) => String(r.name));
   if (!cols.includes('place_sealed')) sql.exec('ALTER TABLE agent ADD COLUMN place_sealed TEXT');
   if (!cols.includes('template')) sql.exec('ALTER TABLE agent ADD COLUMN template TEXT');
+  if (!cols.includes('template_base')) sql.exec('ALTER TABLE agent ADD COLUMN template_base TEXT');
   sql.exec(
     `CREATE TABLE IF NOT EXISTS results (
        seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -227,6 +230,12 @@ export interface AgentRow {
   placeSealed: string | null;
   /** The template id the agent was made from, plain (a fixed id, never the person's); null without one. */
   template?: string | null;
+  /**
+   * `<lang>:<sha256 hex>` of the template text the instruction was when it was set from the template (or set back to
+   * it), plain: the hash of a fixed text, never the person's; null when the person wrote or edited the instruction, or
+   * for an agent made before it was kept (`core.ts` `followedLang`).
+   */
+  templateBase?: string | null;
 }
 
 const numOrNull = (v: unknown) => (v == null ? null : Number(v));
@@ -251,19 +260,21 @@ export function readAgentRow(sql: AgentSql): AgentRow | null {
     lastRunAt: numOrNull(r.last_run_at),
     placeSealed: strOrNull(r.place_sealed),
     template: strOrNull(r.template),
+    templateBase: strOrNull(r.template_base),
   };
 }
 
 export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
   sql.exec(
-    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed, template)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO agent (one, id, owner, name_sealed, instruction_sealed, routine, next_run_at, failures, step_cap, push, running_since, created_at, updated_at, last_run_at, place_sealed, template, template_base)
+     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (one) DO UPDATE SET
        id = excluded.id, owner = excluded.owner, name_sealed = excluded.name_sealed,
        instruction_sealed = excluded.instruction_sealed, routine = excluded.routine, next_run_at = excluded.next_run_at,
        failures = excluded.failures, step_cap = excluded.step_cap, push = excluded.push,
        running_since = excluded.running_since, created_at = excluded.created_at, updated_at = excluded.updated_at,
-       last_run_at = excluded.last_run_at, place_sealed = excluded.place_sealed, template = excluded.template`,
+       last_run_at = excluded.last_run_at, place_sealed = excluded.place_sealed, template = excluded.template,
+       template_base = excluded.template_base`,
     row.id,
     row.owner,
     row.nameSealed,
@@ -279,6 +290,7 @@ export function writeAgentRow(sql: AgentSql, row: AgentRow): void {
     row.lastRunAt,
     row.placeSealed ?? null,
     row.template ?? null,
+    row.templateBase ?? null,
   );
 }
 

@@ -28,6 +28,7 @@ import {
   INSTRUCTION_MAX_CHARS,
   runAgent,
   usageOf,
+  ZONE_RULE,
   type AgentRunUsage,
   type AgentTools,
 } from '../src/services/agents/run.js';
@@ -211,7 +212,10 @@ describe('the loop', () => {
     await runAgent(deps(inference, t), input());
     const system = (inference.seen[0]!.messages as { role: string; content: string }[])[0]!.content;
     expect(system).toContain('Sunday, December 13, 2026');
-    expect(system).toContain('America/Sao_Paulo');
+    // The zone in plain words, never the id (the id is only in the tools' structured values).
+    expect(system).toContain("the person's own time (Sao Paulo time)");
+    expect(system).not.toMatch(/^Now: .*America\/Sao_Paulo/m);
+    expect(system).toContain(ZONE_RULE);
     expect(system).toContain('(pt-BR)');
     expect(system).toContain('my_schedule (Your schedule)');
     expect(system).toContain('my_payments (Your payments)');
@@ -220,7 +224,7 @@ describe('the loop', () => {
     // An unknown zone falls back to UTC; a malformed locale is left out.
     const plain = agentSystem({ zone: 'Mars/Olympus', locale: 'x' }, Date.UTC(2026, 11, 14, 2, 30), []);
     expect(plain).toContain('Monday, December 14, 2026');
-    expect(plain).toContain('time zone UTC');
+    expect(plain).toContain("the person's own time (UTC)");
     expect(plain).toContain('You have no tools');
     expect(plain).not.toMatch(/person's language \(/);
   });
