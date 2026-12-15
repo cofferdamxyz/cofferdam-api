@@ -24,7 +24,7 @@ import type { AssignmentView } from '../src/services/schedule/store.js';
 import { ACCEPT_WINDOW_MS, CHOSEN_TTL_MS, hirerTag, JOB_RETENTION_MS } from '../src/services/work/jobRequests.js';
 import { workPseudonym } from '../src/services/work/pseudonym.js';
 import { findIdentifier } from '../src/tools/identifiers.js';
-import { AWARDED_RECENT_MS, readTerms } from '../src/tools/myJobs.js';
+import { AWARDED_RECENT_MS, jobWhen, readTerms } from '../src/tools/myJobs.js';
 import { BEFORE_RECORD_NOTE, NO_RECORD_NOTE, TRUNCATED_NOTE } from '../src/tools/myPayments.js';
 import {
   accountSetOf,
@@ -638,6 +638,49 @@ describe('my_jobs', () => {
     expect(read.hirer[0]).toMatchObject({ state: 'open', endedAt: null });
     expect(read.hirer[1]).toMatchObject({ state: 'awarded', endedAt: NOW - 30_000 + 24 });
     expect(read.hirer.map((h) => readTerms(h.terms, 'UTC').title)).not.toContain('Too old');
+  });
+
+  it('gives an awarded job its booked end, from the terms’ end or their length, in the value and the text', async () => {
+    // The kitchen job of 2026-12-15's run: booked Mon Dec 14, 09:00-11:00, once read as "no end time, so ongoing".
+    const kitchen = (over: Record<string, unknown>): HirerJobRow => ({
+      state: 'awarded',
+      terms: terms('Clean a restaurant kitchen', { start: '2026-12-14T09:00:00-03:00', ...over }),
+      createdAt: NOW - 3 * 86_400_000,
+      expiresAt: NOW - 3 * 86_400_000,
+      firstAcceptAt: NOW - 3 * 86_400_000,
+      chosenAt: NOW - 3 * 86_400_000,
+      endedAt: NOW - 3 * 86_400_000,
+      accepts: 1,
+    });
+    const d = deps({
+      jobs: async () => ({
+        ok: true,
+        hirer: [kitchen({ end: '2026-12-14T11:00:00-03:00' }), kitchen({ end: undefined, hours: 2 }), kitchen({ end: null, length: 'PT2H' })],
+        worker: [],
+      }),
+    });
+    const r = await callTool(ENV, d, 'my_jobs', {}, agentCall());
+    expect(r.status).toBe('ok');
+    const jobs = (r.structuredContent as { jobs: { state: string; start: string | null; end: string | null }[] }).jobs;
+    expect(jobs).toHaveLength(3);
+    for (const j of jobs) expect(j).toMatchObject({ state: 'awarded', start: '2026-12-14 09:00', end: '2026-12-14 11:00' });
+    const text = r.content[0]!.text;
+    expect(text.split('\n').filter((l) => l.includes('Clean a restaurant kitchen (awarded, 120 USDC, Mon Dec 14, 09:00-11:00)'))).toHaveLength(3);
+    expect(text).not.toMatch(/no end|ongoing/);
+  });
+
+  it('writes a job’s window in words, across midnight, and says when the terms set no end', () => {
+    const t = (over: Record<string, unknown>) => terms('A shift', over);
+    expect(jobWhen(t({ start: '2026-12-14T09:00:00-03:00', end: '2026-12-14T11:00:00-03:00' }), SAO_PAULO)).toBe('Mon Dec 14, 09:00-11:00');
+    expect(jobWhen(t({ start: '2026-12-14T22:00:00-03:00', end: '2026-12-15T02:00:00-03:00' }), SAO_PAULO)).toBe('Mon Dec 14, 22:00-Tue Dec 15, 02:00');
+    expect(jobWhen(t({ start: '2026-12-14T09:00:00-03:00', end: null }), SAO_PAULO)).toBe('Mon Dec 14, from 09:00 (the terms set no end time)');
+    expect(jobWhen(t({ start: '2026-12-14T09:00:00-03:00', end: null, length: 'PT1H30M' }), SAO_PAULO)).toBe('Mon Dec 14, 09:00-10:30');
+    expect(jobWhen(t({ start: null, end: null }), SAO_PAULO)).toBeNull();
+    // An end before the start, more than a day after it, or a length past a day is not read.
+    expect(readTerms(t({ start: '2026-12-14T09:00:00-03:00', end: '2026-12-14T08:00:00-03:00' }), 'UTC').end).toBeNull();
+    expect(readTerms(t({ start: '2026-12-14T09:00:00-03:00', end: '2026-12-16T09:00:00-03:00' }), 'UTC').end).toBeNull();
+    expect(readTerms(t({ start: '2026-12-14T09:00:00-03:00', end: null, hours: 30 }), 'UTC').end).toBeNull();
+    expect(readTerms(t({ start: null, end: '2026-12-14T11:00:00-03:00' }), 'UTC').end).toBeNull();
   });
 
   it('reads only the task, pay, times and scope of the terms', () => {
