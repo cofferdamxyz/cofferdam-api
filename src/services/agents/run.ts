@@ -62,7 +62,7 @@ import { BROWSE_DESCRIPTION, BROWSE_INPUT_SCHEMA, BROWSE_SAFE_TOOLS, BROWSE_TITL
 import { BROWSE_LOCK_RULE, BROWSE_RULES, browseCapabilityLine, offersBrowse } from '../browse/prompt.js';
 import { AGENT_BROWSE_MAX_TOKENS, browseSummary, MAX_BROWSE_PER_STEP, type AgentBrowseTool } from '../browse/agentBrowse.js';
 import { browseModelFailure, type BrowseEnd } from '../browse/executor.js';
-import { offersWeb, WEB_READ_TEXT_MAX_CHARS, WEB_RULES, WEB_TOOL_NAMES, webSourcesCard } from '../web/contract.js';
+import { offersWeb, WEB_READ_TEXT_MAX_CHARS, WEB_RULES, WEB_TOOL_NAMES, webSourcesCard, type WebSource } from '../web/contract.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
 export const AGENT_MAX_TOKENS = 1_200;
@@ -235,6 +235,22 @@ export function agentSystem(place: AgentPlace, now: number, tools: Pick<ToolDesc
     ...((offersBrowse(tools) || offersWeb(tools)) && tools.some((t) => familyOf(t.name, 'read') === 'personal') ? [BROWSE_LOCK_RULE] : []),
     ...(offersWeb(tools) ? [WEB_RULES] : []),
   ].join('\n');
+}
+
+/**
+ * Adds a tool's card to the run's: every `web_sources` card joins the first one (up to the card's own limit), since
+ * the run card keeps only a few cards and each source must stay citable (the founder, 2026-12-15).
+ */
+export function addCard(cards: Record<string, unknown>[], doc: Record<string, unknown>): void {
+  if (doc.card === 'web_sources' && Array.isArray(doc.sources)) {
+    const first = cards.find((c) => c.card === 'web_sources' && Array.isArray(c.sources));
+    if (first) {
+      const merged = webSourcesCard([...(first.sources as WebSource[]), ...(doc.sources as WebSource[])]);
+      if (merged) first.sources = merged.sources;
+      return;
+    }
+  }
+  cards.push(doc);
 }
 
 /** The grant an agent's tool calls carry: built by the session (`tools/sessions.ts`), re-exported for one release. */
@@ -706,7 +722,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       // A page the browser showed is a source the reply may cite, as a page web_read read is (the app's chips).
       if ('host' in out) {
         const source = webSourcesCard([{ host: out.host, title: out.title || null }]);
-        if (source) cards.push({ ...source });
+        if (source) addCard(cards, { ...source });
       }
       const outcome = r.step.end ?? ('blocked' in out ? out.blocked : 'ok');
       if ('blocked' in out) tally.refused += 1;
@@ -754,13 +770,13 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
         // A code run's cards come from the inner results the host saw, never from the code's return value.
         if (result.status === 'ok') tally.ok += 1;
         else tally.failed += 1;
-        for (const doc of run.cards) if (isCardDocument(doc)) cards.push(doc);
+        for (const doc of run.cards) if (isCardDocument(doc)) addCard(cards, doc);
         reply(capResult(resultText));
         continue;
       }
       if (result.status === 'ok') {
         tally.ok += 1;
-        if (isCardDocument(result.structuredContent)) cards.push(result.structuredContent);
+        if (isCardDocument(result.structuredContent)) addCard(cards, result.structuredContent);
       } else {
         tally.failed += 1;
       }
