@@ -154,6 +154,18 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
         routinesMayBrowse: input.browse.routines,
       });
       if (browsing) model = browseModel;
+      // Which part of the gate held a browsing run back (2026-12-15, the first live test): booleans and the plan's id only.
+      deps.log({
+        event: 'agent_browse_gate',
+        browsing,
+        flag: flagOn(deps.browse.computerUse()),
+        plan: deps.browse.plan.id,
+        planAllows: deps.browse.plan.computerUse,
+        model: BROWSE_MODELS.has(browseModel),
+        background: input.background,
+      });
+    } else if (input.browse || deps.browse) {
+      deps.log({ event: 'agent_browse_gate', browsing: false, provider: Boolean(deps.browse), optedIn: Boolean(input.browse) });
     }
     const id = crypto.randomUUID();
     const reserved = browsing
