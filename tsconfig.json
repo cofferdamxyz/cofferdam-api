@@ -24,6 +24,6 @@
     },
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/**/*.ts", "xmtp/**/*.ts"],
+  "include": ["src/**/*.ts", "xmtp/**/*.ts", "browser/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

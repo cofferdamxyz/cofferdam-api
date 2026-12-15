@@ -758,7 +758,7 @@ describe('the executor', () => {
       get AGENT_HUB_DO(): never {
         throw new Error('read the hub');
       },
-      get BROWSER(): never {
+      get BROWSER_RUN(): never {
         throw new Error('read the binding');
       },
     });

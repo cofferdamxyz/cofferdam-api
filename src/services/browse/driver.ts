@@ -3,8 +3,9 @@
 
 /**
  * The seam between the browse executor and a browser (workspace decision 0136 C10 step 3). The real driver over
- * Browser Run (`@cloudflare/puppeteer`) is build step 9, the founder's, after the C9 gates; until then only
- * `test/browse/fakeBrowserDriver.ts` implements this, and the env shim (`browserEnv.ts`) answers "driver unavailable".
+ * Browser Run (`@cloudflare/puppeteer`, `puppeteerDriver.ts`, build step 9) runs in the Worker `cofferdam-browser`
+ * (`browser/`); the plane's implementation is `rpcDriver.ts`, over the service binding `BROWSER_RUN` (`remote.ts`), and
+ * the tests' is `test/fixtures/browse/fakeBrowserDriver.ts`.
  *
  * What a real driver must do to satisfy this contract (C2, C3):
  *  - one fresh browser per run, no cookies, no profile, session recording off, `keepAlive` 60 s;

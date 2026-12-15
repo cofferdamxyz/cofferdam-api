@@ -16,6 +16,7 @@ import type { AttachmentIssuerDO } from './services/attachmentIssuerDO.js';
 import type { AttachmentQuotaDO } from './services/attachmentQuotaDO.js';
 import type { BindBundleDO } from './services/bindBundleDO.js';
 import type { PushEventsBinding } from './services/notify.js';
+import type { BrowserRunBinding } from './services/browse/remote.js';
 import type { ChatUsageDO } from './services/chatUsageDO.js';
 import type { KeyBudgetDO } from './services/keyBudgetDO.js';
 import type { KycDO } from './services/kycDO.js';
@@ -841,7 +842,7 @@ export interface Env {
   AGENT_DO?: DurableObjectNamespace<AgentDO>;
   /**
    * Computer use (workspace decision 0136 C8, proposed): exactly `"on"` lets a bot that opted in browse; anything else,
-   * or unset, and the `browse` tool is never offered and `BROWSER` is never read (`services/browse/browserEnv.ts`).
+   * or unset, and the `browse` tool is never offered and `BROWSER_RUN` is never read (`services/browse/browserEnv.ts`).
    * `"off"` in `wrangler.jsonc`. Setting it back to `"off"` is the kill switch: the executor reads it before every action.
    */
   COMPUTER_USE?: string;
@@ -849,7 +850,7 @@ export interface Env {
   X402_PAYMENTS?: string;
   /**
    * Page reads for the chat and the bots (the founder, 2026-12-15; `services/web/`): exactly `"on"` offers the gated tool
-   * `web_read` (one public page as text through Browser Run's `markdown` quick action on the `BROWSER` binding) to a
+   * `web_read` (one public page as text through Browser Run's `markdown` quick action, through `BROWSER_RUN`) to a
    * signed-in person whose plan has `webSearch` (Pro, Max, Ultra; `DEV_PRO_ROOTS`); anything else, or unset, and it is
    * neither offered nor run. `"off"` in `wrangler.jsonc`.
    */
@@ -861,8 +862,13 @@ export interface Env {
   FIRECRAWL_API_KEY?: string;
   /** Optional: Firecrawl's API base, `https://api.firecrawl.dev` when unset; an `https://` origin only, else unconfigured. */
   FIRECRAWL_BASE_URL?: string;
-  /** Browser Run (decision 0136 C2.1): not bound in `wrangler.jsonc` until the founder's step 9; unbound, no browser. */
-  BROWSER?: Fetcher;
+  /**
+   * Browser Run (decision 0136 C2.1), reached only through the Worker `cofferdam-browser` (`browser/`), which holds the
+   * only `BROWSER` binding: its named entrypoint `BrowserEntrypoint` over this service binding (`services/browse/remote.ts`:
+   * `newDriver()` for computer use, `markdown()` for `web_read`). The plane has no `browser` binding (the founder,
+   * 2026-12-15). Unbound, no browser and no page reads.
+   */
+  BROWSER_RUN?: BrowserRunBinding;
   /**
    * The secret an agent's name, instruction and results are sealed under at rest (AES-256-GCM, a key derived with
    * HKDF-SHA-256; at least 32 characters). Unset, the routes answer `503 agent_key_unprovisioned`. Rotating it makes

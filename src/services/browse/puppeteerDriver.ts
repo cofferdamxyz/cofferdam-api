@@ -14,6 +14,9 @@
  *    nodes' backend DOM ids, input values never read (only an input's `type`, `autocomplete` and `name`, for the
  *    field refusal).
  *
+ * It runs in the Worker `cofferdam-browser` (`browser/`), the only one with a `BROWSER` binding (the founder, 2026-12-15);
+ * the plane drives it over RPC (`remote.ts`, `rpcDriver.ts`) and never bundles it.
+ *
  * What it does not close (C9): the browser resolves names itself after the plane's host check (DNS rebinding), and
  * whether Browser Run reaches private ranges is Cloudflare's to answer. The executor logs only `err.name`.
  */
@@ -291,7 +294,7 @@ export function attributesOf(flat: readonly string[]): InputAttrs {
   return a;
 }
 
-/** The factory `browserEnv.ts` hands a run: one fresh driver over the `BROWSER` binding. */
+/** One fresh driver over the `BROWSER` binding; called only by `cofferdam-browser` (`browser/src/index.ts`), never the plane. */
 export function puppeteerDriver(binding: Fetcher): BrowserDriver {
   return new PuppeteerDriver(binding as unknown as BrowserWorker);
 }

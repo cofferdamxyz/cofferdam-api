@@ -11,6 +11,7 @@ import { describe, expect, it } from 'vitest';
 
 import { agentSystem, capabilityLine } from '../src/services/agents/run.js';
 import { browserFor, browseFlags } from '../src/services/browse/browserEnv.js';
+import type { BrowserRunBinding } from '../src/services/browse/remote.js';
 import { browseHostOf, browseText, flagOn, readBrowseAction, UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../src/services/browse/contract.js';
 import type { AxNode } from '../src/services/browse/driver.js';
 import { BrowseSession, browseModelFailure, randomRef, renderTree, type BrowseDeps, type BrowseStep } from '../src/services/browse/executor.js';
@@ -187,20 +188,20 @@ describe('the field refusal (C3.5, C3.10)', () => {
 });
 
 describe('the env shim (C8, C10 step 3)', () => {
-  const binding = {} as Fetcher;
+  const binding = {} as BrowserRunBinding;
   it('answers unavailable unless the flag is on, the binding is there and a driver exists', () => {
     const touching = {
       COMPUTER_USE: 'off',
-      get BROWSER(): Fetcher {
+      get BROWSER_RUN(): BrowserRunBinding {
         throw new Error('the binding was read with the flag off');
       },
     };
     expect(browserFor(touching)).toEqual({ ok: false, reason: 'flag_off' });
-    expect(browserFor({ COMPUTER_USE: 'On', BROWSER: binding })).toEqual({ ok: false, reason: 'flag_off' });
+    expect(browserFor({ COMPUTER_USE: 'On', BROWSER_RUN: binding })).toEqual({ ok: false, reason: 'flag_off' });
     expect(browserFor({ COMPUTER_USE: 'on' })).toEqual({ ok: false, reason: 'unbound' });
-    expect(browserFor({ COMPUTER_USE: 'on', BROWSER: binding }, null)).toEqual({ ok: false, reason: 'no_driver' });
+    expect(browserFor({ COMPUTER_USE: 'on', BROWSER_RUN: binding }, null)).toEqual({ ok: false, reason: 'no_driver' });
     const driver = new FakeBrowserDriver({});
-    expect(browserFor({ COMPUTER_USE: 'on', BROWSER: binding }, () => driver)).toEqual({ ok: true, driver });
+    expect(browserFor({ COMPUTER_USE: 'on', BROWSER_RUN: binding }, () => driver)).toEqual({ ok: true, driver });
     expect(browseFlags({})).toEqual({ computerUse: undefined, x402Payments: undefined });
     expect(flagOn(undefined) || flagOn('true') || flagOn('ON')).toBe(false);
   });

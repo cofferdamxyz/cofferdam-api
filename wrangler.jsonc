@@ -197,11 +197,11 @@
     // Computer use and x402 payments from a browsing run (workspace decision 0136 C8). COMPUTER_USE "on" since
     // 2026-12-15 for the founder's measurements: only plans with computerUse browse (Pro and up), and today only the
     // DEV_PRO_ROOTS accounts are Pro; the C9 gates stay open (DNS rebinding, private ranges). "off" is the kill switch.
-    // X402_PAYMENTS stays "off". The "browser" binding is declared below (C11).
+    // X402_PAYMENTS stays "off". The browser is cofferdam-browser, over the BROWSER_RUN service binding (C11).
     "COMPUTER_USE": "on",
     "X402_PAYMENTS": "off",
     // Page reads (the founder, 2026-12-15; services/web/): "on" offers `web_read`, one public page as text through
-    // Browser Run's markdown quick action on the BROWSER binding, to the chat's lookup step and the bots, for plans with
+    // Browser Run's markdown quick action in cofferdam-browser (BROWSER_RUN), to the chat's lookup step and the bots, for plans with
     // webSearch (Pro and up, DEV_PRO_ROOTS), metered as browser time. "on" since 2026-12-15 (the founder); "off" is the kill switch.
     "WEB_READ": "on",
     // Global brake: the most the plane spends on hosted AI (chat and, once
@@ -245,7 +245,12 @@
     { "binding": "ATTESTER", "service": "cofferdam-attester" },
     // The push relay's job events (workspace decision 0131): its named entrypoint `Events`, reachable only over this
     // binding. Deploy the relay first (`xmtp/push-relay`), then the plane.
-    { "binding": "PUSH_EVENTS", "service": "cofferdam-push-relay", "entrypoint": "Events" }
+    { "binding": "PUSH_EVENTS", "service": "cofferdam-push-relay", "entrypoint": "Events" },
+    // Browser Run (workspace decision 0136 C11; the founder, 2026-12-15): the plane has no "browser" binding. The Worker
+    // cofferdam-browser (browser/) holds the only one and nothing else; computer use (services/browse/browserEnv.ts, read
+    // only while COMPUTER_USE is "on") and web_read (services/web/run.ts) reach its named entrypoint BrowserEntrypoint
+    // here. Deploy cofferdam-browser first (`yarn deploy:browser`), then the plane.
+    { "binding": "BROWSER_RUN", "service": "cofferdam-browser", "entrypoint": "BrowserEntrypoint" }
   ],
 
   // ─────────────────────────────────────────────────────────────────
@@ -324,10 +329,6 @@
   // sends every call through the strict AI Gateway once it exists, and
   // AI_GATEWAY_DOCUMENTS_ID the whole-CV parse through the documents one.
   "ai": { "binding": "AI" },
-  // Browser Run for computer use (workspace decision 0136 C11; wired 2026-12-15). Read only while COMPUTER_USE is "on"
-  // (services/browse/browserEnv.ts); with the flag off the binding is never touched.
-  "browser": { "binding": "BROWSER" },
-
   // Code Mode's sandbox (workspace decision 0134 rule 4; src/codemode/runner.ts): Dynamic Workers loaded per run
   // with globalOutbound null, an empty env and CPU and subrequest limits. No other binding reaches them.
   "worker_loaders": [{ "binding": "LOADER" }],

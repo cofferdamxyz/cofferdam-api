@@ -1,0 +1,28 @@
+/**
+ * cofferdam-browser: Browser Run for the plane (the founder, 2026-12-15). It holds the only `BROWSER` binding of
+ * Cofferdam and nothing else: no secret, no var, no D1, KV, R2, Durable Object, Queue or Analytics Engine binding, no
+ * route and no workers.dev address, so the code that visits arbitrary websites runs where none of the plane's secrets
+ * or data are. The plane reaches it over its service binding `BROWSER_RUN` to the named entrypoint `BrowserEntrypoint`
+ * (`src/index.ts`; the contract is `../src/services/browse/remote.ts`); the default fetch answers 404.
+ *
+ * Deploy from the Mac only, before the plane (the plane's binding names this Worker):
+ *
+ *   cd cofferdam-api && direnv exec . npx wrangler deploy --config browser/wrangler.jsonc
+ *
+ * It logs nothing: observability and Logpush off and no console call (test/browserWorker.test.ts fails on one), since a
+ * page's URL, title or text could reach a log line. Errors leave by name only.
+ */
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "cofferdam-browser",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-05-30",
+  "compatibility_flags": ["nodejs_compat"],
+
+  "observability": { "enabled": false },
+  "logpush": false,
+  "workers_dev": false,
+  "preview_urls": false,
+
+  "browser": { "binding": "BROWSER" }
+}

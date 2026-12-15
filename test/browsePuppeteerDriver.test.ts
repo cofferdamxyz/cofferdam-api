@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { attributesOf, axNodesFrom, type CdpAxNode } from '../src/services/browse/puppeteerDriver.js';
 import { browserFor, REAL_DRIVER } from '../src/services/browse/browserEnv.js';
+import type { BrowserRunBinding } from '../src/services/browse/remote.js';
 
 describe('the real driver over Browser Run (0136 step 9)', () => {
   it('reads CDP accessibility nodes into refs, never values, and drops ignored and nameless structure', () => {
@@ -33,8 +34,8 @@ describe('the real driver over Browser Run (0136 step 9)', () => {
 
   it('is the env shim’s factory, still read only with the flag on and the binding bound', () => {
     expect(REAL_DRIVER).not.toBeNull();
-    expect(browserFor({ COMPUTER_USE: 'off', BROWSER: {} as Fetcher })).toEqual({ ok: false, reason: 'flag_off' });
+    expect(browserFor({ COMPUTER_USE: 'off', BROWSER_RUN: {} as BrowserRunBinding })).toEqual({ ok: false, reason: 'flag_off' });
     expect(browserFor({ COMPUTER_USE: 'on' })).toEqual({ ok: false, reason: 'unbound' });
-    expect(browserFor({ COMPUTER_USE: 'on', BROWSER: {} as Fetcher }).ok).toBe(true);
+    expect(browserFor({ COMPUTER_USE: 'on', BROWSER_RUN: {} as BrowserRunBinding }).ok).toBe(true);
   });
 });

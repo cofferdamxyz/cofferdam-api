@@ -18,6 +18,7 @@ import { registryTools, toolOwnerOf } from '../src/services/agents/execute.js';
 import { AGENT_PLANS } from '../src/services/agents/plans.js';
 import { agentSystem, BROWSE_RUN_SAFE_TOOLS, capabilityLine, runAgent } from '../src/services/agents/run.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../src/services/browse/contract.js';
+import { markdownAnswerOf, type BrowserRunBinding } from '../src/services/browse/remote.js';
 import { lookupSystem } from '../src/services/chat/tools.js';
 import type { ChatMonthUsage, ChatUsageDelta, ChatUsageStore } from '../src/services/chatUsageStore.js';
 import { OPS, type Inference } from '../src/services/inference/index.js';
@@ -56,25 +57,29 @@ class MemoryUsage implements ChatUsageStore {
   }
 }
 
-/** The `BROWSER` binding's `markdown` quick action, faked: the page it answers and the options it was called with. */
+/**
+ * `BROWSER_RUN`'s `markdown`, faked: Browser Run's quick action answers a `Response`, reduced as cofferdam-browser reduces it
+ * (`markdownAnswerOf`); the page it answers and the options it was called with.
+ */
 function fakeBrowser(o: { markdown?: string; title?: string; finalUrl?: string; redirects?: string[]; status?: number; msUsed?: number | null } = {}) {
   const calls: { action: string; options: Record<string, unknown> }[] = [];
   const binding = {
-    quickAction(action: string, options: Record<string, unknown>) {
-      calls.push({ action, options });
-      const headers: Record<string, string> = { 'content-type': 'application/json' };
-      if (o.msUsed !== null) headers['x-browser-ms-used'] = String(o.msUsed ?? 3_200);
-      if (o.status && o.status !== 200) return Promise.resolve(new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: 'x' }] }), { status: o.status, headers }));
-      const meta = {
-        status: 200,
-        title: o.title ?? 'Forecast for ana@example.com',
-        finalUrl: o.finalUrl ?? String(options.url),
-        ...(o.redirects ? { redirectChain: o.redirects.map((url) => ({ url, status: 301, headers: {} })) } : {}),
-      };
-      return Promise.resolve(new Response(JSON.stringify({ success: true, result: o.markdown ?? PAGE, meta }), { status: 200, headers }));
-    },
+    markdown: async (options: Record<string, unknown>) => markdownAnswerOf(await quickAction('markdown', options)),
   };
-  return { binding: binding as unknown as Fetcher, calls };
+  function quickAction(action: string, options: Record<string, unknown>) {
+    calls.push({ action, options });
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (o.msUsed !== null) headers['x-browser-ms-used'] = String(o.msUsed ?? 3_200);
+    if (o.status && o.status !== 200) return Promise.resolve(new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: 'x' }] }), { status: o.status, headers }));
+    const meta = {
+      status: 200,
+      title: o.title ?? 'Forecast for ana@example.com',
+      finalUrl: o.finalUrl ?? String(options.url),
+      ...(o.redirects ? { redirectChain: o.redirects.map((url) => ({ url, status: 301, headers: {} })) } : {}),
+    };
+    return Promise.resolve(new Response(JSON.stringify({ success: true, result: o.markdown ?? PAGE, meta }), { status: 200, headers }));
+  }
+  return { binding: binding as unknown as BrowserRunBinding, calls };
 }
 
 /** DNS-over-HTTPS, faked: every name a public address unless `ips` says otherwise. */
@@ -92,8 +97,8 @@ function fakeDns(ips: Record<string, string> = {}) {
 
 const PAGE = `# Forecast\nWrite to ops@example.com.\n${'a'.repeat(WEB_READ_TEXT_MAX_CHARS + 500)}`;
 
-const baseEnv = (over: Partial<Env> = {}, browser: Fetcher = fakeBrowser().binding): Env =>
-  ({ ENVIRONMENT: 'development', WEB_READ: 'on', DEV_PRO_ROOTS: OWNER_ROOT, BROWSER: browser, ...over }) as unknown as Env;
+const baseEnv = (over: Partial<Env> = {}, browser: BrowserRunBinding | undefined = fakeBrowser().binding): Env =>
+  ({ ENVIRONMENT: 'development', WEB_READ: 'on', DEV_PRO_ROOTS: OWNER_ROOT, BROWSER_RUN: browser, ...over }) as unknown as Env;
 
 function deps(dns: { fetch: typeof fetch }, usage: ChatUsageStore | null, logs: Record<string, unknown>[] = []): ToolDeps {
   return {
@@ -294,8 +299,8 @@ describe('web_read', () => {
   });
 
   it('answers web_read_unavailable without the binding, and fails closed without a meter', async () => {
-    const env = { BROWSER: undefined } as Partial<Env>;
-    const unbound = await step(baseEnv(env, undefined as unknown as Fetcher), deps(fakeDns(), new MemoryUsage())).tools('thinking').call('web_read', { url: 'https://weather.example/' });
+    const env = { BROWSER_RUN: undefined } as Partial<Env>;
+    const unbound = await step(baseEnv(env, undefined), deps(fakeDns(), new MemoryUsage())).tools('thinking').call('web_read', { url: 'https://weather.example/' });
     expect(unbound.error).toBe('unavailable');
     expect(unbound.reason).toBe('web_read_unavailable');
     const noMeter = await call('https://weather.example/', { usage: null });
@@ -328,6 +333,27 @@ describe('web_read', () => {
     const limited = await call('https://weather.example/', { browser: fakeBrowser({ status: 429, msUsed: null }) });
     expect(limited.r.reason).toBe('web_read_failed');
     expect((limited.usage as MemoryUsage).records).toHaveLength(0);
+  });
+
+  it('reads through BROWSER_RUN: an answer past the ceiling is refused, its browser time still metered', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const binding = {
+      markdown: (options: Record<string, unknown>) => {
+        calls.push(options);
+        return Promise.resolve({ status: 200, headers: { 'x-browser-ms-used': '2000' }, body: '', tooLarge: true });
+      },
+    } as unknown as BrowserRunBinding;
+    const logs: Record<string, unknown>[] = [];
+    const usage = new MemoryUsage();
+    const r = await step(baseEnv({}, binding), deps(fakeDns(), usage, logs)).tools('ordinary').call('web_read', { url: 'https://weather.example/' });
+    expect(calls).toHaveLength(1);
+    expect(r.reason).toBe('web_read_failed');
+    expect(logs.some((l) => l.outcome === 'failed_too_large')).toBe(true);
+    expect(usage.records).toHaveLength(2);
+    // cofferdam-browser's reduction: past the ceiling, no body and `tooLarge`; a refusal, no body read.
+    const big = await markdownAnswerOf(new Response('x'.repeat(11), { headers: { 'x-browser-ms-used': '5' } }), 10);
+    expect(big).toEqual({ status: 200, headers: { 'x-browser-ms-used': '5' }, body: '', tooLarge: true });
+    expect(await markdownAnswerOf(new Response('nope', { status: 429 }))).toEqual({ status: 429, headers: {}, body: '' });
   });
 
   it('logs the outcome, the count and the time, never a URL, a host or the page', async () => {

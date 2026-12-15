@@ -3,8 +3,9 @@
 
 /**
  * What `web_read` does between the gateway and Browser Run (the founder, 2026-12-15): one public page as text through
- * the `markdown` quick action on the `BROWSER` binding (`env.BROWSER.quickAction('markdown', …)`, compatibility date
- * 2026-03-24 or later; no API token, no REST call). The gateway has already checked the session's grant, the
+ * Browser Run's `markdown` quick action, run by the Worker `cofferdam-browser` (`browser/`), which holds the only
+ * `BROWSER` binding, and reached over the service binding `BROWSER_RUN` (`env.BROWSER_RUN.markdown(…)`,
+ * `services/browse/remote.ts`; no API token, no REST call). The gateway has already checked the session's grant, the
  * arguments' identifiers and schema and the person's tool bucket; here, in order, before anything leaves:
  *
  *  1. the session's owner (the meter keys on the account's root; a session without one is refused);
@@ -12,7 +13,7 @@
  *     public form), `findIdentifier` and the phone gate's patterns on the whole URL, query and fragment included
  *     (`services/browse/redact.ts` `outboundHit`, the browse guard for outbound requests); then browse's host check
  *     (not Cofferdam's own, no private address by DNS, `services/browse/privateHost.ts`);
- *  3. the binding (`BROWSER` with `quickAction`, else `unavailable` with `web_read_unavailable`);
+ *  3. the binding (`BROWSER_RUN` with `markdown`, else `unavailable` with `web_read_unavailable`);
  *  4. the tool's own bucket on `WORK_RL` (`web-read:<root>`), the key to the limiter only;
  *  5. the meter (`meter.ts`): the plane's brake and the account's allowance with the read at its most.
  *
@@ -26,9 +27,9 @@
 import { browseHostOf } from '../browse/contract.js';
 import { dohResolver, PrivateHostCheck, type HostVerdict } from '../browse/privateHost.js';
 import { outboundHit, redactText } from '../browse/redact.js';
+import { MARKDOWN_MAX_BYTES, type MarkdownAnswer } from '../browse/remote.js';
 import { findIdentifier } from '../../tools/identifiers.js';
 import type { ToolContext, ToolOutcome } from '../../tools/types.js';
-import { BodyTooLarge, boundedText } from './body.js';
 import { oneLine, WEB_READ_TEXT_MAX_CHARS, WEB_SOURCE_TITLE_MAX, WEB_URL_MAX_CHARS, webReadText, webSourcesCard, type WebToolValue } from './contract.js';
 import { recordWebRead, WEB_READ_RESERVE_SECONDS, webAllowance, webReadMicroUsd, type WebMeterRefusal } from './meter.js';
 
@@ -36,8 +37,8 @@ type Outcome = ToolOutcome<WebToolValue>;
 
 /** The quick action's navigation limit; the whole call is abandoned at `WEB_READ_RESERVE_SECONDS`. */
 export const WEB_READ_GOTO_TIMEOUT_MS = 15_000;
-/** The most of the quick action's answer read: a page's markdown is rarely past a few hundred kilobytes. */
-export const WEB_READ_MAX_BYTES = 2 * 1024 * 1024;
+/** The most of the quick action's answer read (by `cofferdam-browser`): a page's markdown is rarely past a few hundred kilobytes. */
+export const WEB_READ_MAX_BYTES = MARKDOWN_MAX_BYTES;
 
 const fail = (error: Extract<Outcome, { ok: false }>['error'], message: string, reason?: string): Outcome => ({
   ok: false,
@@ -49,13 +50,13 @@ const fail = (error: Extract<Outcome, { ok: false }>['error'], message: string, 
 const PERSONAL =
   'Refused: the link held personal details (an email, a phone, card, account or ID number, or a long identifier). web_read never sends them; use a link without them.';
 
-/** The part of the `BROWSER` binding this file uses (the plane's `Env` types the binding as a `Fetcher`). */
-interface QuickActions {
-  quickAction(action: 'markdown', options: Record<string, unknown>): Promise<Response>;
+/** The part of the `BROWSER_RUN` binding this file uses. */
+interface MarkdownReader {
+  markdown(options: Record<string, unknown>): Promise<MarkdownAnswer>;
 }
 
-function quickActionsOf(binding: unknown): QuickActions | null {
-  return binding && typeof (binding as Partial<QuickActions>).quickAction === 'function' ? (binding as QuickActions) : null;
+function markdownReaderOf(binding: unknown): MarkdownReader | null {
+  return binding && typeof (binding as Partial<MarkdownReader>).markdown === 'function' ? (binding as MarkdownReader) : null;
 }
 
 async function overLimit(rl: RateLimit | undefined, key: string): Promise<boolean> {
@@ -114,21 +115,22 @@ class ReadFailed extends Error {
   }
 }
 
-/** The browser time a response reports (`X-Browser-Ms-Used`), in seconds, or null. */
-function msUsed(res: Response): number | null {
-  const v = Number(res.headers.get('x-browser-ms-used'));
-  return res.headers.has('x-browser-ms-used') && Number.isFinite(v) && v >= 0 ? v / 1000 : null;
+/** The browser time an answer reports (`X-Browser-Ms-Used`), in seconds, or null. */
+function msUsed(answer: MarkdownAnswer): number | null {
+  const raw = answer.headers?.['x-browser-ms-used'];
+  const v = Number(raw);
+  return typeof raw === 'string' && raw.trim() !== '' && Number.isFinite(v) && v >= 0 ? v / 1000 : null;
 }
 
 /** The quick action, bounded in time and size; `seconds` is filled with the browser time it reported. */
-async function markdownOf(browser: QuickActions, url: string, used: { seconds: number | null }): Promise<ReadPage> {
+async function markdownOf(browser: MarkdownReader, url: string, used: { seconds: number | null }): Promise<ReadPage> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new ReadFailed('timeout')), WEB_READ_RESERVE_SECONDS * 1000);
   });
   try {
     const res = await Promise.race([
-      browser.quickAction('markdown', {
+      browser.markdown({
         url,
         gotoOptions: { waitUntil: 'networkidle2', timeout: WEB_READ_GOTO_TIMEOUT_MS },
         bestAttempt: true,
@@ -137,19 +139,11 @@ async function markdownOf(browser: QuickActions, url: string, used: { seconds: n
       deadline,
     ]);
     used.seconds = msUsed(res);
-    if (!res.ok) {
-      await res.body?.cancel().catch(() => {});
-      throw new ReadFailed(`http_${res.status}`);
-    }
-    let text: string;
-    try {
-      text = await Promise.race([boundedText(res, WEB_READ_MAX_BYTES), deadline]);
-    } catch (err) {
-      throw err instanceof BodyTooLarge ? new ReadFailed('too_large') : err;
-    }
+    if (!Number.isInteger(res.status) || res.status < 200 || res.status > 299) throw new ReadFailed(`http_${res.status}`);
+    if (res.tooLarge || typeof res.body !== 'string' || res.body.length > WEB_READ_MAX_BYTES) throw new ReadFailed('too_large');
     let body: unknown;
     try {
-      body = JSON.parse(text);
+      body = JSON.parse(res.body);
     } catch {
       throw new ReadFailed('shape');
     }
@@ -188,7 +182,7 @@ export async function runWebRead(ctx: ToolContext, input: { url: string }): Prom
     log(verdict);
     return fail('refused', HOST_REFUSED[verdict], verdict);
   }
-  const browser = quickActionsOf(ctx.env.BROWSER);
+  const browser = markdownReaderOf(ctx.env.BROWSER_RUN);
   if (!browser) {
     log('web_read_unavailable');
     return fail('unavailable', 'Reading web pages is not available here.', 'web_read_unavailable');
