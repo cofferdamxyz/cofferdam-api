@@ -12,6 +12,7 @@
  * Deploy:     `yarn deploy` (wrangler deploy to Cloudflare).
  */
 
+import { webFaviconRoutes } from './routes/webFavicon.js';
 import { Hono, type Context } from 'hono';
 
 // Durable Object classes must be exported from the Worker entry module.
@@ -177,6 +178,7 @@ app.get('/', (c) => {
 // ── Sub-routers ────────────────────────────────────────────────────
 app.route('/health', healthRoutes);
 app.route('/v1/privacy', privacyRoutes);
+app.route('/v1/web', webFaviconRoutes);
 app.route('/sepolia', sepoliaRoutes);
 app.route('/v1/attester', attesterRoutes);
 app.route('/v1/self', selfRoutes);

@@ -310,6 +310,17 @@ describe('the run loop with browse', () => {
     expect(logs.filter((l) => l.event === 'agent_run_family')).toEqual([{ event: 'agent_run_family', family: 'web' }]);
   });
 
+  it('keeps each page the browser showed as a web source the reply may cite, and tells the model how to cite', async () => {
+    const t = tools();
+    const b = fakeBrowse([page('news.example', 'Headlines')]);
+    const inference = fakeInference([{ calls: [{ name: 'browse', args: { action: 'open', url: 'https://news.example/' } }] }, { content: 'Top story [[cite:news.example]]' }]);
+    const out = await runAgent(runDeps(inference, { ...t, browse: b }), { ...input(), stepCap: 3 });
+    expect(JSON.stringify(out.card)).toContain('"card":"web_sources"');
+    expect(JSON.stringify(out.card)).toContain('"host":"news.example"');
+    const system = (inference.seen[0]!.body.messages as { role: string; content: string }[])[0]!.content;
+    expect(system).toContain('[[cite:host]]');
+  });
+
   it('locks to the web on a browse call: a records call after it is refused with the line (news-like run)', async () => {
     const t = tools();
     const b = fakeBrowse([page('news.example', 'Headlines')]);

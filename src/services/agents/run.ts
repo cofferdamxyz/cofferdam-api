@@ -62,7 +62,7 @@ import { BROWSE_DESCRIPTION, BROWSE_INPUT_SCHEMA, BROWSE_SAFE_TOOLS, BROWSE_TITL
 import { BROWSE_LOCK_RULE, BROWSE_RULES, browseCapabilityLine, offersBrowse } from '../browse/prompt.js';
 import { AGENT_BROWSE_MAX_TOKENS, browseSummary, MAX_BROWSE_PER_STEP, type AgentBrowseTool } from '../browse/agentBrowse.js';
 import { browseModelFailure, type BrowseEnd } from '../browse/executor.js';
-import { offersWeb, WEB_READ_TEXT_MAX_CHARS, WEB_RULES, WEB_TOOL_NAMES } from '../web/contract.js';
+import { offersWeb, WEB_READ_TEXT_MAX_CHARS, WEB_RULES, WEB_TOOL_NAMES, webSourcesCard } from '../web/contract.js';
 
 /** The most an agent step may write, its reasoning included: a short report, not an essay. */
 export const AGENT_MAX_TOKENS = 1_200;
@@ -703,6 +703,11 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       }
       browseSteps += 1;
       const out = r.step.output;
+      // A page the browser showed is a source the reply may cite, as a page web_read read is (the app's chips).
+      if ('host' in out) {
+        const source = webSourcesCard([{ host: out.host, title: out.title || null }]);
+        if (source) cards.push({ ...source });
+      }
       const outcome = r.step.end ?? ('blocked' in out ? out.blocked : 'ok');
       if ('blocked' in out) tally.refused += 1;
       else tally.ok += 1;

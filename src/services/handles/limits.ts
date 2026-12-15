@@ -22,7 +22,7 @@ import type { Context } from 'hono';
 
 import type { Env } from '../../env.js';
 
-export type PublicFamily = 'handles' | 'handshake' | 'announce' | 'handshake-put';
+export type PublicFamily = 'handles' | 'handshake' | 'announce' | 'handshake-put' | 'favicon';
 
 async function over(rl: RateLimit | undefined, key: string): Promise<boolean> {
   if (!rl) return false;
