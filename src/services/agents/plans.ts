@@ -25,8 +25,8 @@
  * | Browse steps per account per day | 0 | 100 | 200 | 400 |
  * | Browser seconds per account per day | 0 | 1,800 | 3,600 | 7,200 |
  *
- * `planFor` answers Free for every root, so nobody browses until plans are read (question 6 is open: no allowlist
- * override is built).
+ * `planFor` answers Free for every root but the development accounts in `DEV_PRO_ROOTS`, which get Pro (question 6,
+ * ruled 2026-12-15), so nobody else browses until plans are read.
  */
 
 export type AgentPlanId = 'free' | 'pro' | 'max' | 'ultra';
@@ -103,7 +103,20 @@ export const AGENT_PLANS: Record<AgentPlanId, AgentPlan> = {
   },
 };
 
-/** The plan of an account's root. TODO(0112 q2): read the stored plan once plans are sold. */
-export function planFor(_root: string): AgentPlan {
-  return AGENT_PLANS.free;
+/**
+ * The plan of an account's root. TODO(0112 q2): read the stored plan once plans are sold.
+ *
+ * Until then every root is Free, except the development accounts the founder lists in the secret `DEV_PRO_ROOTS`
+ * (account roots, comma-separated, any case; workspace decision 0136 question 6, ruled 2026-12-15): those get Pro, so
+ * the Pro allowances are measured on real use before plans are priced. A secret, not a var: this repository is public.
+ */
+export function planFor(root: string, devProRoots?: string): AgentPlan {
+  return isDevPro(root, devProRoots) ? AGENT_PLANS.pro : AGENT_PLANS.free;
+}
+
+/** Whether a root is one of `DEV_PRO_ROOTS`. Empty or unset lists nobody. */
+export function isDevPro(root: string, devProRoots?: string): boolean {
+  if (!root || !devProRoots) return false;
+  const want = root.trim().toLowerCase();
+  return devProRoots.split(',').some((r) => r.trim().toLowerCase() === want && want !== '');
 }

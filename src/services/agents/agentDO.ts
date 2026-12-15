@@ -207,7 +207,7 @@ export class AgentDO extends DurableObject<Env> {
         envExecutor(this.env, owner, id, (p) => this.ctx.waitUntil(p), log, codeModeOn(this.env, 'agent-run') ? RpcTarget : null, this.browseHooks())(input),
       routineOff: async () => {
         if (!this.env.AGENT_HUB_DO || !owner) return;
-        await this.env.AGENT_HUB_DO.getByName(owner).setRoutine(id, false, planFor(owner).maxRoutines);
+        await this.env.AGENT_HUB_DO.getByName(owner).setRoutine(id, false, planFor(owner, this.env.DEV_PRO_ROOTS).maxRoutines);
       },
       notify: notifier
         ? async (push, agentId) => {

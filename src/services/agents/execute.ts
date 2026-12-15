@@ -246,7 +246,7 @@ export function envBrowseProvider(
   hooks: { handle?: BrowseHandle; live?: (run: BrowseRun | null) => void; payment?: (runId: string) => PaymentCheck | null } = {},
 ): BrowseProvider | null {
   if (!flagOn(env.COMPUTER_USE) || !owner) return null;
-  const plan = planFor(owner);
+  const plan = planFor(owner, env.DEV_PRO_ROOTS);
   const slots = envBrowseSlots(env, owner, `${owner}:${agentId}`, plan);
   if (!slots) return null;
   return {

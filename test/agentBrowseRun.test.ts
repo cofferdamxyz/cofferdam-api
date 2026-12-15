@@ -203,6 +203,15 @@ describe('plans and the browse budget', () => {
     expect(planFor(ROOT).computerUse).toBe(false);
   });
 
+  it('gives Pro only to the development roots in DEV_PRO_ROOTS (0136 q6), any case, and Free to everyone else', () => {
+    const other = '0x' + '2'.repeat(40);
+    expect(planFor(ROOT, undefined).id).toBe('free');
+    expect(planFor(ROOT, '').id).toBe('free');
+    expect(planFor(ROOT, ` ${other} , ${ROOT.toUpperCase().replace('0X', '0x')} `).id).toBe('pro');
+    expect(planFor(other, ROOT).id).toBe('free');
+    expect(planFor('', ',').id).toBe('free');
+  });
+
   it('keeps the ordinary TurnBudget, and stops a browsing run at its own seconds', () => {
     const plain = new TurnBudget();
     plain.start(0);

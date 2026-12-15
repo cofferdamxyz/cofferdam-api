@@ -354,7 +354,7 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     } catch {
       return c.json({ ok: false, error: 'succession_unavailable' }, 503);
     }
-    return { root, ports, plan: planFor(root) };
+    return { root, ports, plan: planFor(root, c.env.DEV_PRO_ROOTS) };
   }
 
   const fail = (c: C, err: unknown) => {

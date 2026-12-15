@@ -373,6 +373,8 @@ export interface Env {
    * `fair_use_cap`. Plans will set this per account later.
    */
   CHAT_MONTHLY_USD_CAP?: string;
+  /** Secret: development account roots, comma-separated, that get the Pro plan until plans are sold (decision 0136 q6). */
+  DEV_PRO_ROOTS?: string;
   /**
    * Global brake: the most the plane spends on hosted AI in a UTC month, in
    * US dollars, as estimated by the usage meter's plane-wide row. Every
