@@ -24,13 +24,13 @@ import type { Env } from '../../env.js';
 import { defaultToolDeps, list, toolOf } from '../../tools/gateway.js';
 import { agentSession } from '../../tools/sessions.js';
 import { webToolsFor } from '../web/gate.js';
-import type { ToolDeps, ToolOwner } from '../../tools/types.js';
+import type { ToolDeps, ToolOwner, ToolResult } from '../../tools/types.js';
 import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } from '../chatUsageStore.js';
 import { createInference, type Inference } from '../inference/index.js';
 import type { ExecuteInput, ExecuteResult } from './core.js';
 import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
 import { monthlyCapMicro, planFor, type AgentPlan } from './plans.js';
-import { runAgent, type AgentRunUsage, type AgentTools } from './run.js';
+import { BROWSE_RUN_SAFE_TOOLS, runAgent, type AgentRunUsage, type AgentTools } from './run.js';
 import { AGENT_BROWSE_MAX_TOKENS, AGENT_BROWSE_STEP_INPUT_TOKENS, BrowseRun, PLANE_BROWSERS_AT_ONCE, type BrowseHandle, type BrowseSlots } from '../browse/agentBrowse.js';
 import { browseFlags, browserFor } from '../browse/browserEnv.js';
 import { BROWSE_MODELS, browseAllowed, flagOn } from '../browse/contract.js';
@@ -124,6 +124,23 @@ export interface BrowseProvider {
   live?(run: BrowseRun | null): void;
 }
 
+/**
+ * A chat's task's tools (the founder, 2026-12-15): the reads a browsing run may hold (`BROWSE_RUN_SAFE_TOOLS`) and
+ * nothing of the person's own, browsing or not, and no Code Mode; a call to any other name is refused here too.
+ */
+export function chatTaskTools(tools: AgentTools): AgentTools {
+  const safe = (name: string) => BROWSE_RUN_SAFE_TOOLS.includes(name);
+  return {
+    list: () => tools.list().filter((t) => safe(t.name)),
+    markOf: (name) => tools.markOf(name),
+    titleOf: (name) => tools.titleOf(name),
+    call: (name, args) =>
+      safe(name)
+        ? tools.call(name, args)
+        : Promise.resolve<ToolResult>({ status: 'error', content: [{ type: 'text', text: 'This run was not given that tool.' }], isError: true, error: 'not_allowed', card: null }),
+  };
+}
+
 /** One run: meter, run, settle. A missing seam is a refusal, never a run unmetered. */
 export function createExecutor(owner: string, deps: ExecutorDeps): (input: ExecuteInput) => Promise<ExecuteResult> {
   return async (input) => {
@@ -153,6 +170,7 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
         background: input.background,
         routinesMayBrowse: input.browse.routines,
       });
+      // A chat's task (`input.chatTask`) reaches here with the bot's opt-in off too: the person's ask is the consent.
       if (browsing) model = browseModel;
       // Which part of the gate held a browsing run back (2026-12-15, the first live test): booleans and the plan's id only.
       deps.log({
@@ -163,6 +181,7 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
         planAllows: deps.browse.plan.computerUse,
         model: BROWSE_MODELS.has(browseModel),
         background: input.background,
+        ...(input.chatTask ? { chatTask: true } : {}),
       });
     } else if (input.browse || deps.browse) {
       deps.log({ event: 'agent_browse_gate', browsing: false, provider: Boolean(deps.browse), optedIn: Boolean(input.browse) });
@@ -174,6 +193,7 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
     if (!reserved.ok) return { ok: false, refusal: reserved };
     // Ours, filled in place by the run, so the calls a run made before it threw are settled too.
     const usage: AgentRunUsage = { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
+    const tools = input.chatTask ? chatTaskTools(deps.tools) : deps.tools;
     const browse = browsing && deps.browse ? deps.browse.forRun(id, async (seconds) => (await meter.reserveBrowser(id, seconds)).ok) : null;
     if (browse) deps.browse?.live?.(browse);
     let browserSeconds = 0;
@@ -186,12 +206,12 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
       // (Free's cap is 3) ends with an answer, never at `step_cap` (Coffy's run of 2026-12-15).
       const out = browse
         ? await runAgent(
-            { inference: deps.inference, op: 'agent-browse', tools: { ...deps.tools, browse }, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
+            { inference: deps.inference, op: 'agent-browse', tools: { ...tools, browse }, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
             { ...input, answerLast: true, maxTokens: AGENT_BROWSE_MAX_TOKENS },
             usage,
           )
         : await runAgent(
-            { inference: deps.inference, tools: deps.tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
+            { inference: deps.inference, tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
             { ...input, answerLast: true },
             usage,
           );

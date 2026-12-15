@@ -29,6 +29,11 @@
  *  - On Free (`trialTake` given) a routine run first takes one run of the account's routine trial (`plans.ts`): once
  *    the trial is over the routine switches off as the failures path does, with no run and no card; a hub that cannot
  *    be asked skips the run (Free fails closed). A missed or busy skip takes none, and Run now never consults it.
+ *  - A task the person asks in the chat (`startTask`, the founder, 2026-12-15) is accepted at once, sealed and run by
+ *    the object's alarm (`runTask`) as a `manual` run whose instruction is the brief plus "The person asked in the chat:"
+ *    and the task; it claims the agent from its acceptance, may browse though the bot's opt-in is off, and is never
+ *    offered the person's own reads (`ExecuteInput.chatTask`). Its card is recorded with the bot's results, a meter
+ *    refusal's included.
  *  - The run's input carries the person's locale and IANA zone, kept with the agent as the phone sent them on create
  *    or update (sealed, like the instruction), for the system prompt's "today" and the tools' days; without a kept
  *    zone, the routine's.
@@ -39,9 +44,13 @@ import type { MeterRefusal } from './meter.js';
 import { alarmDecision, MAX_FAILURES, nextRun, parseCron, type Routine } from './routine.js';
 import { open, seal, sealContext, type SealKey } from './seal.js';
 import { agentTemplate, isTemplateId, isTemplateLang, sha256Hex, templateTextLang, type TemplateLang } from './templates.js';
+import { findIdentifier } from '../../tools/identifiers.js';
 import {
   addResult,
   clearAgent,
+  clearChatTask,
+  readChatTask,
+  writeChatTask,
   listResults,
   readAgentRow,
   writeAgentRow,
@@ -51,6 +60,14 @@ import {
 
 /** How long a started run holds the agent before another may start (a run that crashed frees it after this). */
 export const RUN_LEASE_MS = 10 * 60_000;
+
+/** The most of a chat's task a run reads (the chat's own message cap). */
+export const CHAT_TASK_MAX_CHARS = 4_000;
+/** How a chat's task joins the bot's brief (the founder, 2026-12-15). */
+export const CHAT_TASK_LEAD = 'The person asked in the chat:';
+
+/** What `startTask` answers: accepted (the run waits for the object's alarm), or why not. */
+export type StartTaskResult = 'started' | 'identifier' | 'empty' | CoreError;
 
 export type ExecuteResult = { ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal };
 
@@ -72,6 +89,12 @@ export interface ExecuteInput {
   browse?: { routines: boolean };
   /** A `resume` run's paid response, redacted (decision 0136 C6.5); only with trigger `resume`. */
   resume?: { host: string; text: string };
+  /**
+   * A run the person started from the chat (`AgentCore.startTask`): it may browse though the bot's own opt-in is off
+   * (the person's ask is the consent; the flag, the plan and the model still gate), and it is never offered the person's
+   * own reads, browsing or not (C3.4).
+   */
+  chatTask?: true;
 }
 
 /** Routine statuses that count toward the failure streak: real failures only, never the model's own `cant_do`. */
@@ -224,7 +247,7 @@ function placeOf(text: string | null): AgentPlace {
 export class AgentCore {
   constructor(private readonly deps: AgentCoreDeps) {}
 
-  private ctx(field: 'name' | 'instruction' | 'place' | 'result' | 'paid') {
+  private ctx(field: 'name' | 'instruction' | 'place' | 'result' | 'paid' | 'task') {
     return sealContext(this.deps.objectName, field);
   }
 
@@ -395,18 +418,25 @@ export class AgentCore {
   /**
    * One run. Answers the card, a meter refusal (recorded as a skipped card when a routine made it), or a core error.
    */
-  async run(trigger: RunTrigger, resume?: { host: string; text: string }): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError> {
+  async run(
+    trigger: RunTrigger,
+    resume?: { host: string; text: string },
+    chat?: { task: string; claimedAt: number },
+  ): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError> {
     const key = this.deps.key;
     if (!key) return 'agent_key_unprovisioned';
     const row = readAgentRow(this.deps.sql);
     if (!row) return 'not_found';
     const now = this.deps.now();
-    if (row.runningSince != null && now - row.runningSince < RUN_LEASE_MS) return 'busy';
+    // A chat's task holds the agent from its acceptance (`startTask`); its own claim is not another run.
+    const claimed = chat != null && row.runningSince === chat.claimedAt;
+    if (row.runningSince != null && now - row.runningSince < RUN_LEASE_MS && !claimed) return 'busy';
     const background = trigger === 'routine';
     const [name, instruction] = await Promise.all([open(key, row.nameSealed, this.ctx('name')), open(key, row.instructionSealed, this.ctx('instruction'))]);
     if (name == null || instruction == null) {
       const card = buildRunCard({ agentId: row.id, title: 'Agent', text: '', status: 'failed', reason: 'unreadable', trigger, at: now });
       await this.record(card);
+      if (claimed) writeAgentRow(this.deps.sql, { ...row, runningSince: null });
       return 'unreadable';
     }
     writeAgentRow(this.deps.sql, { ...row, runningSince: now });
@@ -416,16 +446,18 @@ export class AgentCore {
     try {
       const place = await this.openPlace(key, row);
       const zone = place.zone ?? routineOf(row)?.zone ?? null;
+      const brief = await effectiveInstruction(row, instruction);
       const out = await this.deps.execute({
         agentId: row.id,
         name,
-        instruction: await effectiveInstruction(row, instruction),
+        instruction: chat ? `${brief}\n\n${CHAT_TASK_LEAD} ${chat.task}` : brief,
         background,
         stepCap: row.stepCap,
         trigger,
         zone,
         locale: place.locale,
-        ...(row.browseOn ? { browse: { routines: row.browseRoutines === true } } : {}),
+        ...(row.browseOn || chat ? { browse: { routines: row.browseRoutines === true } } : {}),
+        ...(chat ? { chatTask: true as const } : {}),
         ...(trigger === 'resume' && resume ? { resume } : {}),
       });
       if (out.ok) {
@@ -446,8 +478,9 @@ export class AgentCore {
       this.deps.log({ event: 'agent_run_orphaned', trigger, status: card.status });
       return 'not_found';
     }
-    // A refused manual run is the route's answer, not a result; a routine's is kept so the person sees why.
-    if (!(refusal && !background)) await this.record(card);
+    // A refused manual run is the route's answer, not a result; a routine's is kept so the person sees why, and so is a
+    // chat's task's, whose chat answered before the run.
+    if (!(refusal && !background && !chat)) await this.record(card);
     const counted = background && !refusal && card.status !== 'skipped';
     const failures =
       !counted || (!failed && NEUTRAL.includes(card.status)) ? after.failures : failed || FAILING.includes(card.status) ? after.failures + 1 : 0;
@@ -461,6 +494,73 @@ export class AgentCore {
       }
     }
     return refusal ? { ok: false, refusal } : { ok: true, card };
+  }
+
+  /**
+   * A task the person asked in the chat (the founder, 2026-12-15): accepted at once and run later by the object's alarm
+   * (`runTask`), so the chat's request never waits on it. Refused while a run goes or another task waits (`busy`), and
+   * for a task holding an address or another long identifier (`identifier`; the phone's privacy gate passed it, and this
+   * holds it on the way to a hosted model). On acceptance the task is sealed and the agent is claimed (`runningSince`),
+   * so Run now and the routine meet `busy` until the task's run ends.
+   */
+  async startTask(task: string): Promise<StartTaskResult> {
+    const key = this.deps.key;
+    if (!key) return 'agent_key_unprovisioned';
+    const row = readAgentRow(this.deps.sql);
+    if (!row) return 'not_found';
+    const now = this.deps.now();
+    if ((row.runningSince != null && now - row.runningSince < RUN_LEASE_MS) || readChatTask(this.deps.sql)) return 'busy';
+    const text = task.trim().slice(0, CHAT_TASK_MAX_CHARS);
+    if (!text) return 'empty';
+    if (findIdentifier(text) !== null) return 'identifier';
+    writeChatTask(this.deps.sql, await seal(key, text, this.ctx('task')), now);
+    writeAgentRow(this.deps.sql, { ...row, runningSince: now });
+    this.deps.log({ event: 'agent_task', outcome: 'accepted' });
+    return 'started';
+  }
+
+  /** Whether a chat's task waits for the alarm. */
+  hasTask(): boolean {
+    return readChatTask(this.deps.sql) != null;
+  }
+
+  /**
+   * The waiting chat task's run, from the object's alarm: the task is taken (deleted) first, so a crash never runs it
+   * twice; one whose claim lapsed (`RUN_LEASE_MS`) or another run took over is dropped. Answers what happened.
+   */
+  async runTask(): Promise<'ran' | 'none' | 'stale' | CoreError> {
+    const pending = readChatTask(this.deps.sql);
+    if (!pending) return 'none';
+    clearChatTask(this.deps.sql);
+    const row = readAgentRow(this.deps.sql);
+    if (!row) return 'not_found';
+    const now = this.deps.now();
+    const free = () => {
+      if (row.runningSince === pending.at) writeAgentRow(this.deps.sql, { ...row, runningSince: null });
+    };
+    if (row.runningSince !== pending.at || now - pending.at >= RUN_LEASE_MS) {
+      free();
+      this.deps.log({ event: 'agent_task', outcome: 'stale' });
+      return 'stale';
+    }
+    const task = this.deps.key ? await open(this.deps.key, pending.sealed, this.ctx('task')) : null;
+    if (task == null) {
+      free();
+      this.deps.log({ event: 'agent_task', outcome: 'unreadable' });
+      return 'unreadable';
+    }
+    const out = await this.run('manual', undefined, { task, claimedAt: pending.at });
+    return typeof out === 'string' ? out : 'ran';
+  }
+
+  /** Agents switched off with a task waiting: drop it and free the agent. */
+  dropTask(): void {
+    const pending = readChatTask(this.deps.sql);
+    if (!pending) return;
+    clearChatTask(this.deps.sql);
+    const row = readAgentRow(this.deps.sql);
+    if (row && row.runningSince === pending.at) writeAgentRow(this.deps.sql, { ...row, runningSince: null });
+    this.deps.log({ event: 'agent_task', outcome: 'dropped' });
   }
 
   /**

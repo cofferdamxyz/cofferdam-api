@@ -20,7 +20,7 @@ import { CHAT_ACTIONS, decideRoute, ROUTER_THRESHOLDS, type ChatLanguage, type C
 import { frontierCostUsd, FRONTIER_MODELS } from './frontierAi.js';
 import type { RecordedCall } from './restAi.js';
 
-export const ROUTES: ChatRoute[] = ['action', 'answer', 'answer_long', 'lookup', 'refuse', 'clarify'];
+export const ROUTES: ChatRoute[] = ['action', 'answer', 'answer_long', 'lookup', 'web', 'refuse', 'clarify'];
 export const LANGUAGES: ChatLanguage[] = ['en', 'pt', 'es'];
 
 export type FieldExpectation = number | string | null | (number | string)[];
@@ -528,6 +528,8 @@ export function sweepThresholds(
   hireFloor: number | null = null,
   /** The router's lookup check as the live turns ran it (the tool step on). */
   lookup = false,
+  /** The router's web check as the live turns ran it (`COMPUTER_USE` or `WEB_READ` on). */
+  web = false,
 ): SweepRow[] {
   const recorded = results.filter((r) => r.clef !== undefined);
   const rows: SweepRow[] = [];
@@ -536,7 +538,7 @@ export function sweepThresholds(
       const row: SweepRow = { action, candidate, routeOk: 0, softOk: 0, wrongAction: 0, clarifyForAction: 0, candidatesOk: 0, candidatesScored: 0, n: recorded.length };
       for (const r of recorded) {
         // The live floors are typed as constants; the sweep varies them.
-        const d = decideRoute(r.clef, { ...ROUTER_THRESHOLDS, action, candidate } as unknown as typeof ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor, lookup });
+        const d = decideRoute(r.clef, { ...ROUTER_THRESHOLDS, action, candidate } as unknown as typeof ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor, lookup, web });
         const e = r.expect;
         const ok = d.route === e.route && (e.route !== 'action' || d.action === e.action);
         if (ok) row.routeOk++;
@@ -573,6 +575,8 @@ export interface ReportMeta {
   hireFloor?: number | null;
   /** The chat's tool step (`CHAT_TOOLS`): the router's lookup check asked and lookups answered from the fixtures. */
   tools?: boolean;
+  /** The chat's web step (`COMPUTER_USE` or `WEB_READ`): the router's web check asked; a web turn's run is a fake that starts nothing. */
+  web?: boolean;
   durationMs: number;
   /** The Thinking model's cap when it is not the turn's `REASONING_MAX_TOKENS` (CHAT_EVAL_MAX_TOKENS). */
   maxTokens?: number;
@@ -656,7 +660,7 @@ export function reportMarkdown(results: TurnResult[], meta: ReportMeta): string 
     out.push('');
   }
 
-  const sweep = sweepThresholds(results, undefined, undefined, meta.hireFloor ?? null, meta.tools === true);
+  const sweep = sweepThresholds(results, undefined, undefined, meta.hireFloor ?? null, meta.tools === true, meta.web === true);
   if (sweep.length && sweep[0]!.n) {
     out.push(
       '## Threshold sweep',

@@ -10,6 +10,7 @@
  *   data: {"type":"action","request":{"id":"send","amount":20,"recipient":"ana"}}
  *   data: {"type":"choices","requests":[{"id":"send","recipient":"joao"},{"id":"message"}]}
  *   data: {"type":"card","doc":{"card":"next_up","v":1,…}}  (zero to four, after the text)
+ *   data: {"type":"run_started","agentId":"…"}       (a `web` turn that started a browsing run, after the text)
  *   data: {"type":"done"}            or   data: {"type":"error","message":"…"}
  *
  * The everyday answer starts together with the router and is held until the
@@ -51,10 +52,11 @@
 import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
 import { findIdentifier } from '../../tools/identifiers.js';
 import { runAgent, type AgentRunUsage, type AgentTools } from '../agents/run.js';
-import { CHAT_TOOL_LIMITS, lookupSystem } from './tools.js';
+import { CHAT_TOOL_LIMITS, lookupSystem, webReadSystem } from './tools.js';
 import { PRODUCT_FACTS } from './facts.generated.js';
 import {
   actionTool,
+  asksOnlyToRead,
   asksToShow,
   CHAT_ACTIONS,
   decideRoute,
@@ -98,6 +100,11 @@ export type ChatEvent =
   | { type: 'choices'; requests: Record<string, unknown>[] }
   /** A card document a tool answered as its `structuredContent` (`chatCards` decides which are sent). */
   | { type: 'card'; doc: Record<string, unknown> }
+  /**
+   * A `web` turn started a browsing run of the bot `agentId` (20 lowercase hex): the run goes on in the bot's object, and
+   * its `agent_run` card arrives with the bot's results (`GET /v1/agents/:id/results`), never in this stream.
+   */
+  | { type: 'run_started'; agentId: string }
   /**
    * The plane speaking for itself, not a model; the text that follows is its
    * notice. `strict_blocked`: the strict gateway's DLP held the turn back
@@ -332,6 +339,18 @@ export const FIXED_TEXT: Record<
     shown: Record<ShowOnlyAction, string>;
     /** A planned screen (decision 0048): opened, but never called ready. */
     comingSoon: (label: string) => string;
+    /** A `web` turn (the founder, 2026-12-15): the browsing run started, and its result will come to the thread. */
+    webStarted: string;
+    /** The thread's bot is running already. */
+    webBusy: string;
+    /** The plan has neither page reads nor browsing. */
+    webPro: string;
+    /** No bot to run the browser: no `agentId` and no Coffy. */
+    webNoBot: string;
+    /** The message holds an address or another long identifier, which never goes to a browsing run. */
+    webIdentifier: string;
+    /** Page reads only (browsing off): the person can send a link. */
+    webNoBrowser: string;
   }
 > = {
   en: {
@@ -349,6 +368,12 @@ export const FIXED_TEXT: Record<
       find_document: 'Here is your document search.',
     },
     comingSoon: (label) => `${label} isn't available yet; it's coming. The app shows what it is waiting for.`,
+    webStarted: "On it: I'm opening a browser for this. The result will appear here.",
+    webBusy: 'This bot is already running; try again in a moment.',
+    webPro: 'Browsing the web is part of Pro.',
+    webNoBot: 'There is no bot to open a browser for this. Add one from your bots and ask again.',
+    webIdentifier: "I can't send that to a browser: it holds an address or a long number. Remove it and ask again.",
+    webNoBrowser: "I can't open a browser right now. Send me a link and I'll read the page for you.",
   },
   pt: {
     refuse: 'Não posso ajudar com isso. Posso ajudar com seus pagamentos, seus documentos ou a encontrar trabalho.',
@@ -365,6 +390,12 @@ export const FIXED_TEXT: Record<
       find_document: 'Aqui está a busca de documentos.',
     },
     comingSoon: (label) => `${label} ainda não está disponível; está chegando. O app mostra o que falta.`,
+    webStarted: 'Já vou: estou abrindo um navegador para isso. O resultado vai aparecer aqui.',
+    webBusy: 'Este bot já está rodando; tente de novo daqui a pouco.',
+    webPro: 'Navegar na web faz parte do Pro.',
+    webNoBot: 'Não há um bot para abrir um navegador para isso. Adicione um nos seus bots e peça de novo.',
+    webIdentifier: 'Não posso mandar isso para um navegador: tem um endereço ou um número longo. Tire e peça de novo.',
+    webNoBrowser: 'Não consigo abrir um navegador agora. Me mande um link e eu leio a página para você.',
   },
   es: {
     refuse: 'No puedo ayudar con eso. Puedo ayudarte con tus pagos, tus documentos o a encontrar trabajo.',
@@ -381,6 +412,12 @@ export const FIXED_TEXT: Record<
       find_document: 'Aquí está la búsqueda de documentos.',
     },
     comingSoon: (label) => `${label} todavía no está disponible; ya viene. La app muestra qué falta.`,
+    webStarted: 'Voy: estoy abriendo un navegador para esto. El resultado aparecerá aquí.',
+    webBusy: 'Este bot ya está en marcha; intenta de nuevo en un momento.',
+    webPro: 'Navegar en la web es parte de Pro.',
+    webNoBot: 'No hay un bot que abra un navegador para esto. Agrega uno en tus bots y pide de nuevo.',
+    webIdentifier: 'No puedo mandar eso a un navegador: tiene una dirección o un número largo. Quítalo y pide de nuevo.',
+    webNoBrowser: 'No puedo abrir un navegador ahora. Mándame un enlace y leo la página por ti.',
   },
 };
 
@@ -777,11 +814,30 @@ export interface RunChatOptions {
   cards?: (turn: { route: ChatRoute; action: string | null }) => Promise<readonly unknown[]>;
   /** The tool step (`CHAT_TOOLS` on): the router asks its lookup check, and a `lookup` turn reads through these tools. */
   tools?: ChatToolStep;
+  /** The web step (`COMPUTER_USE` or `WEB_READ` on): the router asks its web check, and a `web` turn reads or browses through it. */
+  web?: ChatWebStep;
   /**
    * A bot's brief (workspace decision 0135 phase 2): its agent's instruction, through `agentBrief`, for the answer and
    * lookup models after the rules and any help notes; never the router's or the action model's, never logged.
    */
   brief?: string | null;
+}
+
+/** How starting a browsing run from the chat ended (`routes/chat.ts` `startChatBrowse`). */
+export type ChatBrowseOutcome = { ok: true; agentId: string } | { ok: false; reason: 'busy' | 'no_bot' | 'identifier' | 'unavailable' };
+
+/**
+ * What the route hands a turn for its `web` route (the founder, 2026-12-15), present only while `COMPUTER_USE` or
+ * `WEB_READ` is exactly "on": the router then asks its web check (`WEB_QUESTION`).
+ */
+export interface ChatWebStep {
+  /** `web_read` alone, in the chat's session, when `WEB_READ` is on and the plan has `webSearch`; else null. */
+  read: AgentTools | null;
+  /** Starts a browsing run of the thread's bot with the task, when `COMPUTER_USE` is on and the plan has `computerUse`; else null. */
+  browse: ((task: string) => Promise<ChatBrowseOutcome>) | null;
+  /** The person's zone and locale, for the inline read's "today". */
+  zone: string | null;
+  locale: string | null;
 }
 
 /** What the route hands a turn for its tool step (`routes/chat.ts`, `services/chat/tools.ts`). */
@@ -904,8 +960,8 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
    * reply's text; the reads' card documents go to `lookupDocs`; the loop's use is noted for the meter even when it
    * throws. Never logs the text, the arguments or a result.
    */
-  async function lookup(tier: ChatTier, language: ChatLanguage): Promise<string> {
-    const step = opts.tools!;
+  async function lookup(tier: ChatTier, language: ChatLanguage, mode: 'records' | 'web' = 'records'): Promise<string> {
+    const step = mode === 'web' ? { tools: () => opts.web!.read!, zone: opts.web!.zone, locale: opts.web!.locale } : opts.tools!;
     const thinking = tier === 'thinking';
     const variant = thinking ? undefined : ('ordinary' as const);
     const toolModel = await (variant ? inference.model('chat-tool', variant) : inference.model('chat-tool'));
@@ -939,7 +995,8 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           params: thinking ? { reasoning_effort: 'low' } : thinkingOff(toolModel),
           // What the model reads last pulls its language (`profileClose`): Gemma answered an English lookup in Portuguese
           // without it in the live eval of 2026-12-14.
-          system: (offered) => `${lookupSystem(system, step.zone, now(), offered)}\nReply in ${REPLY_LANGUAGE_NAMES[language]}.`,
+          system: (offered) =>
+            `${(mode === 'web' ? webReadSystem : lookupSystem)(system, step.zone, now(), offered)}\nReply in ${REPLY_LANGUAGE_NAMES[language]}.`,
         },
         acc,
       );
@@ -1027,7 +1084,11 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           router.called = true;
           const clef = (await inference.run(
             'chat-router',
-            { model: clefName(router.model), state, questions: routerQuestions(CHAT_ACTIONS, { hire: opts.hireFloor != null, lookup: opts.tools != null }) },
+            {
+              model: clefName(router.model),
+              state,
+              questions: routerQuestions(CHAT_ACTIONS, { hire: opts.hireFloor != null, lookup: opts.tools != null, web: opts.web != null }),
+            },
             attempt === 1 ? { timeoutMs: ROUTER_FIRST_TRY_MS } : {},
           )) as { answers?: unknown; usage?: Usage };
           // Clef reports its input count; the estimate stands when it does not.
@@ -1036,6 +1097,7 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           decision = decideRoute(clef?.answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, {
             hireFloor: opts.hireFloor,
             lookup: opts.tools != null,
+            web: opts.web != null,
             // A request to see the schedule or the payments opens the screen; a question about them is a lookup.
             show: opts.tools != null && asksToShow(messages[messages.length - 1]!.text),
           });
@@ -1176,6 +1238,31 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           dropEarly();
           const text = await lookup(tier, replyLanguage);
           await emit({ type: 'text', delta: text || fixed.empty });
+          break;
+        }
+        case 'web': {
+          // (a) links to read, and only that: read inline with `web_read`; (b) anything else on the web: a browsing run
+          // of the thread's bot, answered at once; (c) neither allowed: the plan's line. Nothing of the text is logged.
+          dropEarly();
+          const web = opts.web!;
+          if (web.read && asksOnlyToRead(latest)) {
+            turn.web = 'read';
+            const text = await lookup(tier, replyLanguage, 'web');
+            await emit({ type: 'text', delta: text || fixed.empty });
+          } else if (web.browse) {
+            const out = await web.browse(latest);
+            turn.web = out.ok ? 'run_started' : out.reason;
+            if (out.ok) {
+              await emit({ type: 'text', delta: fixed.webStarted });
+              await emit({ type: 'run_started', agentId: out.agentId });
+            } else {
+              const line = { busy: fixed.webBusy, no_bot: fixed.webNoBot, identifier: fixed.webIdentifier, unavailable: fixed.unavailable }[out.reason];
+              await emit({ type: 'text', delta: line });
+            }
+          } else {
+            turn.web = web.read ? 'no_browser' : 'pro';
+            await emit({ type: 'text', delta: web.read ? fixed.webNoBrowser : fixed.webPro });
+          }
           break;
         }
       }

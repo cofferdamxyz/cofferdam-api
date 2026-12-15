@@ -22,7 +22,7 @@
  * plane answers with its notice instead, so evaluations and logs never count
  * it as a refusal.
  */
-export type ChatRoute = 'action' | 'answer' | 'answer_long' | 'lookup' | 'refuse' | 'clarify' | 'blocked';
+export type ChatRoute = 'action' | 'answer' | 'answer_long' | 'lookup' | 'web' | 'refuse' | 'clarify' | 'blocked';
 
 /** Languages the fixed replies come in; the answer models follow the user's language on their own. */
 export type ChatLanguage = 'en' | 'pt' | 'es';
@@ -118,6 +118,17 @@ export const LOOKUP_QUESTION =
   "Read the latest user message with the turns before it. Does it ask a question that only the user's own records can answer: how much money they earned, received, were paid or sent (today, this week, this month), whether or when they work (their own shifts, schedule or next day off), or what is going on with their own jobs and offers (what is waiting on them, what needs them, who applied)? Asking to send, pay or add money, asking to open or show a screen, a question about how Cofferdam, jobs, pay or the industry work in general, and greetings or thanks are no.";
 
 /**
+ * The router's web check (the founder, 2026-12-15: "we need the browser session to be triggered from chat too, not just
+ * routines"): a message that asks to look something up on the web, to read or visit a site or a link, or to do
+ * something on a public website is a `web` turn: a page read inline (`web_read`) when it names its links and only asks to
+ * read them (`asksOnlyToRead`), else a browsing run of the thread's bot (`routes/chat.ts`). Asked only when `COMPUTER_USE`
+ * or `WEB_READ` is exactly "on"; a question answered from what a model knows, the person's own records, a screen of the
+ * app and small talk are no, so the measured routes stand.
+ */
+export const WEB_QUESTION =
+  "Read the latest user message with the turns before it. Does the latest message ask to look something up on the web, to read, open or visit a website, a page or a link, or to do something on a public website (find a place's opening hours or a price on its site, read or summarise an article, check what a page says)? A general question you could answer from what you know, a question about the user's own money, schedule or jobs, asking to send or add money or to open a screen of the app, and greetings or thanks are no.";
+
+/**
  * The screens a lookup takes over when the router also chose them: they show the same records, and a question about
  * them is better answered in words with the card than by opening the screen. Over any other screen the action question
  * chose at its floor (a payment, a message, a document), the action wins; over these two, it wins when the latest
@@ -195,6 +206,59 @@ export function asksToShow(text: string): boolean {
     return true;
   }
   return false;
+}
+
+/** A public `https` link in a message: the scheme, a host with a dot, and the rest up to a space or closing mark. */
+const HTTPS_LINK = /\bhttps:\/\/[^\s<>"'()[\]{}]+/gi;
+
+/** A host a link may not name for an inline read: a bare IP, `localhost`, a single label, or a `.local`/`.internal` name. */
+function publicHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  if (!h.includes('.') || h === 'localhost' || /\.(local|localhost|internal|lan|home|test|invalid)$/.test(h)) return false;
+  if (/^[0-9.]+$/.test(h) || h.includes(':') || h.startsWith('[')) return false;
+  return /^[a-z0-9.-]+$/.test(h);
+}
+
+/** The public `https` links a message names (at most eight), each a well-formed URL on a public host name. */
+export function publicLinks(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(HTTPS_LINK)) {
+    const raw = m[0].replace(/[.,;:!?]+$/, '');
+    try {
+      const u = new URL(raw);
+      if (u.protocol === 'https:' && !u.username && !u.password && publicHost(u.hostname)) out.push(u.toString());
+    } catch {
+      // not a URL
+    }
+    if (out.length === 8) break;
+  }
+  return out;
+}
+
+/**
+ * Verbs, folded, that ask to act on a site rather than read it (English, Portuguese, Spanish): book, buy, order, fill,
+ * sign in, click, submit, apply, search a site... A message with a link and one of these goes to a browsing run.
+ */
+const ACT_VERBS: ReadonlySet<string> = new Set([
+  // English
+  'book', 'buy', 'order', 'purchase', 'pay', 'fill', 'submit', 'click', 'tap', 'login', 'signin', 'signup', 'register', 'apply', 'reserve', 'subscribe', 'checkout', 'navigate', 'browse', 'search', 'download', 'upload', 'cancel',
+  // Portuguese
+  'reserva', 'reservar', 'reserve', 'compra', 'comprar', 'compre', 'pede', 'pedir', 'peca', 'preenche', 'preencher', 'preencha', 'clica', 'clicar', 'clique', 'envia', 'enviar', 'envie', 'cadastra', 'cadastrar', 'inscreve', 'inscrever', 'entra', 'entrar', 'navega', 'navegar', 'pesquisa', 'pesquisar', 'procura', 'procurar', 'baixa', 'baixar', 'cancela', 'cancelar', 'agendar', 'paga', 'pagar',
+  // Spanish
+  'reservame', 'compralo', 'llena', 'llenar', 'rellena', 'rellenar', 'haz', 'registrate', 'registrar', 'inscribete', 'ingresa', 'ingresar', 'navegar', 'busca', 'buscar', 'descarga', 'descargar', 'envialo',
+]);
+const ACT_PHRASES = /\b(?:log in|sign in|sign up|check out|fill (?:in|out)|look for|search for|faz login|fazer login|inicia sesion|iniciar sesion)\b/;
+
+/**
+ * Whether the latest message names one or more public `https` links and only asks to read them (read, summarise, what
+ * it says, the opening hours on it): a `web` turn the chat answers inline with `web_read`. Read in code, never by a
+ * model: a message with no link, or one that asks to act on the site (`ACT_VERBS`), is not.
+ */
+export function asksOnlyToRead(text: string): boolean {
+  if (publicLinks(text).length === 0) return false;
+  const rest = fold(text.replace(HTTPS_LINK, ' '));
+  if (ACT_PHRASES.test(rest)) return false;
+  return !rest.split(/[^a-z0-9]+/).some((w) => ACT_VERBS.has(w));
 }
 
 /**
@@ -279,6 +343,8 @@ export const ROUTER_THRESHOLDS = {
    * no better), so a request to see the schedule or the payments is told from a question in code (`asksToShow`).
    */
   lookup: 0.6,
+  /** The web check's score at or above which a turn is `web` (when `COMPUTER_USE` or `WEB_READ` is on); a starting point, not yet measured. */
+  web: 0.6,
 } as const;
 
 /**
@@ -292,16 +358,18 @@ export const ROUTER_THRESHOLDS = {
  * evaluation passes); Clef answers each question on its own, but its answers
  * to the others can shift when one is added.
  */
-export function routerQuestions(actions: ChatActionDef[] = CHAT_ACTIONS, opts: { hire?: boolean | string; lookup?: boolean | string } = {}) {
+export function routerQuestions(actions: ChatActionDef[] = CHAT_ACTIONS, opts: { hire?: boolean | string; lookup?: boolean | string; web?: boolean | string } = {}) {
   const actionCriteria: Record<string, string> = {
     none: 'Nothing to open: the user wants information, an explanation, advice or small talk, including any question about jobs, pay, rotations, contracts or the industry',
   };
   for (const a of actions) if (!a.hiring) actionCriteria[a.id] = a.description;
   const hire = opts.hire ? { hire: { type: 'noul' as const, instructions: typeof opts.hire === 'string' ? opts.hire : HIRE_QUESTION } } : {};
   const lookup = opts.lookup ? { lookup: { type: 'noul' as const, instructions: typeof opts.lookup === 'string' ? opts.lookup : LOOKUP_QUESTION } } : {};
+  const web = opts.web ? { web: { type: 'noul' as const, instructions: typeof opts.web === 'string' ? opts.web : WEB_QUESTION } } : {};
   return {
     ...hire,
     ...lookup,
+    ...web,
     action: {
       type: 'choice' as const,
       instructions: 'Should the app open one of its screens for the latest user message? Pick the screen, or none.',
@@ -387,13 +455,15 @@ export const HIRE_OVER_PAYMENT = 0.7;
  * the same rules as before. A missing hiring answer is no hiring. With `lookup` (the chat's tool step on), the lookup
  * check comes next: at or above its floor the turn is a `lookup`, unless the action question chose a screen at its
  * floor other than the schedule or the payments, or chose one of those two and `show` says the latest message asks to
- * see it (`asksToShow`; the founder, 2026-12-15). A missing lookup answer is no lookup.
+ * see it (`asksToShow`; the founder, 2026-12-15). A missing lookup answer is no lookup. With `web` (`COMPUTER_USE` or
+ * `WEB_READ` on), the web check comes before the lookup check, after the hiring check: at or above `thresholds.web` the
+ * turn is `web`, unless the action question chose a screen at its floor. A missing web answer is no web turn.
  */
 export function decideRoute(
   answers: unknown,
   thresholds = ROUTER_THRESHOLDS,
   actions: ChatActionDef[] = CHAT_ACTIONS,
-  opts: { hireFloor?: number | null; lookup?: boolean; show?: boolean } = {},
+  opts: { hireFloor?: number | null; lookup?: boolean; show?: boolean; web?: boolean } = {},
 ): RouteDecision {
   const a = (answers && typeof answers === 'object' ? answers : {}) as Record<string, ClefChoice & ClefNoul & ClefScore>;
   const lang = a.language?.choice;
@@ -416,6 +486,13 @@ export function decideRoute(
     if (Number.isFinite(hire) && hire >= over) {
       return { ...none, route: 'action', action: hiring.id, confidence: hire };
     }
+  }
+  // The web check, when asked (`COMPUTER_USE` or `WEB_READ` on): a page to read or a site to use, unless the action
+  // question chose a screen at its floor (a payment or a message is never a web turn).
+  if (opts.web) {
+    const web = Number(a.web?.noul ?? 0);
+    const actionWins = id != null && id !== 'none' && actionP >= thresholds.action;
+    if (Number.isFinite(web) && web >= thresholds.web && !actionWins) return { ...none, route: 'web', confidence: web };
   }
   // The lookup check, when asked: the person's own records answer the question, unless the action question chose
   // another screen at its floor (a payment or a message is never a lookup), or the schedule or the payments screen and

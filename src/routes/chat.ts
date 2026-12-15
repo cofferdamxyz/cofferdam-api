@@ -48,11 +48,24 @@
  * or agents switched off (`AGENTS_ENABLED` not `"true"`): `404 not_found`, before any model call; the objects or the
  * key unbound: `503`. The chat stays on the phone; the agent's results are `GET /v1/agents/:id/results`. Neither the id
  * nor the brief reaches a log line.
+ *
+ * The web step (the founder, 2026-12-15: "we need the browser session to be triggered from chat too, not just
+ * routines"): with `COMPUTER_USE` or `WEB_READ` exactly "on", the router also asks its web check and may route `web`. A
+ * `web` turn whose message names public links and only asks to read them is read inline with `web_read` (`WEB_READ` on
+ * and the plan's `webSearch`), as a lookup reads; any other is a browsing run of the thread's bot (`COMPUTER_USE` on and
+ * the plan's `computerUse`): the body's `agentId`, else the account's Coffy, its object handed the latest message as
+ * the run's task (`startChatBrowse`, `AgentDO.startTask`), and the turn answers at once with a fixed line and a
+ * `run_started` event. The run is the bot's: recorded with its results, metered as its runs are, never offered the
+ * person's own reads. Neither allowed: the plan's line.
  */
 
 import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
-import { accountCapMicro, primeDevPro } from '../services/agents/plans.js';
+import { accountCapMicro, planFor, primeDevPro } from '../services/agents/plans.js';
+import { COFFY_TEMPLATE } from '../services/agents/store.js';
+import { flagOn } from '../services/browse/contract.js';
+import { WEB_TOOL_NAMES, webToolsOn } from '../services/web/contract.js';
+import { findIdentifier } from '../tools/identifiers.js';
 import { Hono, type Context } from 'hono';
 import { getAddress } from 'viem';
 
@@ -72,7 +85,7 @@ import {
 } from '../services/chatUsageStore.js';
 import { createInference } from '../services/inference/index.js';
 import { chatTools, CHAT_TOOL_NAMES, ORDINARY_TOOL_NAMES } from '../services/chat/tools.js';
-import type { ChatToolStep } from '../services/chat/run.js';
+import type { ChatBrowseOutcome, ChatToolStep, ChatWebStep } from '../services/chat/run.js';
 import { envAgentPorts, type AgentPorts } from './agents.js';
 import { defaultToolDeps } from '../tools/gateway.js';
 import { chatSession } from '../tools/sessions.js';
@@ -153,6 +166,54 @@ export function chatToolStep(env: Env, deps: ToolDeps, owner: ToolOwner, now: ()
     zone: owner.zone,
     locale: owner.locale,
   };
+}
+
+/** Whether the chat's web step is on: `COMPUTER_USE` or `WEB_READ` exactly `"on"`. */
+export const chatWebOn = (env: Pick<Env, 'COMPUTER_USE' | 'WEB_READ'>) => flagOn(env.COMPUTER_USE) || webToolsOn(env);
+
+/**
+ * Starts a browsing run of the thread's bot with the chat's task: `agentId` when the thread is a bot's (the route
+ * already loaded it from the root's hub), else the root's Coffy (template `coffy`). Answers at once; the run goes on in
+ * the bot's object. One log line, the outcome only: never the task, the bot or the root.
+ */
+export async function startChatBrowse(
+  env: Env,
+  ports: AgentPorts | null,
+  root: string,
+  agentId: string | null,
+  task: string,
+  log: (fields: Record<string, unknown>) => void = () => {},
+): Promise<ChatBrowseOutcome> {
+  const done = (out: ChatBrowseOutcome) => {
+    log({ event: 'chat_browse', outcome: out.ok ? 'started' : out.reason, ...(agentId ? { bot: true } : {}) });
+    return out;
+  };
+  if (findIdentifier(task) !== null) return done({ ok: false, reason: 'identifier' });
+  if (env.AGENTS_ENABLED !== 'true' || !ports) return done({ ok: false, reason: 'unavailable' });
+  try {
+    const id = agentId ?? (await ports.hub(root).list()).find((a) => a.template === COFFY_TEMPLATE)?.id ?? null;
+    if (!id) return done({ ok: false, reason: 'no_bot' });
+    const port = ports.agent(root, id);
+    if (!port.startTask) return done({ ok: false, reason: 'unavailable' });
+    const out = await port.startTask(task);
+    if (out === 'started') return done({ ok: true, agentId: id });
+    if (out === 'busy' || out === 'identifier') return done({ ok: false, reason: out });
+    if (out === 'not_found') return done({ ok: false, reason: 'no_bot' });
+    return done({ ok: false, reason: 'unavailable' });
+  } catch {
+    return done({ ok: false, reason: 'unavailable' });
+  }
+}
+
+/**
+ * The web step of one turn: `web_read` alone in the chat's session when the root's plan has `webSearch` (and `WEB_READ`
+ * is on), and the browsing run's starter the route built (or null).
+ */
+export function chatWebStep(env: Env, deps: ToolDeps, owner: ToolOwner, now: () => number, browse: ChatWebStep['browse']): ChatWebStep {
+  const gated = webToolsFor(env, owner.root);
+  const personId = `chat:${crypto.randomUUID()}`;
+  const session = () => chatSession({ personId, now: now(), owner, gated });
+  return { read: gated.length ? chatTools(env, deps, session, WEB_TOOL_NAMES) : null, browse, zone: owner.zone, locale: owner.locale };
 }
 
 function envUsageStore(env: Env): ChatUsageStore | null {
@@ -390,12 +451,22 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
 
     // The owner is the account's root, as the meter keys it (the gate already refused a moved account).
     let tools: ChatToolStep | undefined;
-    if (chatToolsOn(c.env)) {
+    let web: ChatWebStep | undefined;
+    if (chatToolsOn(c.env) || chatWebOn(c.env)) {
       const root = (await accountRootOf(c.env, account)).toLowerCase();
       await primeDevPro(c.env);
       const waitUntil = (p: Promise<unknown>) => background(c, p);
       const toolDeps = deps.toolDeps ? deps.toolDeps(c.env, waitUntil) : defaultToolDeps(waitUntil);
-      tools = chatToolStep(c.env, toolDeps, { root, zone: parsed.zone, locale: parsed.locale }, () => deps.now());
+      const owner = { root, zone: parsed.zone, locale: parsed.locale };
+      if (chatToolsOn(c.env)) tools = chatToolStep(c.env, toolDeps, owner, () => deps.now());
+      if (chatWebOn(c.env)) {
+        const ports = (deps.agentPorts ?? envAgentPorts)(c.env);
+        const browse =
+          flagOn(c.env.COMPUTER_USE) && planFor(root, c.env.DEV_PRO_ROOTS).computerUse
+            ? (task: string) => startChatBrowse(c.env, ports, root, parsed.agentId, task, log)
+            : null;
+        web = chatWebStep(c.env, toolDeps, owner, () => deps.now(), browse);
+      }
     }
 
     const stream = runChat({
@@ -412,6 +483,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       context: parsed.context,
       coins: parsed.coins,
       tools,
+      web,
       brief,
       onTurn: store
         ? (usage) => {

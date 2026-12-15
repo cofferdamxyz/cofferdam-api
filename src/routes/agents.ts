@@ -100,7 +100,7 @@ import { accountRootOf, rootRefusal } from '../services/accountSuccession.js';
 import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
-import type { AgentPlace, AgentResult, AgentView, CoreError, CreateInput, UpdateInput } from '../services/agents/core.js';
+import type { AgentPlace, AgentResult, AgentView, CoreError, CreateInput, StartTaskResult, UpdateInput } from '../services/agents/core.js';
 import type { AgentRunCard, RunTrigger } from '../services/agents/card.js';
 import type { MeterRefusal } from '../services/agents/meter.js';
 import { monthlyCapMicro, planFor, primeDevPro, type AgentPlan } from '../services/agents/plans.js';
@@ -159,6 +159,8 @@ export interface AgentPort {
   run(trigger: RunTrigger): Promise<{ ok: true; card: AgentRunCard } | { ok: false; refusal: MeterRefusal } | CoreError>;
   /** The app's stop (decision 0136 C2.4); absent on an object that predates it. */
   stop?(): Promise<'stopped' | 'idle'>;
+  /** A browsing task from the chat (the founder, 2026-12-15; `routes/chat.ts`): accepted at once, run by the object's alarm. */
+  startTask?(task: string): Promise<StartTaskResult>;
   // x402 (decision 0136 C6): each answers 'not_found' while `X402_PAYMENTS` is off in the object.
   paymentList?(): Promise<{ limits: LimitsView; payments: unknown[] } | 'not_found'>;
   paymentLimits?(set?: Limits): Promise<LimitsView | 'bad_limits' | 'not_found'>;

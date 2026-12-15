@@ -132,7 +132,7 @@ function ringOf(key: SealKey): AgentKeyring {
 }
 
 /** The additional data that binds a blob to its agent and field. */
-export const sealContext = (agentName: string, field: 'name' | 'instruction' | 'place' | 'result' | 'paid') => `${agentName}|${field}`;
+export const sealContext = (agentName: string, field: 'name' | 'instruction' | 'place' | 'result' | 'paid' | 'task') => `${agentName}|${field}`;
 
 export async function seal(key: SealKey, plaintext: string, context: string): Promise<string> {
   const ring = ringOf(key);

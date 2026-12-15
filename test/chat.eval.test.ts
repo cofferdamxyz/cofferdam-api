@@ -37,6 +37,9 @@
  * gateway and runners, "now" being that person's Wednesday 2026-12-16 at 10:00 in the prompt language's zone.
  * CHAT_EVAL_TOOLS=off runs the chat as production's default (the lookup prompts then miss). CHAT_TOOL_MODEL and
  * CHAT_TOOL_ORDINARY_MODEL try other models for the tool step.
+ * The web step (the founder, 2026-12-15) is on with the tool step, as `COMPUTER_USE` or `WEB_READ` on sets it: the
+ * router asks its web check; a web turn reads nothing and its browsing run is a fake that starts nothing, so only the
+ * route is measured. CHAT_EVAL_WEB=off leaves the check out (the web prompts then miss).
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -110,6 +113,7 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
       CHAT_TOOL_ORDINARY_MODEL: process.env.CHAT_TOOL_ORDINARY_MODEL,
     };
     const toolsOn = process.env.CHAT_EVAL_TOOLS !== 'off';
+    const webOn = toolsOn && process.env.CHAT_EVAL_WEB !== 'off';
     const early = process.env.CHAT_EARLY_ANSWER !== 'off';
     // CHAT_EVAL_TIER=thinking runs every prompt in the Thinking tier (decision 0047); CHAT_THINKING_HIGH_FLOOR as on the plane.
     const tier: ChatTier = process.env.CHAT_EVAL_TIER === 'thinking' ? 'thinking' : 'ordinary';
@@ -145,9 +149,10 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
       const zone = ZONES[prompt.language];
       const lookupNow = nowIn(zone);
       const tools = toolsOn ? chatToolStep(TOOL_ENV, evalToolDeps(zone, lookupNow), { ...toolOwnerOf(OWNER_ROOT), zone, locale: LOCALES[prompt.language] }, () => lookupNow) : undefined;
+      const web = webOn ? { read: null, browse: async () => ({ ok: true as const, agentId: '0'.repeat(20) }), zone, locale: LOCALES[prompt.language] } : undefined;
       const now = prompt.expect.route === 'lookup' ? lookupNow : TODAY;
       const t0 = Date.now();
-      const evs = await events(runChat({ inference, messages, profile: prompt.profile, language: prompt.profile ? prompt.language : undefined, early, tier, highFloor, hireFloor, coins: ['USDC', 'BRS'], now: () => now, log: (l) => log.push(l), tools }));
+      const evs = await events(runChat({ inference, messages, profile: prompt.profile, language: prompt.profile ? prompt.language : undefined, early, tier, highFloor, hireFloor, coins: ['USDC', 'BRS'], now: () => now, log: (l) => log.push(l), tools, web }));
       const totalMs = Date.now() - t0;
       await sleep(Math.max(gap, 200));
       const result = scoreTurn(prompt, { events: evs as never, log, calls, totalMs, routerModel: models['chat-router']! });
@@ -160,7 +165,7 @@ describe.skipIf(!LIVE)('chat evaluation (live, Workers AI)', () => {
     if (frontier) console.log(`closed model spend, reservations of unreported calls included: $${frontier.budget.spentUsd.toFixed(4)} of $${frontier.budget.limitUsd}`);
     const date = new Date().toISOString().slice(0, 10);
     const dir = join(__dirname, 'chat-eval');
-    const meta = { date, models, early, tier, highFloor, hireFloor, tools: toolsOn, durationMs: Date.now() - started, ...(maxTokens !== null ? { maxTokens } : {}), ...(promptsFile ? { promptsFrom: basename(promptsFile) } : {}) };
+    const meta = { date, models, early, tier, highFloor, hireFloor, tools: toolsOn, web: webOn, durationMs: Date.now() - started, ...(maxTokens !== null ? { maxTokens } : {}), ...(promptsFile ? { promptsFrom: basename(promptsFile) } : {}) };
     const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
     const suffix = [localClef ? localClefSlug(localClef) : '', process.env.CHAT_EVAL_LABEL ? slug(process.env.CHAT_EVAL_LABEL) : ''].filter(Boolean);
     const name = `report-${date}${suffix.map((s) => `-${s}`).join('')}`;

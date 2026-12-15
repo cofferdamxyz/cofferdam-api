@@ -265,6 +265,15 @@ export function migrateAgentTables(sql: AgentSql): void {
        sealed TEXT NOT NULL
      )`,
   );
+  // A task the person asked of the bot in the chat (the founder, 2026-12-15), waiting for the object's alarm to run it:
+  // at most one, sealed, taken (deleted) when its run starts.
+  sql.exec(
+    `CREATE TABLE IF NOT EXISTS chat_task (
+       one INTEGER PRIMARY KEY CHECK (one = 1),
+       sealed TEXT NOT NULL,
+       at INTEGER NOT NULL
+     )`,
+  );
   // The bot's x402 ledger and limits (workspace decision 0136 rule 3, C6.6): empty until a payment ask, which needs
   // `X402_PAYMENTS` "on" (`x402/ledger.ts`).
   migrateX402AgentTables(sql);
@@ -388,4 +397,21 @@ export function listResults(sql: AgentSql, limit = RESULTS_KEPT): ResultRow[] {
 export function clearAgent(sql: AgentSql): void {
   sql.exec('DELETE FROM agent');
   sql.exec('DELETE FROM results');
+  sql.exec('DELETE FROM chat_task');
+}
+
+// ── A chat's task ────────────────────────────────────────────────────────────
+
+/** The waiting chat task: its sealed text and when it was accepted (the run's claim on the agent), or null. */
+export function readChatTask(sql: AgentSql): { sealed: string; at: number } | null {
+  const r = sql.exec('SELECT sealed, at FROM chat_task WHERE one = 1').toArray()[0];
+  return r ? { sealed: String(r.sealed), at: Number(r.at) } : null;
+}
+
+export function writeChatTask(sql: AgentSql, sealed: string, at: number): void {
+  sql.exec('INSERT INTO chat_task (one, sealed, at) VALUES (1, ?, ?) ON CONFLICT (one) DO UPDATE SET sealed = excluded.sealed, at = excluded.at', sealed, at);
+}
+
+export function clearChatTask(sql: AgentSql): void {
+  sql.exec('DELETE FROM chat_task');
 }

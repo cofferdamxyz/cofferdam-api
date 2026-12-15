@@ -820,6 +820,31 @@ describe('the executor', () => {
   });
 });
 
+describe('a chat’s task in the executor (the founder, 2026-12-15)', () => {
+  const offered = (w: ReturnType<typeof executorWorld>) => (w.inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name);
+
+  it('browses with the bot’s own opt-in off (the core passes browse for the task), with no personal reads beside browse', async () => {
+    const w = executorWorld();
+    const out = await w.exec(input({ browse: { routines: false }, chatTask: true }));
+    expect(out).toMatchObject({ ok: true, card: { status: 'done' } });
+    expect(w.inference.seen[0]!.op).toBe('agent-browse');
+    expect(offered(w)).toContain('browse');
+    for (const personal of BROWSE_PERSONAL_READS) expect(offered(w)).not.toContain(personal);
+  });
+
+  it('offers no personal reads when the gate keeps it from browsing either, and refuses one called by name', async () => {
+    const t = tools();
+    const w = executorWorld({ answers: [{ calls: [{ name: 'my_payments' }] }, { content: 'Done.' }], provider: { computerUse: () => 'off' } });
+    const exec = createExecutor(ROOT, { inference: w.inference as never, usage: w.usage, hold: w.hold, tools: t, now: () => T0, log: () => {}, cap: null, budget: null, strictGateway: true, browse: null });
+    await exec(input({ browse: { routines: false }, chatTask: true }));
+    expect(w.inference.seen[0]!.op).toBe('agent-run');
+    const names = (w.inference.seen[0]!.body.tools as { function: { name: string } }[]).map((d) => d.function.name);
+    for (const personal of BROWSE_PERSONAL_READS) expect(names).not.toContain(personal);
+    expect(names).toContain('explain');
+    expect(t.calls).not.toContain('my_payments');
+  });
+});
+
 // ── Core and routes ──────────────────────────────────────────────────────────
 
 const SECRET = 'a-test-secret-that-is-long-enough-1234';

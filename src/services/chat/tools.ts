@@ -79,6 +79,16 @@ export const LOOKUP_RULES = [
   'When a read returns a card, the app shows it under your answer: give the answer in a few sentences rather than repeating every row.',
 ].join(' ');
 
+/**
+ * The rules a `web` turn's inline read follows (the founder, 2026-12-15): the person named links and asked only to read
+ * them, so the model is offered `web_read` alone, never the person's own reads.
+ */
+export const WEB_READ_RULES = [
+  'The user asked you to read one or more web pages. Read each link they gave with the tool before you answer, the links together in one step.',
+  'Answer only from what the pages say; if a page could not be read, say so plainly and never guess what it says.',
+  'You cannot click, sign in, fill in forms or change anything on a site; you only read.',
+].join(' ');
+
 /** The zone, when the runtime knows it; else UTC. */
 function zoneOf(zone: string | null | undefined): string {
   if (typeof zone !== 'string' || !zone || zone.length > 64) return 'UTC';
@@ -111,4 +121,9 @@ export function lookupSystem(base: string, zone: string | null | undefined, now:
   // With `web_read` (`WEB_READ` on and the plan's `webSearch`): read a page and cite; otherwise unchanged.
   const web = offersWeb(offered) ? `\n${WEB_RULES}` : '';
   return `${base}\n\n${LOOKUP_RULES}\n${nowLine(zone, now)}\n${ZONE_RULE}${jobs}\n${capabilityLine(offered)}${web}`;
+}
+
+/** A `web` turn's inline read: the chat's own prompt, the read rules, today, the capabilities and `web_read`'s rules. */
+export function webReadSystem(base: string, zone: string | null | undefined, now: number, offered: { name: string; title: string }[]): string {
+  return `${base}\n\n${WEB_READ_RULES}\n${nowLine(zone, now)}\n${ZONE_RULE}\n${capabilityLine(offered)}\n${WEB_RULES}`;
 }

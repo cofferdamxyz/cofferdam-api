@@ -14,6 +14,9 @@
  * `BROWSE_CLOSE_GRACE_MS` (`browseStore.ts` `alarmAt`). `stop()` (the app's stop) ends the running run `cancelled` and
  * closes its browser at once; `closeBrowser()` is the plane's hub's kill switch.
  *
+ * A chat's task (the founder, 2026-12-15): `startTask` accepts a browsing task the person asked in the chat and sets the
+ * alarm to now; the alarm runs it before the routine's turn (`AgentCore.runTask`).
+ *
  * x402 (workspace decision 0136 C6, proposed; nothing of it runs while `X402_PAYMENTS` is off): the bot's ledger and
  * limits are its SQLite tables (`x402/ledger.ts`, made by `migrateAgentTables`), and `payments()` builds
  * `PaymentsCore` with the real forwarder (`x402/http.ts`), the watcher on Base Sepolia's node and the account's hub
@@ -270,6 +273,20 @@ export class AgentDO extends DurableObject<Env> {
   }
 
   /**
+   * A task the person asked in the chat (the founder, 2026-12-15; `routes/chat.ts`): accepted or refused at once, then
+   * run by this object's alarm, set to now, so the chat's request never waits on the run. The alarm, not
+   * `ctx.waitUntil`: an alarm is a durable event of its own (retried if the object is reset, 15 minutes of wall time,
+   * one at a time with the routine's), and the task is kept sealed in SQLite until it starts, while a `waitUntil` promise
+   * lives only in this isolate's memory and is lost to an eviction or a runtime update before it ends.
+   */
+  async startTask(task: string) {
+    if (!this.enabled()) return 'not_found' as const;
+    const out = await (await this.core()).startTask(task);
+    if (out === 'started') await this.ctx.storage.setAlarm(Date.now());
+    return out;
+  }
+
+  /**
    * The app's stop (decision 0136 C2.4; the route answers only while `COMPUTER_USE` is "on"): the running run ends
    * `cancelled` before its next step and its browser closes now. `idle` when nothing runs.
    */
@@ -305,6 +322,14 @@ export class AgentDO extends DurableObject<Env> {
     // A stop asked of an earlier run never carries over to the routine's run.
     this.stopRequested = false;
     const core = await this.core();
+    // A chat's task first (it holds the agent from its acceptance); the routine's turn follows, as before.
+    if (core.hasTask()) {
+      if (!this.enabled()) core.dropTask();
+      else {
+        await core.runTask();
+        this.stopRequested = false;
+      }
+    }
     if (!this.enabled()) await core.alarmPaused(DISABLED_RETRY_MS);
     else await core.alarm();
     await this.keepHandleAlarm();
