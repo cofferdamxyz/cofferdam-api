@@ -20,6 +20,8 @@ export const FAVICON_MAX_BYTES = 64 * 1024;
 export const FAVICON_HTML_MAX_BYTES = 128 * 1024;
 export const FAVICON_TIMEOUT_MS = 4_000;
 export const MAX_HOPS = 3;
+/** Some sites refuse a request with no user agent (a Worker's fetch sends none): a plain, honest one. */
+export const FAVICON_USER_AGENT = 'Mozilla/5.0 (compatible; CofferdamFavicon/1.0; +https://cofferdam.xyz)';
 
 const HOST_NAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/;
 const RASTER = new Set(['image/png', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/ico', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -113,7 +115,7 @@ async function getChecked(url: string, hosts: PrivateHostCheck, fetchFn: typeof 
     }
     if (u.protocol !== 'https:' || u.username || u.password || (u.port && u.port !== '443')) return null;
     if ((await hosts.check(u.hostname)) !== 'ok') return null;
-    const res = await fetchFn(u.toString(), { method: 'GET', redirect: 'manual', headers: { accept }, signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) });
+    const res = await fetchFn(u.toString(), { method: 'GET', redirect: 'manual', headers: { accept, 'user-agent': FAVICON_USER_AGENT }, signal: AbortSignal.timeout(FAVICON_TIMEOUT_MS) });
     if (res.status >= 300 && res.status < 400) {
       const next = res.headers.get('location');
       await res.body?.cancel().catch(() => undefined);
