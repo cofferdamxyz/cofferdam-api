@@ -45,7 +45,8 @@ export type InferenceOp =
   | 'work-document'
   | 'work-job-profile'
   | 'agent-run'
-  | 'chat-tool';
+  | 'chat-tool'
+  | 'chat-speak';
 
 export type InferenceModelVar =
   | 'CHAT_ROUTER_MODEL'
@@ -67,14 +68,17 @@ export type InferenceModelVar =
   | 'WORK_JOB_PROFILE_MODEL'
   | 'AGENT_RUN_MODEL'
   | 'CHAT_TOOL_MODEL'
-  | 'CHAT_TOOL_ORDINARY_MODEL';
+  | 'CHAT_TOOL_ORDINARY_MODEL'
+  | 'CHAT_SPEAK_MODEL'
+  | 'CHAT_SPEAK_ES_MODEL';
 
 /**
  * A second model on the same op: the chat's tool step runs one op, `chat-tool`, on the user's tier (decision 0134 rule
- * 5 (b)), DeepSeek in Thinking and Gemma in Ordinary. The variant's pin is the KV key `model:<op>:<variant>`, else its
- * variable, else its default; the call keeps the op's tag, gateway and timeout.
+ * 5 (b)), DeepSeek in Thinking and Gemma in Ordinary; a spoken reply runs one op, `chat-speak`, on the reply's
+ * language (decision 0135 rule 10), Aura-2's English model and its `es` variant. The variant's pin is the KV key
+ * `model:<op>:<variant>`, else its variable, else its default; the call keeps the op's tag, gateway and timeout.
  */
-export type InferenceVariant = 'ordinary';
+export type InferenceVariant = 'ordinary' | 'es';
 
 export interface OpSpec {
   /** The model when neither KV nor the environment pins one. */
@@ -175,6 +179,16 @@ export const OPS: Record<InferenceOp, OpSpec> = {
     timeoutMs: 20_000,
     variants: { ordinary: { model: '@cf/google/gemma-4-26b-a4b-it', envVar: 'CHAT_TOOL_ORDINARY_MODEL' } },
   },
+  // One sentence of a spoken reply (`POST /v1/chat/speak`, workspace decision 0135 rules 10 and 11): Deepgram's Aura-2,
+  // English here and Spanish as the `es` variant; Portuguese has no Aura voice and the phone speaks it. Through the
+  // strict gateway like every chat op (the reply's text, gated again on the phone). Aura-2 gave its first byte in
+  // 0.5 to 1.2 s on 2026-12-14 and generates at about real time, so the window covers the stream's start only.
+  'chat-speak': {
+    model: '@cf/deepgram/aura-2-en',
+    envVar: 'CHAT_SPEAK_MODEL',
+    timeoutMs: 5_000,
+    variants: { es: { model: '@cf/deepgram/aura-2-es', envVar: 'CHAT_SPEAK_ES_MODEL' } },
+  },
 };
 
 /**
@@ -217,6 +231,11 @@ export const MODEL_PRICES: Record<string, { input: number; output: number; cache
   // Cofferdam Cloud's embedder under the v2 pin (workspace decision 0084), read 2026-11-12: $0.0017 per million input
   // tokens (154 neurons a million). It reports neurons, which the Work meter prefers; this row prices a call that did not.
   '@cf/google/embeddinggemma-2': { input: 0.0017, output: 0 },
+  // Aura-2's voices (workspace decision 0135 rule 10), read 2026-12-15 on their model pages: $0.03 per 1,000 characters,
+  // input only. The input unit is a character, not a token: $30 a million characters, so `characters × 30` is
+  // micro-dollars (`routes/speak.ts` prices a sentence before the call).
+  '@cf/deepgram/aura-2-en': { input: 30, output: 0 },
+  '@cf/deepgram/aura-2-es': { input: 30, output: 0 },
 };
 
 const unpriced = new Set<string>();

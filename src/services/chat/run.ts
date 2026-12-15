@@ -40,10 +40,12 @@
  *
  * The tool step (workspace decision 0134 rule 5 (b), phase 2; `RunChatOptions.tools`, on when `CHAT_TOOLS` is
  * `"on"`): the router also asks its lookup check (`LOOKUP_QUESTION`), and a question about the person's own money,
- * schedule or jobs routes `lookup`. That turn runs the agents' loop (`runAgent`) on the op `chat-tool` with the
- * conversation, the chat's system prompt and the lookup rules (`tools.ts`): Thinking on DeepSeek with the read tools,
- * Ordinary on Gemma with a restricted read step. Its answer streams as text; the card documents its reads returned go
- * out through the same `chatCards` checks as the seam's; its model use is the turn's, metered to the account.
+ * schedule or jobs routes `lookup`; a request to see the schedule or the payments ("show my payments", "abre minha
+ * escala") still opens the screen (`asksToShow`, the founder, 2026-12-15). A lookup turn runs the agents' loop
+ * (`runAgent`) on the op `chat-tool` with the conversation, the chat's system prompt and the lookup rules (`tools.ts`):
+ * Thinking on DeepSeek with the read tools, Ordinary on Gemma with a restricted read step. Its answer streams as text;
+ * the card documents its reads returned go out through the same `chatCards` checks as the seam's; its model use is the
+ * turn's, metered to the account.
  */
 
 import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
@@ -53,6 +55,7 @@ import { CHAT_TOOL_LIMITS, lookupSystem } from './tools.js';
 import { PRODUCT_FACTS } from './facts.generated.js';
 import {
   actionTool,
+  asksToShow,
   CHAT_ACTIONS,
   decideRoute,
   jobQuestions,
@@ -1030,7 +1033,12 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           // Clef reports its input count; the estimate stands when it does not.
           const reported = clef?.usage?.input_tokens ?? clef?.usage?.prompt_tokens;
           if (typeof reported === 'number' && reported > 0) Object.assign(router, { tokensIn: reported, estimated: false });
-          decision = decideRoute(clef?.answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { hireFloor: opts.hireFloor, lookup: opts.tools != null });
+          decision = decideRoute(clef?.answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, {
+            hireFloor: opts.hireFloor,
+            lookup: opts.tools != null,
+            // A request to see the schedule or the payments opens the screen; a question about them is a lookup.
+            show: opts.tools != null && asksToShow(messages[messages.length - 1]!.text),
+          });
           // A question the phone sent profile facts for is the user's own (workspace decision 0076): it is answered from
           // them, not by opening the Vault's search, which finds nothing until the Vault is built. The founder's order
           // is the Vault first and the Work Profile behind it, so the phone will search the Vault before it sends these.

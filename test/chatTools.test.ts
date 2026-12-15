@@ -15,7 +15,7 @@ import { chatToolStep, chatToolsOn, createChatRoutes } from '../src/routes/chat.
 import { toolOwnerOf } from '../src/services/agents/execute.js';
 import type { AgentTools } from '../src/services/agents/run.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
-import { CHAT_ACTIONS, decideRoute, LOOKUP_QUESTION, ROUTER_THRESHOLDS, routerQuestions } from '../src/services/chat/router.js';
+import { asksToShow, CHAT_ACTIONS, decideRoute, LOOKUP_QUESTION, ROUTER_THRESHOLDS, routerQuestions } from '../src/services/chat/router.js';
 import { ChatRequestError, parseChatRequest, runChat, type ChatEvent, type ChatInference, type ChatTurnUsage } from '../src/services/chat/run.js';
 import { CHAT_TOOL_LIMITS, CHAT_TOOL_NAMES, LOOKUP_RULES, lookupSystem, nowLine, ORDINARY_TOOL_NAMES } from '../src/services/chat/tools.js';
 import { usageDelta, type ChatUsageDelta, type ChatUsageStore } from '../src/services/chatUsageStore.js';
@@ -135,6 +135,157 @@ describe('the router: the lookup check', () => {
   it('refuses before it looks up', () => {
     const a = clef(0.9).answers;
     expect(decideRoute({ ...a, harmful: { noul: 0.9 } }, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true }).route).toBe('refuse');
+  });
+});
+
+/**
+ * The founder's rule (2026-12-15, workspace decision 0134's change log): with the tool step on, a request to SEE
+ * something opens the screen, a QUESTION about the person's records is answered in the chat. At least ten of each per
+ * language family; the prompts the live eval runs are in `test/chat-eval/prompts.json` (`show-*`, `ask-*`).
+ */
+const SHOW = {
+  en: [
+    'show my payments',
+    'open my schedule',
+    'show my schedule for this week',
+    'Show me my shifts',
+    'can you show my payments from Uber?',
+    'please open the payments',
+    'pull up my schedule for next week',
+    'I want to see my payments',
+    'can I see my schedule?',
+    'display my shifts for this month',
+    'yes, show me my payments from August',
+    'list my payments from September',
+    'take me to my schedule',
+    'view my schedule',
+  ],
+  pt: [
+    'mostra minha escala',
+    'mostra meus pagamentos do iFood',
+    'abre minha escala do mês',
+    'me mostra meus turnos da semana',
+    'abre os pagamentos',
+    'quero ver minha escala',
+    'posso ver meus pagamentos?',
+    'por favor, abre minha escala',
+    'sim, mostra meus pagamentos de agosto',
+    'exibe minha escala de dezembro',
+    'lista meus pagamentos de setembro',
+    'me mostre a minha escala da semana que vem',
+    'mostra o calendário',
+  ],
+  es: [
+    'muéstrame mi horario de esta semana',
+    'ver mis pagos de Rappi',
+    'abre mi horario',
+    'sí, muéstrame mis pagos de agosto',
+    'muestra mis turnos del mes',
+    'enséñame mis pagos',
+    'quiero ver mi horario',
+    '¿me muestras mis pagos de septiembre?',
+    'por favor abre mis pagos',
+    'ábreme el horario de la semana',
+    'mira mis pagos de noviembre',
+    '¿puedes mostrarme mi horario?',
+  ],
+} as const;
+const ASK = {
+  en: [
+    'how much money did we make last week?',
+    'am I working Saturday?',
+    'how much did I get paid this week',
+    'when is my next shift?',
+    'do I work tomorrow?',
+    'what did I earn in March?',
+    'did I get paid today?',
+    'is Saturday a day off for me?',
+    'when am I next off',
+    'how many hours am I working this week?',
+    'what needs me',
+    "can you check if I'm working Saturday?",
+    'show me how much I made this week',
+    'where can I see my shifts?',
+  ],
+  pt: [
+    'quanto recebi essa semana?',
+    'quanto dinheiro eu ganhei essa semana?',
+    'eu trabalho no sábado?',
+    'trabalho amanhã?',
+    'quando é meu próximo turno?',
+    'qual é minha próxima folga?',
+    'o que está precisando de mim?',
+    'quanto eu recebi em março?',
+    'recebi alguma coisa hoje?',
+    'estou de folga no domingo?',
+    'mostra quanto eu ganhei essa semana',
+    'vê se eu trabalho sábado',
+    'como vejo minha escala?',
+  ],
+  es: [
+    '¿cuánto dinero gané esta semana?',
+    '¿trabajo el sábado?',
+    '¿cuándo es mi próximo turno?',
+    '¿qué tengo pendiente?',
+    '¿cuánto me pagaron este mes?',
+    '¿tengo turno mañana?',
+    '¿estoy libre el domingo?',
+    '¿cuál es mi próximo día libre?',
+    '¿me pagaron hoy?',
+    'a ver si trabajo el sábado',
+    'muéstrame cuánto gané esta semana',
+    '¿dónde veo mis pagos?',
+  ],
+} as const;
+
+describe('the router: a request to see against a question (asksToShow)', () => {
+  for (const lang of ['en', 'pt', 'es'] as const) {
+    it(`reads ${lang} requests to see as show`, () => {
+      expect(SHOW[lang].length).toBeGreaterThanOrEqual(10);
+      expect(SHOW[lang].filter((t) => !asksToShow(t))).toEqual([]);
+    });
+    it(`reads ${lang} questions as not show`, () => {
+      expect(ASK[lang].length).toBeGreaterThanOrEqual(10);
+      expect(ASK[lang].filter((t) => asksToShow(t))).toEqual([]);
+    });
+  }
+
+  it('reads nothing into empty or wordless text', () => {
+    expect(asksToShow('')).toBe(false);
+    expect(asksToShow('?!')).toBe(false);
+    expect(asksToShow('ok')).toBe(false);
+  });
+
+  it('opens the schedule or payments screen the action question chose when the message asks to see it', () => {
+    // decision 0134's eval: "show my schedule for this week" scored lookup 0.92 with my_schedule 0.94.
+    expect(decideRoute(clef(0.92, 'my_schedule', 0.94).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'my_schedule', confidence: 0.94 });
+    expect(decideRoute(clef(0.88, 'filter_activity', 0.97).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'filter_activity' });
+    // A question about the same records stays a lookup ("am I working Saturday?": lookup 0.89, my_schedule 0.96).
+    expect(decideRoute(clef(0.89, 'my_schedule', 0.96).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: false }).route).toBe('lookup');
+  });
+
+  it('never opens a screen by itself: below the action floor, or with no screen chosen, a show request is still a lookup', () => {
+    expect(decideRoute(clef(0.8, 'my_schedule', 0.4).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
+    expect(decideRoute(clef(0.8).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
+    // And under the lookup floor the routes are the measured ones.
+    expect(decideRoute(clef(0.3, 'my_schedule', 0.94).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'my_schedule' });
+    expect(decideRoute(clef(0.8, 'send', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'send' });
+  });
+
+  it('opens the screen in a real turn for a show request and answers a question with the tool step', async () => {
+    const calls: Call[] = [];
+    const shown = await collect(runChat({ inference: fakeInference(clef(0.92, 'my_schedule', 0.94), [], calls), messages: user('show my schedule for this week'), tier: 'ordinary', tools: realStep(), now: () => NOW }));
+    expect(shown[0]).toMatchObject({ type: 'route', route: 'action', action: 'my_schedule' });
+    expect(calls.some((c) => c.op === 'chat-tool')).toBe(false);
+
+    const asked = await collect(runChat({ inference: fakeInference(clef(0.89, 'my_schedule', 0.96), [stepText('Yes, 09:00 to 13:00.')]), messages: user('am I working Saturday?'), tier: 'ordinary', tools: realStep(), now: () => NOW }));
+    expect(asked[0]).toMatchObject({ type: 'route', route: 'lookup', action: null });
+    expect(texts(asked)).toBe('Yes, 09:00 to 13:00.');
+  });
+
+  it('keeps the measured routes when the tool step is off, whatever the words', async () => {
+    const evs = await collect(runChat({ inference: fakeInference(clef(0.89, 'my_schedule', 0.96), []), messages: user('am I working Saturday?'), tier: 'ordinary', now: () => NOW }));
+    expect(evs[0]).toMatchObject({ type: 'route', route: 'action', action: 'my_schedule' });
   });
 });
 

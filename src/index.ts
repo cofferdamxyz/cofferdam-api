@@ -40,6 +40,7 @@ import type { Env } from './env.js';
 import { activityRoutes } from './routes/activity.js';
 import { agentRoutes } from './routes/agents.js';
 import { chatRoutes } from './routes/chat.js';
+import { speakRoutes } from './routes/speak.js';
 import { attesterRoutes } from './routes/attester.js';
 import { ceremonyRoutes } from './routes/ceremony.js';
 import { enterpriseRoutes } from './routes/enterprise.js';
@@ -123,6 +124,7 @@ app.get('/', (c) => {
       { method: 'POST', path: '/v1/activity/webhooks/cdp' },
       { method: 'POST', path: '/v1/chat' },
       { method: 'GET', path: '/v1/chat/usage?account=' },
+      { method: 'POST', path: '/v1/chat/speak' },
       { method: 'POST', path: '/v1/attester/test-sign', environment: 'development' },
       { method: 'POST', path: '/v1/self/verify' },
       { method: 'GET', path: '/v1/self/bind-bundle/:account' },
@@ -180,6 +182,7 @@ app.route('/v1/attester', attesterRoutes);
 app.route('/v1/self', selfRoutes);
 app.route('/v1/enterprise', enterpriseRoutes);
 app.route('/v1/activity', activityRoutes);
+app.route('/v1/chat/speak', speakRoutes);
 app.route('/v1/chat', chatRoutes);
 app.route('/v1/session', sessionRoutes);
 app.route('/v1/aa', aaRoutes);

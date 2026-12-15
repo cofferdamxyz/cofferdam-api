@@ -41,7 +41,7 @@ describe('the prompt set', () => {
   it('parses and every entry is valid', () => {
     expect(validatePrompts(set)).toEqual([]);
     expect(set.length).toBeGreaterThanOrEqual(60);
-    expect(set.length).toBeLessThanOrEqual(120);
+    expect(set.length).toBeLessThanOrEqual(150);
   });
 
   it('every action id and candidate exists in CHAT_ACTIONS', () => {

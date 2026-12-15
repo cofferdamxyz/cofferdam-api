@@ -120,9 +120,82 @@ export const LOOKUP_QUESTION =
 /**
  * The screens a lookup takes over when the router also chose them: they show the same records, and a question about
  * them is better answered in words with the card than by opening the screen. Over any other screen the action question
- * chose at its floor (a payment, a message, a document), the action wins.
+ * chose at its floor (a payment, a message, a document), the action wins; over these two, it wins when the latest
+ * message asks to see them (`asksToShow`).
  */
 const LOOKUP_OVER: ReadonlySet<string> = new Set(['my_schedule', 'filter_activity']);
+
+/** Lower case, no accents: "Muéstrame" and "muestrame" read the same. */
+function fold(text: string): string {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+/**
+ * The verbs that ask to see something, in English, Portuguese and Spanish, folded: "show my payments", "abre minha
+ * escala", "muéstrame mi horario", "can I see my shifts?". Phrases ("pull up", "take me to") are `SHOW_PHRASES`.
+ */
+const SHOW_VERBS: ReadonlySet<string> = new Set([
+  // English
+  'show', 'open', 'display', 'view', 'see', 'list',
+  // Portuguese
+  'mostra', 'mostrar', 'mostre', 'mostras', 'abre', 'abrir', 'abra', 'exibe', 'exibir', 'exiba', 'ver', 've', 'veja', 'lista', 'listar', 'liste',
+  // Spanish
+  'muestra', 'muestrame', 'muestras', 'muestreme', 'mostrarme', 'ensena', 'ensename', 'ensenar', 'ensenarme', 'abreme', 'mira', 'despliega', 'listame',
+]);
+const SHOW_PHRASES = /\b(?:pull up|bring up|go to|take me to)\b/;
+
+/**
+ * Words that start a question (folded): a message that opens with one asks about the records ("am I working Saturday?",
+ * "quanto recebi essa semana?", "¿cuándo es mi próximo turno?"), even when a show verb follows it ("where can I see my
+ * shifts?"). "Can", "could" and "would" are not here: "can you show my payments?" is a request.
+ */
+const QUESTION_STARTS: ReadonlySet<string> = new Set([
+  // English
+  'how', 'what', 'whats', 'when', 'where', 'why', 'which', 'who', 'whose', 'did', 'do', 'does', 'am', 'is', 'are', 'was', 'were', 'have', 'has', 'had',
+  // Portuguese
+  'quanto', 'quanta', 'quantos', 'quantas', 'quando', 'qual', 'quais', 'como', 'onde', 'porque', 'que', 'sera',
+  // Spanish
+  'cuanto', 'cuanta', 'cuantos', 'cuantas', 'cuando', 'cual', 'cuales', 'donde', 'quien', 'quienes',
+]);
+/** Two-word question openers, folded: "o que", "por que", "a que". */
+const QUESTION_PAIRS: ReadonlySet<string> = new Set(['o que', 'por que', 'a que']);
+
+/**
+ * After a show verb, a word that makes its object a question ("show me how much I made", "vê se eu trabalho sábado",
+ * "a ver si trabajo el sábado"): the person wants the answer, not the screen.
+ */
+const EMBEDDED_QUESTION: ReadonlySet<string> = new Set(['if', 'whether', 'se', 'si', 'how', 'what', 'when', 'which', 'who', 'quanto', 'quanta', 'quando', 'qual', 'quais', 'como', 'cuanto', 'cuanta', 'cuando', 'cual', 'cuales', 'que']);
+/** Words skipped between a show verb and its object: "show me", "mostra pra mim", "muéstrame a mí". */
+const AFTER_VERB: ReadonlySet<string> = new Set(['me', 'us', 'for', 'pra', 'para', 'mim', 'a', 'mi', 'ai', 'aqui', 'aca']);
+/** Words that may open a request before its verb: "yes, show my payments", "por favor abre minha escala", "sí, muéstrame". */
+const LEAD_WORDS: ReadonlySet<string> = new Set(['yes', 'yeah', 'yep', 'ok', 'okay', 'please', 'pls', 'hey', 'hi', 'hello', 'coffy', 'so', 'and', 'now', 'sim', 'claro', 'beleza', 'oi', 'ola', 'agora', 'e', 'si', 'vale', 'hola', 'bueno', 'y', 'ahora']);
+
+/**
+ * Whether the latest message asks to SEE the person's records rather than asks a question about them (the founder,
+ * 2026-12-15, workspace decision 0134's change log): "show my payments", "open my schedule", "mostra minha escala" open
+ * the screen; "how much money did we make last week?", "am I working Saturday?", "quanto recebi essa semana?" are
+ * answered in the chat. Clef's lookup score does not tell them apart (0.92 against 0.89, and a lookup wording naming
+ * "show" as no did no better), so this is read from the words in code, in the three languages the chat serves: a show
+ * verb, unless the message opens with a question word or the verb's object is a question ("show me how much I made").
+ * Only `decideRoute`'s lookup check reads it, and only over the schedule and payments screens the action question
+ * already chose at its floor; it never opens a screen by itself.
+ */
+export function asksToShow(text: string): boolean {
+  const t = fold(text).replace(/\bpor favor\b/g, ' ');
+  const words = t.split(/[^a-z0-9]+/).filter(Boolean);
+  let i = 0;
+  while (i < words.length - 1 && LEAD_WORDS.has(words[i]!)) i++;
+  if (QUESTION_STARTS.has(words[i] ?? '') || QUESTION_PAIRS.has(`${words[i]} ${words[i + 1]}`)) return false;
+  if (SHOW_PHRASES.test(words.slice(i).join(' '))) return true;
+  for (let j = i; j < words.length; j++) {
+    if (!SHOW_VERBS.has(words[j]!)) continue;
+    let k = j + 1;
+    while (k < words.length && AFTER_VERB.has(words[k]!)) k++;
+    if (EMBEDDED_QUESTION.has(words[k] ?? '') || QUESTION_PAIRS.has(`${words[k]} ${words[k + 1]}`)) return false;
+    return true;
+  }
+  return false;
+}
 
 /**
  * The router's hiring check, the founder's "layer 0" (2026-10-30): a message
@@ -203,7 +276,7 @@ export const ROUTER_THRESHOLDS = {
    * every lookup kept but "o que está precisando de mim?" (0.33), and two general questions ("¿cobran comisión por
    * enviar plata?" at 0.599, "Is 28/28 normal for a drillship?" at 0.51) no longer lookups. Clef's lookup score does not
    * tell "show my schedule" from "am I working Saturday?" (0.92 against 0.89; a second wording naming "show" as no did
-   * no better), so with the tool step on, a request for the schedule or payments screen is answered as a lookup.
+   * no better), so a request to see the schedule or the payments is told from a question in code (`asksToShow`).
    */
   lookup: 0.6,
 } as const;
@@ -312,14 +385,15 @@ export const HIRE_OVER_PAYMENT = 0.7;
  * hiring check comes first after the safety checks: at or above its floor (or `HIRE_OVER_PAYMENT` over a payment or a
  * message the action question chose) the turn opens the hirer's flow (`post_job`), and below it the turn routes by
  * the same rules as before. A missing hiring answer is no hiring. With `lookup` (the chat's tool step on), the lookup
- * check comes next: at or above its floor the turn is a `lookup`, unless the action question chose a screen other than
- * the schedule or the payments at its floor. A missing lookup answer is no lookup.
+ * check comes next: at or above its floor the turn is a `lookup`, unless the action question chose a screen at its
+ * floor other than the schedule or the payments, or chose one of those two and `show` says the latest message asks to
+ * see it (`asksToShow`; the founder, 2026-12-15). A missing lookup answer is no lookup.
  */
 export function decideRoute(
   answers: unknown,
   thresholds = ROUTER_THRESHOLDS,
   actions: ChatActionDef[] = CHAT_ACTIONS,
-  opts: { hireFloor?: number | null; lookup?: boolean } = {},
+  opts: { hireFloor?: number | null; lookup?: boolean; show?: boolean } = {},
 ): RouteDecision {
   const a = (answers && typeof answers === 'object' ? answers : {}) as Record<string, ClefChoice & ClefNoul & ClefScore>;
   const lang = a.language?.choice;
@@ -344,10 +418,11 @@ export function decideRoute(
     }
   }
   // The lookup check, when asked: the person's own records answer the question, unless the action question chose
-  // another screen at its floor (a payment or a message is never a lookup).
+  // another screen at its floor (a payment or a message is never a lookup), or the schedule or the payments screen and
+  // the message asks to see it ("show my schedule" opens it; "am I working Saturday?" is answered).
   if (opts.lookup) {
     const lookup = Number(a.lookup?.noul ?? 0);
-    const actionWins = id != null && id !== 'none' && !LOOKUP_OVER.has(id) && actionP >= thresholds.action;
+    const actionWins = id != null && id !== 'none' && (!LOOKUP_OVER.has(id) || opts.show === true) && actionP >= thresholds.action;
     if (Number.isFinite(lookup) && lookup >= thresholds.lookup && !actionWins) return { ...none, route: 'lookup', confidence: lookup };
   }
   // A hiring screen is never the action question's to open, even from an answer that names it.

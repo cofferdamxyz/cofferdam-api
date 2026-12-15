@@ -356,6 +356,12 @@ export interface Env {
   CHAT_TOOL_MODEL?: string;
   /** The chat's tool step in Ordinary (`chat-tool`'s `ordinary` variant); unset, Gemma 4 26B. */
   CHAT_TOOL_ORDINARY_MODEL?: string;
+  /** A spoken reply's English voice (`chat-speak`, workspace decision 0135 rule 10); unset, `@cf/deepgram/aura-2-en`. */
+  CHAT_SPEAK_MODEL?: string;
+  /** Its Spanish voice (`chat-speak`'s `es` variant); unset, `@cf/deepgram/aura-2-es`. */
+  CHAT_SPEAK_ES_MODEL?: string;
+  /** `POST /v1/chat/speak`: per account after the chat's gate passes, 30 sentences a minute (decision 0135 rule 11). */
+  CHAT_SPEAK_RL?: RateLimit;
   /** `POST /v1/chat`: a global brake, and per account after the gate passes. */
   CHAT_RL?: RateLimit;
   /** `POST /v1/chat`: a generous per-IP ceiling before the gate. */

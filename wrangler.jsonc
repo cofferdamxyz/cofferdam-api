@@ -432,7 +432,10 @@
     // per-IP ceiling, and two creates a minute per account; the creator's daily budget is the stop.
     { "name": "ESCROW_GLOBAL_RL", "namespace_id": "1146", "simple": { "limit": 60, "period": 60 } },
     { "name": "ESCROW_IP_RL", "namespace_id": "1147", "simple": { "limit": 10, "period": 60 } },
-    { "name": "ESCROW_RL", "namespace_id": "1148", "simple": { "limit": 2, "period": 60 } }
+    { "name": "ESCROW_RL", "namespace_id": "1148", "simple": { "limit": 2, "period": 60 } },
+    // /v1/chat/speak (routes/speak.ts; workspace decision 0135 rule 11): one sentence of a spoken reply per request,
+    // 30 a minute per account after the chat's gate; its own bucket, so speaking never spends the chat's turns.
+    { "name": "CHAT_SPEAK_RL", "namespace_id": "1149", "simple": { "limit": 30, "period": 60 } }
   ],
 
   // ─────────────────────────────────────────────────────────────────
