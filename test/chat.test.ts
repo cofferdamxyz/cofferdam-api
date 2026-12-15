@@ -12,6 +12,8 @@ import {
   CHOOSE_TEXT,
   CLARIFY_TEXT,
   FIXED_TEXT,
+  readyText,
+  SHOW_ONLY_ACTIONS,
   answerSystem,
   HELP_RULE,
   CHAT_LIMITS,
@@ -372,6 +374,52 @@ describe('runChat', () => {
     expect(events).toContainEqual({ type: 'action', request: { id: 'add_document' } });
     expect(texts(events)).toMatch(/is ready/);
     expect(texts(events)).not.toMatch(/coming/);
+  });
+
+  it('says a show-only screen is shown, never to confirm, and keeps confirm for a screen that waits on the person', async () => {
+    const reply = async (action: string, text: string, lang?: 'pt' | 'es') => {
+      const answers = lang ? inLanguage(clef(action, 0.95), lang) : clef(action, 0.95);
+      const inference = fakeInference({ 'chat-router': answers, 'chat-answer': () => sse(['x']) });
+      return texts(await collect(runChat({ inference, messages: user(text) })));
+    };
+    expect(await reply('my_schedule', 'what is my schedule tomorrow?')).toBe('Here is your schedule.');
+    expect(await reply('filter_activity', 'show my payments')).toBe('Here are your payments.');
+    expect(await reply('find_document', 'find my welding certificate')).toBe('Here is your document search.');
+    expect(await reply('add_document', 'add my welding certificate')).toBe('Add to Vault is ready. Check the details and confirm there.');
+    expect(await reply('my_schedule', 'qual é a minha escala amanhã?', 'pt')).toBe('Aqui está sua escala.');
+    expect(readyText('my_schedule', 'pt')).toBe('Aqui está sua escala.');
+    expect(readyText('my_schedule', 'es')).toBe('Aquí está tu horario.');
+    expect(readyText('filter_activity', 'pt')).toBe('Aqui estão seus pagamentos.');
+    expect(readyText('filter_activity', 'es')).toBe('Aquí están tus pagos.');
+    expect(readyText('find_document', 'pt')).toBe('Aqui está a busca de documentos.');
+    expect(readyText('find_document', 'es')).toBe('Aquí está la búsqueda de documentos.');
+    for (const lang of ['en', 'pt', 'es'] as const) {
+      for (const id of SHOW_ONLY_ACTIONS) expect(readyText(id, lang)).not.toMatch(/confirm/i);
+      expect(readyText('send', lang)).toMatch(/confirm/i);
+    }
+  });
+
+  it('the plural/singular patterns can fail (each catches its known bad line)', () => {
+    expect('Your payments is ready.').toMatch(/\b(payments|searches|documents)\s+is\b/i);
+    expect('Seus pagamentos está pronto.').toMatch(/\b(pagamentos|documentos|buscas)\s+está(?=[\s.,]|$)/i);
+    expect('Tus pagos está listo.').toMatch(/\b(pagos|documentos|búsquedas)\s+está(?=[\s.,]|$)/i);
+  });
+
+  it('never pairs a plural subject with a singular verb in a show-only line', () => {
+    // "Your payments is ready" / "Seus pagamentos está pronto" / "Tus pagos está listo" read wrong (2026-12-14).
+    const mismatch = [
+      /\b(payments|searches|documents)\s+is\b/i,
+      /\b(pagamentos|documentos|buscas)\s+está(?=[\s.,]|$)/i,
+      /\b(pagos|documentos|búsquedas)\s+está(?=[\s.,]|$)/i,
+      /\b(estão|están)\s+(sua|seu|tu|a|la)\b/i,
+      /\bHere is your payments\b/i,
+    ];
+    for (const lang of ['en', 'pt', 'es'] as const) {
+      for (const id of SHOW_ONLY_ACTIONS) {
+        const line = readyText(id, lang);
+        for (const re of mismatch) expect(line, `${lang} ${id}`).not.toMatch(re);
+      }
+    }
   });
 
   it('opens the CV import, built in the chat since 2026-10-31, as ready', async () => {

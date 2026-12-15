@@ -304,6 +304,9 @@ function actionSystem(today: string): string {
   return `Today is ${today}. Fill the tool fields only from what the user typed. Leave a field out when the user did not give it. Never invent an amount or a recipient. A month without a year is the most recent such month up to today.`;
 }
 
+/** The actions that only show something; `SHOW_ONLY_ACTIONS` below is their set. */
+export type ShowOnlyAction = 'my_schedule' | 'find_document' | 'filter_activity';
+
 /** The fixed replies, in the user's language (decided by the router). */
 export const FIXED_TEXT: Record<
   ChatLanguage,
@@ -315,7 +318,13 @@ export const FIXED_TEXT: Record<
     unavailable: string;
     /** The strict gateway's DLP held the message back (decision 0021 (h)); never echoes the text. */
     strictBlocked: string;
+    /** A screen that waits on the person (Send, Find workers): it is ready, and they confirm there. */
     ready: (label: string) => string;
+    /**
+     * A screen that only shows (`SHOW_ONLY_ACTIONS`): nothing to confirm, so one whole sentence per action (never
+     * `${label} is ready`, which read "Your payments is ready"). The schedule's card is drawn under its line.
+     */
+    shown: Record<ShowOnlyAction, string>;
     /** A planned screen (decision 0048): opened, but never called ready. */
     comingSoon: (label: string) => string;
   }
@@ -329,6 +338,11 @@ export const FIXED_TEXT: Record<
     strictBlocked:
       'Cofferdam Cloud did not send that message: it looked like it held a card, account, ID or tax number. Remove the number and send it again.',
     ready: (label) => `${label} is ready. Check the details and confirm there.`,
+    shown: {
+      my_schedule: 'Here is your schedule.',
+      filter_activity: 'Here are your payments.',
+      find_document: 'Here is your document search.',
+    },
     comingSoon: (label) => `${label} isn't available yet; it's coming. The app shows what it is waiting for.`,
   },
   pt: {
@@ -340,6 +354,11 @@ export const FIXED_TEXT: Record<
     strictBlocked:
       'A Cofferdam Cloud não enviou essa mensagem: parecia ter um número de cartão, de conta, de documento ou fiscal. Tire o número e envie de novo.',
     ready: (label) => `${label} está pronto. Confira os detalhes e confirme lá.`,
+    shown: {
+      my_schedule: 'Aqui está sua escala.',
+      filter_activity: 'Aqui estão seus pagamentos.',
+      find_document: 'Aqui está a busca de documentos.',
+    },
     comingSoon: (label) => `${label} ainda não está disponível; está chegando. O app mostra o que falta.`,
   },
   es: {
@@ -351,6 +370,11 @@ export const FIXED_TEXT: Record<
     strictBlocked:
       'Cofferdam Cloud no envió ese mensaje: parecía tener un número de tarjeta, de cuenta, de identificación o fiscal. Quita el número y envíalo de nuevo.',
     ready: (label) => `${label} está listo. Revisa los detalles y confirma allí.`,
+    shown: {
+      my_schedule: 'Aquí está tu horario.',
+      filter_activity: 'Aquí están tus pagos.',
+      find_document: 'Aquí está la búsqueda de documentos.',
+    },
     comingSoon: (label) => `${label} todavía no está disponible; ya viene. La app muestra qué falta.`,
   },
 };
@@ -361,6 +385,21 @@ const ACTION_LABELS: Record<ChatLanguage, Record<string, string>> = {
   pt: { send: 'Enviar', add_money: 'Adicionar dinheiro', find_document: 'Buscar documento', filter_activity: 'Seus pagamentos', import_cv: 'Importar seu currículo', add_document: 'Adicionar ao Cofre', looking_for: 'Procurando trabalho', message: 'Uma nova mensagem', create_group: 'Um novo grupo', my_schedule: 'Sua escala', post_job: 'Encontrar profissionais' },
   es: { send: 'Enviar', add_money: 'Añadir dinero', find_document: 'Buscar un documento', filter_activity: 'Tus pagos', import_cv: 'Importar tu CV', add_document: 'Añadir a la Bóveda', looking_for: 'Buscando trabajo', message: 'Un mensaje nuevo', create_group: 'Un grupo nuevo', my_schedule: 'Tu horario', post_job: 'Encontrar trabajadores' },
 };
+
+/**
+ * The actions that only show something (the schedule, a document search, the payments list): nothing in them waits for
+ * the person, so their reply never asks to confirm (`readyText`). The app keeps `src/lib/readOnlyReply.ts` for planes
+ * from before this line.
+ */
+export const SHOW_ONLY_ACTIONS: ReadonlySet<string> = new Set<ShowOnlyAction>(['my_schedule', 'find_document', 'filter_activity']);
+
+/** The fixed line for an opened action, in the reply's language: coming soon, shown (no confirm), or ready to confirm. */
+export function readyText(id: string, language: ChatLanguage): string {
+  const fixed = FIXED_TEXT[language];
+  const label = ACTION_LABELS[language][id] ?? id;
+  if (CHAT_ACTIONS.find((a) => a.id === id)?.planned) return fixed.comingSoon(label);
+  return SHOW_ONLY_ACTIONS.has(id) ? fixed.shown[id as ShowOnlyAction] : fixed.ready(label);
+}
 
 export const REFUSE_TEXT = FIXED_TEXT.en.refuse;
 export const CLARIFY_TEXT = FIXED_TEXT.en.clarify;
@@ -1079,8 +1118,7 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
           const id = decision.action!;
           const fields = await actionFields(id, decision.language);
           await emit({ type: 'action', request: { id, ...fields } });
-          const label = ACTION_LABELS[replyLanguage][id] ?? id;
-          await emit({ type: 'text', delta: CHAT_ACTIONS.find((a) => a.id === id)?.planned ? fixed.comingSoon(label) : fixed.ready(label) });
+          await emit({ type: 'text', delta: readyText(id, replyLanguage) });
           break;
         }
         case 'answer':
