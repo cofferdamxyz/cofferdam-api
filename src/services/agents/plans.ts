@@ -36,7 +36,7 @@
  */
 
 import type { Env } from '../../env.js';
-import { accountRootOf } from '../accountSuccession.js';
+import { accountRootOf, MAX_HOPS, successionPortOf, type AccountSuccessionPort, type SuccessionEnv } from '../accountSuccession.js';
 import { parseUsdMicro } from '../chatUsageStore.js';
 
 export type AgentPlanId = 'free' | 'pro' | 'max' | 'ultra';
@@ -139,11 +139,53 @@ export function planFor(root: string, devProRoots?: string): AgentPlan {
   return isDevPro(root, devProRoots) ? AGENT_PLANS.pro : AGENT_PLANS.free;
 }
 
-/** Whether a root is one of `DEV_PRO_ROOTS`. Empty or unset lists nobody. */
+/**
+ * Whether a root is one of `DEV_PRO_ROOTS`. Empty or unset lists nobody. An entry may be any account of a succession
+ * chain (decision 0114), not only its root: `primeDevPro` resolves each entry to its root, kept per isolate, and a root
+ * matches an entry itself or an entry's resolved root. Before a prime (or when the store cannot be read) only the
+ * entries themselves match, so a failure never grants Pro, it only withholds it.
+ */
 export function isDevPro(root: string, devProRoots?: string): boolean {
   if (!root || !devProRoots) return false;
   const want = root.trim().toLowerCase();
-  return devProRoots.split(',').some((r) => r.trim().toLowerCase() === want && want !== '');
+  if (want === '') return false;
+  if (devProRoots.split(',').some((r) => r.trim().toLowerCase() === want)) return true;
+  const primed = devProMemo.get(devProRoots);
+  return primed != null && primed.roots.has(want);
+}
+
+/** Resolved `DEV_PRO_ROOTS`, by the secret's raw value: the roots its entries resolve to. */
+const devProMemo = new Map<string, { roots: Set<string>; at: number }>();
+export const DEV_PRO_TTL_MS = 5 * 60_000;
+
+/** An address's root along `previousOf`, ignoring any successor: a listed old account names its own chain too. */
+async function chainRoot(port: AccountSuccessionPort, address: string): Promise<string> {
+  let cur = address;
+  for (let hop = 0; hop < MAX_HOPS; hop++) {
+    const prev = await port.previousOf(cur);
+    if (!prev) break;
+    cur = prev.toLowerCase();
+  }
+  return cur;
+}
+
+/**
+ * Resolve `DEV_PRO_ROOTS`'s entries to their roots, at most every `DEV_PRO_TTL_MS` per isolate; awaited by the async
+ * paths before they read a plan (the agents' gate, the account's cap, an agent's core). Never throws.
+ */
+export async function primeDevPro(env: Pick<Env, 'DEV_PRO_ROOTS'> & SuccessionEnv, now: number = Date.now(), port: AccountSuccessionPort | null = successionPortOf(env)): Promise<void> {
+  const raw = env.DEV_PRO_ROOTS;
+  if (!raw || !port) return;
+  const hit = devProMemo.get(raw);
+  if (hit && now - hit.at < DEV_PRO_TTL_MS) return;
+  try {
+    const entries = raw.split(',').map((r) => r.trim().toLowerCase()).filter((r) => /^0x[0-9a-f]{40}$/.test(r));
+    const roots = new Set<string>();
+    for (const e of entries) roots.add(await chainRoot(port, e));
+    devProMemo.set(raw, { roots, at: now });
+  } catch {
+    // unreadable: the entries alone match until the next try
+  }
 }
 
 /**
@@ -160,6 +202,7 @@ export function monthlyCapMicro(env: Pick<Env, 'CHAT_MONTHLY_USD_CAP' | 'DEV_PRO
  * A root that cannot be read counts as the account itself, so a failing store never lifts anyone above Free.
  */
 export async function accountCapMicro(env: Env, account: string): Promise<number | null> {
+  await primeDevPro(env);
   let root = account;
   try {
     root = await accountRootOf(env, account);

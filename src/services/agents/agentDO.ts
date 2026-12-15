@@ -38,7 +38,7 @@ import type { RunTrigger } from './card.js';
 import { alarmAt, clearBrowseHandle, handleDueAt, migrateBrowseAgentTables, readBrowseHandle, writeBrowseHandle } from './browseStore.js';
 import { AgentCore, RUN_LEASE_MS, type CreateInput, type UpdateInput } from './core.js';
 import { envExecutor, type AgentBrowseHooks } from './execute.js';
-import { planFor } from './plans.js';
+import { planFor, primeDevPro } from './plans.js';
 import { agentKeyring } from './seal.js';
 import { migrateAgentTables, readAgentRow } from './store.js';
 
@@ -196,6 +196,7 @@ export class AgentDO extends DurableObject<Env> {
     const id = identity?.id ?? row?.id ?? '';
     const keyP = agentKeyring(this.env.AGENT_KEY);
     const notifier = envNotifier(this.env);
+    await primeDevPro(this.env);
     const plan = planFor(owner, this.env.DEV_PRO_ROOTS);
     return new AgentCore({
       sql,

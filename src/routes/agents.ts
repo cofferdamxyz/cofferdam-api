@@ -103,7 +103,7 @@ import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/author
 import type { AgentPlace, AgentResult, AgentView, CoreError, CreateInput, UpdateInput } from '../services/agents/core.js';
 import type { AgentRunCard, RunTrigger } from '../services/agents/card.js';
 import type { MeterRefusal } from '../services/agents/meter.js';
-import { monthlyCapMicro, planFor, type AgentPlan } from '../services/agents/plans.js';
+import { monthlyCapMicro, planFor, primeDevPro, type AgentPlan } from '../services/agents/plans.js';
 import { checkRoutine, RoutineError, type Routine } from '../services/agents/routine.js';
 import { INSTRUCTION_MAX_CHARS, NAME_MAX_CHARS } from '../services/agents/run.js';
 import { agentKey } from '../services/agents/seal.js';
@@ -384,6 +384,7 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     } catch {
       return c.json({ ok: false, error: 'succession_unavailable' }, 503);
     }
+    await primeDevPro(c.env);
     return { root, ports, plan: planFor(root, c.env.DEV_PRO_ROOTS) };
   }
 

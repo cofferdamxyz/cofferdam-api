@@ -27,7 +27,7 @@ import { AgentDO } from '../src/services/agents/agentDO.js';
 import { buildRunCard } from '../src/services/agents/card.js';
 import { AgentCore, type ExecuteInput, type ExecuteResult } from '../src/services/agents/core.js';
 import { createRunMeter, type ReservationPort } from '../src/services/agents/meter.js';
-import { accountCapMicro, AGENT_PLANS, monthlyCapMicro, planFor, ROUTINE_TRIAL_MS, ROUTINE_TRIAL_RUNS } from '../src/services/agents/plans.js';
+import { accountCapMicro, AGENT_PLANS, monthlyCapMicro, planFor, primeDevPro, ROUTINE_TRIAL_MS, ROUTINE_TRIAL_RUNS } from '../src/services/agents/plans.js';
 import { agentKey } from '../src/services/agents/seal.js';
 import {
   addHubAgent,
@@ -476,5 +476,30 @@ describe('/v1/agents on Free’s routine trial', () => {
     }
     expect(readTrial(a.hub())).toEqual({ startedAt: null, runs: 0 });
     expect((await a.call('GET', q)).body.plan).toEqual({ id: 'pro', maxAgents: 5, maxRoutines: 5, maxRunsPerDay: null, monthlyUsd: 2, routineTrial: null });
+  });
+});
+
+describe('DEV_PRO_ROOTS names any account of a chain (0136 q6)', () => {
+  const OLD = '0x' + 'a'.repeat(40);
+  const NEW = '0x' + 'b'.repeat(40);
+  const port = {
+    record: async () => undefined,
+    previousOf: async (a: string) => (a.toLowerCase() === NEW ? OLD : null),
+    successorOf: async (a: string) => (a.toLowerCase() === OLD ? NEW : null),
+  };
+
+  it('a listed successor gives its root Pro once primed, and only the entries match before', async () => {
+    const raw = NEW.toUpperCase().replace('0X', '0x');
+    expect(planFor(OLD, raw).id).toBe('free');
+    await primeDevPro({ DEV_PRO_ROOTS: raw }, 0, port as never);
+    expect(planFor(OLD, raw).id).toBe('pro');
+    expect(planFor('0x' + 'c'.repeat(40), raw).id).toBe('free');
+  });
+
+  it('a listed root still matches, and an unreadable store grants nothing more', async () => {
+    const raw = `${OLD},0x${'d'.repeat(40)}`;
+    await primeDevPro({ DEV_PRO_ROOTS: raw }, 0, { ...port, previousOf: async () => { throw new Error('down'); } } as never);
+    expect(planFor(OLD, raw).id).toBe('pro');
+    expect(planFor('0x' + 'e'.repeat(40), raw).id).toBe('free');
   });
 });
