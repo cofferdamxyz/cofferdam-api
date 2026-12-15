@@ -23,6 +23,15 @@ function site(routes: Record<string, () => Response>): { fetchFn: typeof fetch; 
 }
 
 describe('favicon fetch', () => {
+  it('prefers the icon the home page declares over /favicon.ico', async () => {
+    const { fetchFn } = site({
+      'https://example.com/': () => new Response('<head><link rel="icon" href="/i.png?w=32"></head>', { headers: { 'content-type': 'text/html' } }),
+      'https://example.com/i.png?w=32': () => new Response(PNG),
+      'https://example.com/favicon.ico': () => new Response(ICO),
+    });
+    expect((await fetchFavicon('example.com', publicHosts, fetchFn))?.type).toBe('image/png');
+  });
+
   it('answers /favicon.ico when it is a raster image, by its bytes, not its header', async () => {
     const { fetchFn } = site({ 'https://example.com/favicon.ico': () => new Response(ICO, { headers: { 'content-type': 'text/html' } }) });
     const icon = await fetchFavicon('example.com', publicHosts, fetchFn);

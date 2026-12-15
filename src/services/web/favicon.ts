@@ -141,27 +141,33 @@ async function imageAt(url: string, hosts: PrivateHostCheck, fetchFn: typeof fet
   return type && RASTER.has(type) ? { bytes, type } : null;
 }
 
-/** The host's favicon, or null when it has none the phone can draw. Never throws. */
+/** The icons the home page's head declares, best first; empty when it cannot be read. */
+async function declaredIcons(host: string, hosts: PrivateHostCheck, fetchFn: typeof fetch): Promise<string[]> {
+  const page = await getChecked(`https://${host}/`, hosts, fetchFn, 'text/html');
+  if (!page) return [];
+  if (!page.ok || !(page.headers.get('content-type') ?? '').includes('html')) {
+    await page.body?.cancel().catch(() => undefined);
+    return [];
+  }
+  const raw = await readCapped(page, FAVICON_HTML_MAX_BYTES, true);
+  if (!raw) return [];
+  const html = new TextDecoder().decode(raw);
+  const end = html.search(/<\/head>/i);
+  return iconLinks(end >= 0 ? html.slice(0, end) : html, page.url || `https://${host}/`);
+}
+
+/**
+ * The host's favicon, or null when it has none the phone can draw. Never throws. The icon the site's own page
+ * declares comes first: a `/favicon.ico` is often a legacy 16-pixel icon of one or two colours that a phone draws
+ * as next to nothing (TechCrunch's, 2026-12-15).
+ */
 export async function fetchFavicon(host: string, hosts: PrivateHostCheck, fetchFn: typeof fetch = fetch): Promise<Favicon | null> {
   try {
-    const direct = await imageAt(`https://${host}/favicon.ico`, hosts, fetchFn);
-    if (direct) return direct;
-    const page = await getChecked(`https://${host}/`, hosts, fetchFn, 'text/html');
-    if (!page) return null;
-    if (!page.ok || !(page.headers.get('content-type') ?? '').includes('html')) {
-      await page.body?.cancel().catch(() => undefined);
-      return null;
-    }
-    const raw = await readCapped(page, FAVICON_HTML_MAX_BYTES, true);
-    if (!raw) return null;
-    const html = new TextDecoder().decode(raw);
-    const end = html.search(/<\/head>/i);
-    const head = end >= 0 ? html.slice(0, end) : html;
-    for (const link of iconLinks(head, page.url || `https://${host}/`).slice(0, 3)) {
+    for (const link of (await declaredIcons(host, hosts, fetchFn)).slice(0, 3)) {
       const icon = await imageAt(link, hosts, fetchFn);
       if (icon) return icon;
     }
-    return null;
+    return await imageAt(`https://${host}/favicon.ico`, hosts, fetchFn);
   } catch {
     return null;
   }
