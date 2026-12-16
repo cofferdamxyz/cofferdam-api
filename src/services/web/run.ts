@@ -36,7 +36,7 @@ import { recordWebRead, WEB_READ_RESERVE_SECONDS, webAllowance, webReadMicroUsd,
 type Outcome = ToolOutcome<WebToolValue>;
 
 /** The quick action's navigation limit; the whole call is abandoned at `WEB_READ_RESERVE_SECONDS`. */
-export const WEB_READ_GOTO_TIMEOUT_MS = 15_000;
+export const WEB_READ_GOTO_TIMEOUT_MS = 12_000;
 /** The most of the quick action's answer read (by `cofferdam-browser`): a page's markdown is rarely past a few hundred kilobytes. */
 export const WEB_READ_MAX_BYTES = MARKDOWN_MAX_BYTES;
 
@@ -132,7 +132,9 @@ async function markdownOf(browser: MarkdownReader, url: string, used: { seconds:
     const res = await Promise.race([
       browser.markdown({
         url,
-        gotoOptions: { waitUntil: 'networkidle2', timeout: WEB_READ_GOTO_TIMEOUT_MS },
+        // The page's own content, not its trackers: waiting for a quiet network ran TechCrunch to the 20 s limit and
+        // failed it about half the time (2026-12-15); news and docs pages render their text on the server.
+        gotoOptions: { waitUntil: 'domcontentloaded', timeout: WEB_READ_GOTO_TIMEOUT_MS },
         bestAttempt: true,
         rejectResourceTypes: ['image', 'media', 'font'],
       }),
