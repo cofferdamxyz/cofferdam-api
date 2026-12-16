@@ -189,7 +189,7 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
     let outBytes = 0;
     let ended = false;
     const startedAt = Date.now();
-    const end = (reason: string) => {
+    const end = (reason: string, detail?: { code?: number; why?: string }) => {
       if (ended) return;
       ended = true;
       clearInterval(watch);
@@ -206,7 +206,7 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
       }
       const cost = liveCostMicroUsd(inBytes, outBytes);
       const seconds = Math.round((Date.now() - startedAt) / 1000);
-      log({ event: 'live', outcome: reason, seconds, micro_usd: cost });
+      log({ event: 'live', outcome: reason, seconds, micro_usd: cost, ...(detail ?? {}) });
       if (cost > 0) {
         const delta: ChatUsageDelta = {
           turns: 0,
@@ -245,8 +245,11 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
     });
     phone.addEventListener('close', () => end('hung_up'));
     phone.addEventListener('error', () => end('phone_error'));
-    upstream.addEventListener('close', () => end('google_closed'));
-    upstream.addEventListener('error', () => end('google_error'));
+    // Google's code and the start of its reason, never more: a reason can quote the request.
+    upstream.addEventListener('close', (e: CloseEvent) => end('google_closed', { code: e.code, why: String(e.reason ?? '').slice(0, 120) }));
+    upstream.addEventListener('error', (e: Event) =>
+      end('google_error', { why: String((e as ErrorEvent).message ?? '').slice(0, 120) }),
+    );
 
     upstream.addEventListener('message', (e: MessageEvent) => {
       if (ended) return;
