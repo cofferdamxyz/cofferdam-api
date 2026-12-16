@@ -208,7 +208,7 @@ export const RECEIPT_WAIT_MS = 20_000;
 /** How long a late receipt is waited for after the answer, for the budget (waitUntil allows 30 s). */
 const LATE_RECEIPT_WAIT_MS = 25_000;
 
-/** The receipt poll's interval: Base's block time, so the wait costs about one node call per block. */
+/** Polling budget (2 s), independent of Base's 200 ms block time. */
 const RECEIPT_POLL_MS = 2_000;
 
 const GLOBAL_KEY = 'aa:global';
