@@ -9,6 +9,7 @@
 //
 //   node scripts/voice/make-previews.mjs <out-dir>
 
+import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
