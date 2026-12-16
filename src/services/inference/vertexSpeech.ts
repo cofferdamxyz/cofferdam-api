@@ -44,6 +44,47 @@ export const VERTEX_DEFAULTS = {
   voice: 'Kore',
 } as const;
 
+/**
+ * The voices a person may pick for a bot (decision 0137, the founder 2026-12-16): six male and six female of Google's
+ * prebuilt Gemini TTS voices, each speaking every language, chosen in Bot settings from prebuilt previews
+ * (`routes/voicePreviews.ts`); a request naming any other is refused.
+ */
+export const GEMINI_VOICES = [
+  'Achird',
+  'Charon',
+  'Puck',
+  'Orus',
+  'Iapetus',
+  'Algieba',
+  'Kore',
+  'Aoede',
+  'Leda',
+  'Zephyr',
+  'Autonoe',
+  'Callirrhoe',
+] as const;
+export type GeminiVoice = (typeof GEMINI_VOICES)[number];
+
+/** Each voice's register, for the picker's two groups. */
+export const GEMINI_VOICE_GENDER: Record<GeminiVoice, 'male' | 'female'> = {
+  Achird: 'male',
+  Charon: 'male',
+  Puck: 'male',
+  Orus: 'male',
+  Iapetus: 'male',
+  Algieba: 'male',
+  Kore: 'female',
+  Aoede: 'female',
+  Leda: 'female',
+  Zephyr: 'female',
+  Autonoe: 'female',
+  Callirrhoe: 'female',
+};
+
+export function isGeminiVoice(v: unknown): v is GeminiVoice {
+  return typeof v === 'string' && (GEMINI_VOICES as readonly string[]).includes(v);
+}
+
 /** The sample rate and format of Gemini TTS's audio, as the phone plays it. */
 export const GEMINI_AUDIO = { sampleRate: 24_000, contentType: 'audio/l16; rate=24000; channels=1' } as const;
 
@@ -58,7 +99,7 @@ export function geminiSpeechModel(env: VertexSpeechEnv): string {
 }
 
 /** The Vertex request for one sentence: the text alone, spoken in the configured voice. */
-export function speechRequest(env: VertexSpeechEnv, text: string) {
+export function speechRequest(env: VertexSpeechEnv, text: string, voice?: GeminiVoice) {
   const project = env.VERTEX_PROJECT!;
   const location = env.VERTEX_LOCATION || VERTEX_DEFAULTS.location;
   const model = env.VERTEX_TTS_MODEL || VERTEX_DEFAULTS.model;
@@ -76,7 +117,7 @@ export function speechRequest(env: VertexSpeechEnv, text: string) {
       contents: [{ role: 'user', parts: [{ text }] }],
       generationConfig: {
         responseModalities: ['AUDIO'],
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: env.SPEAK_GEMINI_VOICE || VERTEX_DEFAULTS.voice } } },
+        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice ?? (env.SPEAK_GEMINI_VOICE || VERTEX_DEFAULTS.voice) } } },
       },
     },
   };
@@ -93,8 +134,14 @@ export function strictGatewayRun(env: VertexSpeechEnv): GatewayRun | null {
 }
 
 /** Asks Vertex for one sentence and answers its response (the stream of events), whatever its status. */
-export async function streamGeminiSpeech(run: GatewayRun, env: VertexSpeechEnv, text: string, signal?: AbortSignal): Promise<Response> {
-  return run([speechRequest(env, text)], { signal });
+export async function streamGeminiSpeech(
+  run: GatewayRun,
+  env: VertexSpeechEnv,
+  text: string,
+  signal?: AbortSignal,
+  voice?: GeminiVoice,
+): Promise<Response> {
+  return run([speechRequest(env, text, voice)], { signal });
 }
 
 function base64Bytes(b64: string): Uint8Array {

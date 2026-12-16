@@ -165,6 +165,16 @@ describe('POST /v1/chat/speak with Gemini', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it('speaks in the voice the person picked, and refuses one not offered', async () => {
+    const run = vi.fn<GatewayRun>(async () => new Response(sse([event([1, 2])])));
+    const ok = await app(run).speak({ text: 'Hello.', language: 'en', voice: 'Achird' });
+    expect(ok.status).toBe(200);
+    const sent = run.mock.calls[0]![0] as { query: { generationConfig: { speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: string } } } } } }[];
+    expect(sent[0]!.query.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe('Achird');
+    const bad = await app(run).speak({ text: 'Hello.', language: 'en', voice: 'Anyone' });
+    expect(bad.status).toBe(400);
+  });
+
   it('keeps the text out of every log line', async () => {
     const lines: string[] = [];
     vi.spyOn(console, 'log').mockImplementation((...args) => void lines.push(args.join(' ')));

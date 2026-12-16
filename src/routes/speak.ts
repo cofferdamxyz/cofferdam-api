@@ -44,6 +44,8 @@ import { InferenceTimeout, MODEL_PRICES, modelCostMicroUsd, type Inference } fro
 import {
   GEMINI_AUDIO,
   geminiSpeechModel,
+  isGeminiVoice,
+  type GeminiVoice,
   geminiSpeechReady,
   pcmFromSse,
   streamGeminiSpeech,
@@ -108,6 +110,8 @@ export type SpeakRequest = {
   language: SpeakLanguage;
   /** The phone plays raw PCM (a build with React Native Audio API, decision 0137): only then may Gemini speak. */
   pcm: boolean;
+  /** The bot's voice the person picked (`GEMINI_VOICES`), for Gemini; unset, the plane's default. */
+  voice?: GeminiVoice;
 };
 
 export function parseSpeakRequest(body: unknown): SpeakRequest | { error: 'bad_request' | 'unsupported_language' | 'text_too_long'; message: string } {
@@ -124,7 +128,14 @@ export function parseSpeakRequest(body: unknown): SpeakRequest | { error: 'bad_r
     return { error: 'text_too_long', message: `text must be at most ${SPEAK_LIMITS.textChars} characters` };
   }
   if (b.audio !== undefined && b.audio !== 'pcm' && b.audio !== 'mp3') return { error: 'bad_request', message: 'audio must be pcm or mp3' };
-  return { account: getAddress(b.account), text: b.text, language: b.language as SpeakLanguage, pcm: b.audio === 'pcm' };
+  if (b.voice !== undefined && !isGeminiVoice(b.voice)) return { error: 'bad_request', message: 'voice must be one of the offered voices' };
+  return {
+    account: getAddress(b.account),
+    text: b.text,
+    language: b.language as SpeakLanguage,
+    pcm: b.audio === 'pcm',
+    ...(b.voice !== undefined ? { voice: b.voice } : {}),
+  };
 }
 
 /** The voice's spend this month: its own model row (the store keeps a month's models, the router never one). */
@@ -339,7 +350,7 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
       if (!run) return c.json({ ok: false, error: 'ai_unprovisioned' }, 503);
       let res: Response;
       try {
-        res = await withFirstByteTimeout(streamGeminiSpeech(run, c.env, text, c.req.raw.signal), GEMINI_FIRST_BYTE_MS);
+        res = await withFirstByteTimeout(streamGeminiSpeech(run, c.env, text, c.req.raw.signal, parsed.voice), GEMINI_FIRST_BYTE_MS);
       } catch (err) {
         meter();
         const timeout = err instanceof SpeakTimeout;

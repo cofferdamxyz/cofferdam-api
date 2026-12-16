@@ -726,6 +726,8 @@ export interface Env {
    * account address. Unbound, `/v1/vault/*` answers `503 vault_unprovisioned`.
    */
   VAULT?: R2Bucket;
+  /** The voice picker's prebuilt previews (`routes/voicePreviews.ts`, decision 0137); bucket `cofferdam-voice-previews`. */
+  VOICE_PREVIEWS?: R2Bucket;
   // SRS:   R2Bucket;
 
   // ── D1 databases (provisioned in later sessions) ────────────────

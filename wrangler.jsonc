@@ -516,7 +516,10 @@
   // live one.
   // ─────────────────────────────────────────────────────────────────
   "r2_buckets": [
-    { "binding": "VAULT", "bucket_name": "cofferdam-vault" }
+    { "binding": "VAULT", "bucket_name": "cofferdam-vault" },
+    // The voice picker's prebuilt previews (routes/voicePreviews.ts, decision 0137): 12 voices x 3 languages, written
+    // by scripts/voice/upload-previews.sh. Create the bucket before the deploy that carries this binding.
+    { "binding": "VOICE_PREVIEWS", "bucket_name": "cofferdam-voice-previews" }
   ],
 
   // The handle registry's scheduled run (src/services/handles/cron.ts): the
