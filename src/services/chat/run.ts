@@ -107,6 +107,12 @@ export type ChatEvent =
    */
   | { type: 'run_started'; agentId: string }
   /**
+   * A tool step of this turn under way (`done: false`) or over (`done: true`), for the app's progress row (the founder,
+   * 2026-12-15, after OpenBot's step lines): the tool's name and, for a page, its host. Never an argument, a result or
+   * any text of the person's.
+   */
+  | { type: 'step'; id: string; tool: string; host?: string; done: boolean }
+  /**
    * The plane speaking for itself, not a model; the text that follows is its
    * notice. `strict_blocked`: the strict gateway's DLP held the turn back
    * (decision 0021 (h)).
@@ -858,6 +864,33 @@ export interface ChatToolStep {
   locale: string | null;
 }
 
+/** The host of a call's `url` argument, for a step line; null when there is none or it is not a plain https host. */
+export function stepHost(args: unknown): string | null {
+  const url = args && typeof args === 'object' ? (args as { url?: unknown }).url : null;
+  if (typeof url !== 'string') return null;
+  const m = /^https?:\/\/([a-z0-9.-]+)(?::\d+)?(?:[/?#]|$)/i.exec(url.trim());
+  return m ? m[1]!.toLowerCase().replace(/^www\./, '') : null;
+}
+
+/** The turn's tools, each call told to the app as a `step` before and after it (`ChatEvent` `step`). */
+export function steppedTools(tools: AgentTools, send: (ev: Extract<ChatEvent, { type: 'step' }>) => void): AgentTools {
+  let n = 0;
+  return {
+    ...tools,
+    call: async (name, args) => {
+      const host = stepHost(args);
+      const id = `s${++n}`;
+      const base = { id, tool: name, ...(host ? { host } : {}) };
+      send({ type: 'step', ...base, done: false });
+      try {
+        return await tools.call(name, args);
+      } finally {
+        send({ type: 'step', ...base, done: true });
+      }
+    },
+  };
+}
+
 /** Run one turn; the returned stream carries `ChatEvent`s as SSE. */
 export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
   const { inference, messages } = opts;
@@ -982,7 +1015,7 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
       const out = await runAgent(
         {
           inference,
-          tools: step.tools(tier),
+          tools: steppedTools(step.tools(tier), (ev) => void emit(ev)),
           now,
           log: (f) => opts.log?.({ ...f, consumer: 'chat' }),
           op: 'chat-tool',

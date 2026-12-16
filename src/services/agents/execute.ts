@@ -95,7 +95,16 @@ function runPlace(input: unknown): { zone: string | null; locale: string | null 
   return { zone: text(i.zone, 64), locale: text(i.locale, 35) };
 }
 
+/** One step of a run, for the app's progress row: the tool and, for a page, its host; never an argument or a result. */
+export interface RunStep {
+  tool: string;
+  host?: string;
+  done: boolean;
+}
+
 export interface ExecutorDeps {
+  /** Told each step as it starts and ends (`agentDO.ts` keeps the latest, which `GET /v1/agents/:id` answers). */
+  step?: (s: RunStep) => void;
   inference: Inference | null;
   usage: ChatUsageStore | null;
   hold: ReservationPort | null;
@@ -192,7 +201,8 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
     if (!reserved.ok) return { ok: false, refusal: reserved };
     // Ours, filled in place by the run, so the calls a run made before it threw are settled too.
     const usage: AgentRunUsage = { model, calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0 };
-    const tools = input.chatTask ? chatTaskTools(deps.tools) : deps.tools;
+    const plainTools = input.chatTask ? chatTaskTools(deps.tools) : deps.tools;
+    const tools = deps.step ? steppedRunTools(plainTools, deps.step) : plainTools;
     const browse = browsing && deps.browse ? deps.browse.forRun(id, async (seconds) => (await meter.reserveBrowser(id, seconds)).ok) : null;
     if (browse) deps.browse?.live?.(browse);
     let browserSeconds = 0;
@@ -203,7 +213,7 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
       // The last step always writes the report with the tools off, so a brief that needs every step for its reads
       // (Free's cap is 3) ends with an answer, never at `step_cap` (Coffy's run of 2026-12-15).
       const out = await runAgent(
-        { inference: deps.inference, tools: browse ? { ...tools, browse } : tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
+        { inference: deps.inference, tools: browse ? { ...tools, browse: deps.step ? steppedBrowse(browse, deps.step) : browse } : tools, now: deps.now, log: deps.log, reserveStep, ...(deps.stopped ? { stopped: deps.stopped } : {}) },
         { ...input, answerLast: true },
         usage,
       );
@@ -307,6 +317,52 @@ export interface AgentBrowseHooks {
   stopped?: () => boolean;
   /** A run's payment check (`PaymentsCore.paymentCheck`), read only while `X402_PAYMENTS` is "on" (decision 0136 C6.1). */
   payment?: (runId: string) => PaymentCheck | null;
+  /** Each step of the run as it starts and ends (`RunStep`). */
+  step?: (s: RunStep) => void;
+}
+
+/** The host a step names: a call's `url` argument's, without `www.`. */
+function stepHostOf(args: unknown): string | undefined {
+  const url = args && typeof args === 'object' ? (args as { url?: unknown }).url : null;
+  if (typeof url !== 'string') return undefined;
+  const m = /^https?:\/\/([a-z0-9.-]+)(?::\d+)?(?:[/?#]|$)/i.exec(url.trim());
+  return m ? m[1]!.toLowerCase().replace(/^www\./, '') : undefined;
+}
+
+function stepOf(tool: string, args: unknown, done: boolean): RunStep {
+  const host = stepHostOf(args);
+  return { tool, ...(host ? { host } : {}), done };
+}
+
+/** The run's tools, each call told as a step before and after it. */
+export function steppedRunTools(tools: AgentTools, step: (s: RunStep) => void): AgentTools {
+  return {
+    ...tools,
+    call: async (name, args) => {
+      step(stepOf(name, args, false));
+      try {
+        return await tools.call(name, args);
+      } finally {
+        step(stepOf(name, args, true));
+      }
+    },
+  };
+}
+
+/** The run's browser, each action told as a step; an action with no URL keeps the last host it opened. */
+export function steppedBrowse<T extends { step(args: unknown): Promise<unknown> }>(browse: T, step: (s: RunStep) => void): T {
+  let host: string | undefined;
+  const wrapped = Object.create(browse) as T;
+  wrapped.step = async (args: unknown) => {
+    host = stepHostOf(args) ?? host;
+    step({ tool: 'browse', ...(host ? { host } : {}), done: false });
+    try {
+      return await browse.step(args);
+    } finally {
+      step({ tool: 'browse', ...(host ? { host } : {}), done: true });
+    }
+  };
+  return wrapped;
 }
 
 /**
@@ -339,5 +395,6 @@ export function envExecutor(
     strictGateway: env.ENVIRONMENT === 'development' || Boolean(env.AI_GATEWAY_ID),
     browse: envBrowseProvider(env, owner, agentId, log, hooks),
     ...(hooks.stopped ? { stopped: hooks.stopped } : {}),
+    ...(hooks.step ? { step: hooks.step } : {}),
   });
 }

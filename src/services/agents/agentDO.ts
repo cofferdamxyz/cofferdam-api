@@ -40,7 +40,7 @@ import { envNotifier } from '../notify.js';
 import type { RunTrigger } from './card.js';
 import { alarmAt, clearBrowseHandle, handleDueAt, migrateBrowseAgentTables, readBrowseHandle, writeBrowseHandle } from './browseStore.js';
 import { AgentCore, RUN_LEASE_MS, type CreateInput, type UpdateInput } from './core.js';
-import { envExecutor, type AgentBrowseHooks } from './execute.js';
+import { envExecutor, type AgentBrowseHooks, type RunStep } from './execute.js';
 import { planFor, primeDevPro } from './plans.js';
 import { agentKeyring } from './seal.js';
 import { migrateAgentTables, readAgentRow } from './store.js';
@@ -53,6 +53,8 @@ export const DISABLED_RETRY_MS = 15 * 60_000;
 export class AgentDO extends DurableObject<Env> {
   /** The running run's browser, while it has one (decision 0136 C2.2). */
   private liveBrowse: BrowseRun | null = null;
+  /** The running run's latest step, for the app's progress row (`get`); memory only, never stored or logged. */
+  private lastStep: RunStep | null = null;
   /** When this incarnation began: a run lease older than it belongs to a run a reset killed (`AgentCoreDeps.bornAt`). */
   private readonly bornAt = Date.now();
   /** The person asked to stop the running run (C2.4). */
@@ -87,6 +89,9 @@ export class AgentDO extends DurableObject<Env> {
         this.liveBrowse = run;
       },
       stopped: () => this.stopRequested,
+      step: (s) => {
+        this.lastStep = s;
+      },
       // x402 (decision 0136 C6.1): the executor calls it only while `X402_PAYMENTS` is "on", and `payments()` asks again.
       payment: (runId) => async (res, ctx, ref) => {
         const p = await this.payments();
@@ -249,7 +254,10 @@ export class AgentDO extends DurableObject<Env> {
   }
 
   async get() {
-    return (await this.core()).get();
+    const view = await (await this.core()).get();
+    // While a run is going, the step it is on (the tool and a page's host), for the app's progress row.
+    if (view && typeof view === 'object' && 'running' in view) return view.running && this.lastStep ? { ...view, step: this.lastStep } : view;
+    return view;
   }
 
   async update(patch: UpdateInput) {
