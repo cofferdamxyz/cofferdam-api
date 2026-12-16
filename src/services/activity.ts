@@ -19,7 +19,8 @@
  *   base-sepolia dataset is not real-time, so it cannot serve recent testnet
  *   activity.
  * - Base Mainnet (8453): SQD Portal Stream API (real-time dataset, 7-day
- *   lookback). The public Portal is rate-limited and used without an API key;
+ *   lookback). The public Portal is rate-limited; a configured API key is
+ *   sent as a Bearer token for paid access;
  *   on 429/529/502/503 or a network failure the same query runs as a chunked
  *   RPC scan (on BASE_RPC_URL when mainnet is enabled), and Portal is skipped
  *   for `Retry-After`.
@@ -152,15 +153,17 @@ const PORTAL_DEFAULT_BACKOFF_SECONDS = 5;
 /** Per-isolate circuit breaker: skip Portal until `Retry-After` has elapsed. */
 let portalBackoffUntil = 0;
 
-async function portalFetch(url: string, init?: RequestInit): Promise<Response> {
+async function portalFetch(url: string, init?: RequestInit, apiKey?: string): Promise<Response> {
   if (Date.now() < portalBackoffUntil) {
     throw new PortalUnavailableError('Portal backoff active');
   }
   let res: Response;
   try {
-    res = await fetch(url, init);
-  } catch (err) {
-    throw new PortalUnavailableError(err instanceof Error ? err.message : String(err));
+    const headers = new Headers(init?.headers);
+    if (apiKey) headers.set('Authorization', `Bearer ${apiKey}`);
+    res = await fetch(url, { ...init, headers });
+  } catch {
+    throw new PortalUnavailableError('Portal transport unavailable');
   }
   if (PORTAL_RETRYABLE_STATUSES.has(res.status)) {
     const retryAfter = Number(res.headers.get('Retry-After'));
@@ -177,7 +180,7 @@ async function withRpcFallback<T>(portal: () => Promise<T>, rpc: () => Promise<T
     return await portal();
   } catch (err) {
     if (!(err instanceof PortalUnavailableError)) throw err;
-    console.warn(`activity: ${err.message}; falling back to RPC`);
+    console.warn('activity: Portal unavailable; falling back to RPC');
     return rpc();
   }
 }
@@ -206,8 +209,10 @@ export interface ActivityResult {
 
 /** Options shared by the activity reads. */
 export interface ActivityOptions {
-  /** RPC endpoint for the chain (Sepolia: `ACTIVITY_RPC_URL`, else `BASE_SEPOLIA_RPC_URL`). */
+  /** RPC endpoint for the chain (Sepolia override or configured per-chain URL). */
   rpcUrl?: string;
+  /** Secret SQD Portal credential for mainnet; never logged or returned. */
+  portalApiKey?: string;
   /** Inclusive block span per `eth_getLogs` call (default 200, the public node's cap). */
   logRange?: number;
   /** Webhook-fed store, used for `STORE_CHAINS` when `indexFromBlock` is set. */
@@ -307,11 +312,12 @@ function padAddressToTopic(addr: string): string {
 async function resolveBlockAtTimestamp(
   portalBase: string,
   timestamp: number,
+  apiKey?: string,
 ): Promise<number> {
   // Try the requested timestamp, then step back in 7-day increments.
   for (let attempt = 0; attempt < 4; attempt++) {
     const ts = timestamp - attempt * LOOKBACK_SECONDS;
-    const res = await portalFetch(`${portalBase}/timestamps/${ts}/block`);
+    const res = await portalFetch(`${portalBase}/timestamps/${ts}/block`, undefined, apiKey);
     if (res.ok) {
       const data = (await res.json()) as { block_number: number };
       return data.block_number;
@@ -355,7 +361,7 @@ export async function checkActivity(
   }
   // RPC falls back to the chain's configured URL where available.
   return withRpcFallback(
-    () => checkActivityViaPortal(portalUrl, address, sinceBlock, chainId, token),
+    () => checkActivityViaPortal(portalUrl, address, sinceBlock, chainId, token, opts.portalApiKey),
     () => checkActivityViaRpc(address, sinceBlock, chainId, token, { rpcUrl: opts.rpcUrl, logRange: opts.logRange, logReader: opts.logReader }),
   );
 }
@@ -386,6 +392,7 @@ async function checkActivityViaPortal(
   sinceBlock: number,
   chainId: number,
   token: ActivityToken,
+  apiKey?: string,
 ): Promise<ActivityCheckResult> {
   const portalBase = portalUrlFor(chainId, portalUrl);
   const addr = address.toLowerCase();
@@ -413,7 +420,7 @@ async function checkActivityViaPortal(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, fromBlock: currentFrom }),
-    });
+    }, apiKey);
 
     if (res.status === 204) break;
     if (!res.ok) {
@@ -463,7 +470,7 @@ export async function getActivity(
     return getActivityViaRpc(address, limit, fromBlock, chainId, token, opts, toBlock);
   }
   return withRpcFallback(
-    () => getActivityViaPortal(portalUrl, address, limit, fromBlock, chainId, token, toBlock),
+    () => getActivityViaPortal(portalUrl, address, limit, fromBlock, chainId, token, toBlock, opts.portalApiKey),
     () => getActivityViaRpc(address, limit, fromBlock, chainId, token, { rpcUrl: opts.rpcUrl, logRange: opts.logRange, logReader: opts.logReader }, toBlock),
   );
 }
@@ -551,6 +558,7 @@ async function getActivityViaPortal(
   chainId: number,
   token: ActivityToken,
   toBlockOverride?: number,
+  apiKey?: string,
 ): Promise<ActivityResult> {
   const portalBase = portalUrlFor(chainId, portalUrl);
   const addr = address.toLowerCase();
@@ -563,6 +571,7 @@ async function getActivityViaPortal(
       : await resolveBlockAtTimestamp(
           portalBase,
           Math.floor(Date.now() / 1000) - LOOKBACK_SECONDS,
+          apiKey,
         );
 
   const baseBody = {
@@ -607,7 +616,7 @@ async function getActivityViaPortal(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-    });
+    }, apiKey);
 
     if (res.status === 204) break;
     if (!res.ok) {

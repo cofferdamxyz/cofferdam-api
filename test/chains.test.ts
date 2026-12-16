@@ -202,6 +202,8 @@ describe('activity per chain', () => {
     expect(activityOptions(OFF as unknown as Env, 8453).rpcUrl).toBeUndefined();
     expect(activityOptions(ON as unknown as Env, 8453).rpcUrl).toBe(ON.BASE_RPC_URL);
     expect(activityOptions(ON as unknown as Env, 1).rpcUrl).toBeUndefined();
+    expect(activityOptions({ ...ON, SQD_PORTAL_API_KEY: 'private-key' } as unknown as Env, 8453).portalApiKey).toBe('private-key');
+    expect(activityOptions({ ...OFF, SQD_PORTAL_API_KEY: 'private-key' } as unknown as Env, 84532).portalApiKey).toBeUndefined();
   });
 });
 

@@ -73,9 +73,13 @@ export interface Env {
    * per-chain default only for the chain whose dataset it names
    * (`…/datasets/base-mainnet` → 8453), so a Sepolia value never serves
    * mainnet. Defaults to the free public endpoint (20 req/10s); a Cloud Portal
-   * URL for production raises the limit. See workspace decision 0009.
+   * URL and the `SQD_PORTAL_API_KEY` Worker secret provide authenticated
+   * commercial access. See workspace decision 0140.
    */
   SQD_PORTAL_URL?: string;
+
+  /** SQD commercial Portal API key; secret only, sent as a Bearer token on mainnet activity reads. */
+  SQD_PORTAL_API_KEY?: string;
 
   /**
    * Sepolia-only activity scan override (workspace decision 0032),

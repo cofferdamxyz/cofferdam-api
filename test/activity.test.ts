@@ -148,12 +148,47 @@ describe('activity tokens', () => {
     }
   });
 
+  it('sends a configured SQD key on both timestamp and stream requests', async () => {
+    const calls: Array<{ url: string; headers: Headers }> = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      calls.push({ url, headers: new Headers(init?.headers) });
+      if (url.includes('/timestamps/')) return Promise.resolve(new Response(JSON.stringify({ block_number: 100 })));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }));
+    try {
+      const opts = { token: findActivityToken(8453, BRS)!, portalApiKey: 'private-sqd-key' };
+      await checkActivity(undefined, ME, 99, 8453, opts);
+      await getActivity(undefined, ME, 10, undefined, 8453, opts);
+      expect(calls.length).toBe(3);
+      expect(calls.every((c) => c.headers.get('Authorization') === 'Bearer private-sqd-key')).toBe(true);
+      expect(calls.filter((c) => c.url.endsWith('/stream')).every((c) => c.headers.get('Content-Type') === 'application/json')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not treat a rejected SQD credential as empty activity or fall back to RPC', async () => {
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      urls.push(url);
+      return Promise.resolve(new Response('key refused', { status: 403 }));
+    }));
+    try {
+      const token = findActivityToken(8453, BRS)!;
+      await expect(checkActivity(undefined, ME, 99, 8453, { token, portalApiKey: 'invalid-key', rpcUrl: 'https://rpc.example' })).rejects.toThrow('403');
+      expect(urls).toEqual(['https://portal.sqd.dev/datasets/base-mainnet/stream']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('uses the configured RPC on Portal failure for both the check and the page', async () => {
     const rpc = 'https://provider.example/v2/test-key';
     const rpcRequests: string[] = [];
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.stubGlobal('fetch', vi.fn((input: string | Request, init?: RequestInit) => {
       const url = typeof input === 'string' ? input : input.url;
-      if (url.includes('portal.sqd.dev')) return Promise.resolve(new Response(null, { status: 503 }));
+      if (url.includes('portal.sqd.dev')) return Promise.reject(new Error('private-sqd-key'));
       rpcRequests.push(url);
       const method = (JSON.parse(String(init?.body)) as { method: string }).method;
       const result = method === 'eth_blockNumber' ? '0x64' : method === 'eth_getLogs' ? [] : null;
@@ -169,7 +204,11 @@ describe('activity tokens', () => {
       expect(page.transactions).toEqual([]);
       expect(rpcRequests.length).toBeGreaterThanOrEqual(2);
       expect(rpcRequests.every((url) => url === rpc)).toBe(true);
+      expect(warn).toHaveBeenCalled();
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('test-key');
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private-sqd-key');
     } finally {
+      warn.mockRestore();
       vi.unstubAllGlobals();
     }
   });

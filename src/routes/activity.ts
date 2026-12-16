@@ -3,7 +3,7 @@
 
 import { Hono, type Context } from 'hono';
 import { chainRpcUrl } from '../chain/chains.js';
-import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
+import { BASE_MAINNET_CHAIN_ID, BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import type { Env } from '../env.js';
 import { ActivityRpcError } from '../services/activityScan.js';
 import {
@@ -42,6 +42,7 @@ export function activityOptions(env: Env, chainId: number): ActivityOptions {
     rpcUrl: chainId === BASE_SEPOLIA_CHAIN_ID
       ? env.ACTIVITY_RPC_URL || chainRpcUrl(env, chainId) || undefined
       : chainRpcUrl(env, chainId) || undefined,
+    portalApiKey: chainId === BASE_MAINNET_CHAIN_ID ? env.SQD_PORTAL_API_KEY : undefined,
     logRange: Number.isSafeInteger(range) && range > 0 ? range : undefined,
     store: storeOn ? new DurableActivityStore(env.ACTIVITY_DO!) : undefined,
     indexFromBlock: storeOn ? indexFrom : undefined,
