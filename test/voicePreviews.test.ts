@@ -4,7 +4,7 @@
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
-import { previewKey, voicePreviewRoutes } from '../src/routes/voicePreviews.js';
+import { byteRange, previewKey, voicePreviewRoutes } from '../src/routes/voicePreviews.js';
 import { GEMINI_VOICE_GENDER, GEMINI_VOICES } from '../src/services/inference/vertexSpeech.js';
 
 function app(objects: Record<string, Uint8Array>) {
@@ -35,6 +35,21 @@ describe('voice previews (decision 0137)', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toBe('audio/mp4');
     expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([...clip]);
+  });
+
+  it('answers a byte range with 206, as the iOS player asks for an MP4', async () => {
+    const clip = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
+    const h = new Hono();
+    h.route('/v1/voice', voicePreviewRoutes({ cache: () => null }));
+    const bucket = { get: async () => ({ arrayBuffer: async () => clip.buffer }) };
+    const res = await h.request('/v1/voice/previews/achird/en', { headers: { range: 'bytes=0-1' } }, { VOICE_PREVIEWS: bucket } as never);
+    expect(res.status).toBe(206);
+    expect(res.headers.get('content-range')).toBe('bytes 0-1/8');
+    expect([...new Uint8Array(await res.arrayBuffer())]).toEqual([1, 2]);
+    expect(byteRange('bytes=-3', 8)).toEqual([5, 7]);
+    expect(byteRange('bytes=6-', 8)).toEqual([6, 7]);
+    expect(byteRange('bytes=9-10', 8)).toBe('unsatisfiable');
+    expect(byteRange(undefined, 8)).toBeNull();
   });
 
   it('refuses a voice or language not offered, and answers 503 unbound', async () => {

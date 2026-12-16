@@ -31,6 +31,35 @@ export function previewKey(voice: string, lang: string): string {
   return `${PREVIEWS_VERSION}/${voice.toLowerCase()}-${lang}.m4a`;
 }
 
+function clipHeaders(length: number): Record<string, string> {
+  return {
+    'content-type': 'audio/mp4',
+    'content-length': String(length),
+    'accept-ranges': 'bytes',
+    'cache-control': `public, max-age=${PREVIEW_TTL_S}`,
+    'x-content-type-options': 'nosniff',
+  };
+}
+
+/** One `bytes=a-b`, `bytes=a-` or `bytes=-n` range within `size`: its inclusive ends, `unsatisfiable`, or null for none. */
+export function byteRange(header: string | undefined, size: number): [number, number] | 'unsatisfiable' | null {
+  const m = header ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;
+  if (!m || (m[1] === '' && m[2] === '')) return null;
+  let start: number;
+  let end: number;
+  if (m[1] === '') {
+    const n = Number(m[2]);
+    if (n === 0) return 'unsatisfiable';
+    start = Math.max(0, size - n);
+    end = size - 1;
+  } else {
+    start = Number(m[1]);
+    end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1);
+  }
+  if (start >= size || start > end) return 'unsatisfiable';
+  return [start, end];
+}
+
 export interface VoicePreviewDeps {
   cache: () => Cache | null;
 }
@@ -65,29 +94,38 @@ export function voicePreviewRoutes(deps: VoicePreviewDeps = defaultVoicePreviewD
     const key = previewKey(named, lang);
     const cache = deps.cache();
     const cacheKey = new Request(`${CACHE_ORIGIN}${key}`);
+    let bytes: Uint8Array;
     const hit = await cache?.match(cacheKey).catch(() => undefined);
-    if (hit) return hit;
-    const limited = await publicLimit(c, 'voice');
-    if (limited) return limited;
-    if (!c.env.VOICE_PREVIEWS) return c.json({ ok: false, error: 'previews_unprovisioned' }, 503, { 'cache-control': 'no-store' });
-    const object = await c.env.VOICE_PREVIEWS.get(key).catch(() => null);
-    if (!object) return c.json({ ok: false, error: 'not_found' }, 404, { 'cache-control': 'no-store' });
-    const res = new Response(await object.arrayBuffer(), {
-      headers: {
-        'content-type': 'audio/mp4',
-        'cache-control': `public, max-age=${PREVIEW_TTL_S}`,
-        'x-content-type-options': 'nosniff',
-      },
-    });
-    if (cache) {
-      const put = cache.put(cacheKey, res.clone()).catch(() => undefined);
-      try {
-        c.executionCtx.waitUntil(put);
-      } catch {
-        // no execution context (tests): the put runs on its own
+    if (hit) bytes = new Uint8Array(await hit.arrayBuffer());
+    else {
+      const limited = await publicLimit(c, 'voice');
+      if (limited) return limited;
+      if (!c.env.VOICE_PREVIEWS) return c.json({ ok: false, error: 'previews_unprovisioned' }, 503, { 'cache-control': 'no-store' });
+      const object = await c.env.VOICE_PREVIEWS.get(key).catch(() => null);
+      if (!object) return c.json({ ok: false, error: 'not_found' }, 404, { 'cache-control': 'no-store' });
+      bytes = new Uint8Array(await object.arrayBuffer());
+      if (cache) {
+        const put = cache.put(cacheKey, new Response(bytes, { headers: clipHeaders(bytes.length) })).catch(() => undefined);
+        try {
+          c.executionCtx.waitUntil(put);
+        } catch {
+          // no execution context (tests): the put runs on its own
+        }
       }
     }
-    return res;
+    // iOS's player asks for byte ranges of an MP4 and refuses the whole file in answer (2026-12-16): honour one range.
+    const range = byteRange(c.req.header('range'), bytes.length);
+    if (range === 'unsatisfiable') {
+      return new Response(null, { status: 416, headers: { 'content-range': `bytes */${bytes.length}`, 'cache-control': 'no-store' } });
+    }
+    if (range) {
+      const [start, end] = range;
+      return new Response(bytes.slice(start, end + 1), {
+        status: 206,
+        headers: { ...clipHeaders(end - start + 1), 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+      });
+    }
+    return new Response(bytes, { headers: clipHeaders(bytes.length) });
   });
 
   return app;
