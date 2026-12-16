@@ -377,7 +377,11 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     }
     const moved = await rootRefusal(c.env, account);
     if (moved) return c.json(moved.body, moved.status);
-    if (await overLimit(c.env.CHAT_RL, `agents:${account.toLowerCase()}`)) {
+    // Reads (an agent, its results, the list, the plan) are polled while a run is in flight and by several screens at
+    // once, so they take a roomier bucket of their own (120 a minute, on the per-IP limiter's namespace keyed by the
+    // account); writes and runs keep the chat's 20 (2026-12-16: the founder's Bot settings read 429 while polling).
+    const read = c.req.method === 'GET';
+    if (await overLimit(read ? c.env.CHAT_IP_RL : c.env.CHAT_RL, `${read ? 'agents-read' : 'agents'}:${account.toLowerCase()}`)) {
       return c.json({ ok: false, error: 'rate_limited', message: 'slow down a little; retry shortly' }, 429);
     }
     const ports = portsOf(c.env);

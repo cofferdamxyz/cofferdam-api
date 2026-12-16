@@ -154,6 +154,19 @@ describe('/v1/agents', () => {
     expect((await app().call('GET', '?account=nope')).status).toBe(400);
   });
 
+  it('counts reads on their own roomier bucket and writes on the chat’s, per account', async () => {
+    const keys: { rl: string; key: string }[] = [];
+    const limiter = (rl: string, deny: boolean) => ({ limit: async ({ key }: { key: string }) => (keys.push({ rl, key }), { success: !deny }) });
+    // The writes' bucket is spent, the reads' is not: a read still answers, a write is refused.
+    const env = { ...ENV, CHAT_RL: limiter('chat', true), CHAT_IP_RL: limiter('ip', false) };
+    const read = await app(env).call('GET', q);
+    expect(read.status).toBe(200);
+    expect(keys.some((k) => k.rl === 'ip' && k.key.startsWith('agents-read:0x'))).toBe(true);
+    const write = await app(env).call('POST', '', { account, name: 'Jobs', instruction: 'Read my jobs.' });
+    expect(write.status).toBe(429);
+    expect(keys.some((k) => k.rl === 'chat' && k.key.startsWith('agents:0x'))).toBe(true);
+  });
+
   it('answers 503 without its objects or its key', async () => {
     expect(await (await app(ENV, { noPorts: true }).call('GET', q)).json()).toMatchObject({ error: 'agents_unprovisioned' });
     const res = await app({ ...ENV, AGENT_KEY: 'short' }).call('GET', q);
