@@ -41,12 +41,22 @@ import { type AuthorityMemo } from '../services/chat/authorityMemo.js';
 import { isStrictBlock } from '../services/chat/run.js';
 import { monthOf, monthResetsAt, parseUsdMicro, type ChatUsageDelta, type ChatUsageStore } from '../services/chatUsageStore.js';
 import { InferenceTimeout, MODEL_PRICES, modelCostMicroUsd, type Inference } from '../services/inference/index.js';
+import {
+  GEMINI_AUDIO,
+  geminiSpeechModel,
+  geminiSpeechReady,
+  pcmFromSse,
+  streamGeminiSpeech,
+  strictGatewayRun,
+  type GatewayRun,
+} from '../services/inference/vertexSpeech.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import { type PasskeySession } from '../services/sessionAttestation.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
 import { defaultChatRouteDeps, GLOBAL_SPEND_TTL_MS } from './chat.js';
 
-export const SPEAK_LANGUAGES = ['en', 'es'] as const;
+/** Every language a sentence may ask for; Portuguese only while Gemini speaks (`geminiSpeechReady`), Aura having none. */
+export const SPEAK_LANGUAGES = ['en', 'es', 'pt'] as const;
 export type SpeakLanguage = (typeof SPEAK_LANGUAGES)[number];
 
 export const SPEAK_LIMITS = {
@@ -61,7 +71,7 @@ export const SPEAK_METER_MODEL = 'chat-speak';
  * Aura-2's voice per language: English keeps the model's default (Luna, heard in the 2026-12-14 test), Spanish takes
  * Celeste, the voice the founder heard in the same test.
  */
-export const SPEAK_VOICES: Record<SpeakLanguage, string> = { en: 'luna', es: 'celeste' };
+export const SPEAK_VOICES: Record<'en' | 'es', string> = { en: 'luna', es: 'celeste' };
 
 /** The share of the account's monthly allowance voice may spend: half (the founder, 2026-12-14). */
 export const VOICE_SHARE_OF_CAP = 0.5;
@@ -76,6 +86,8 @@ export interface SpeakRouteDeps {
   /** The chat's memo by default, so a check passed on either route counts for both. */
   authorityMemo: AuthorityMemo;
   inference(env: Env): SpeakInference | null;
+  /** The strict gateway's run for Gemini's voice (decision 0137); the binding's by default. */
+  gatewayRun?(env: Env): GatewayRun | null;
   usageStore(env: Env): ChatUsageStore | null;
   replayStore?(env: Env): ReplayStore | null;
 }
@@ -90,7 +102,13 @@ export const defaultSpeakRouteDeps: SpeakRouteDeps = {
 };
 
 /** A request as parsed, or the refusal's error code. */
-export type SpeakRequest = { account: `0x${string}`; text: string; language: SpeakLanguage };
+export type SpeakRequest = {
+  account: `0x${string}`;
+  text: string;
+  language: SpeakLanguage;
+  /** The phone plays raw PCM (a build with React Native Audio API, decision 0137): only then may Gemini speak. */
+  pcm: boolean;
+};
 
 export function parseSpeakRequest(body: unknown): SpeakRequest | { error: 'bad_request' | 'unsupported_language' | 'text_too_long'; message: string } {
   if (!body || typeof body !== 'object') return { error: 'bad_request', message: 'body must be a JSON object' };
@@ -99,13 +117,14 @@ export function parseSpeakRequest(body: unknown): SpeakRequest | { error: 'bad_r
     return { error: 'bad_request', message: 'account must be a 0x address' };
   }
   if (typeof b.language !== 'string' || !(SPEAK_LANGUAGES as readonly string[]).includes(b.language)) {
-    return { error: 'unsupported_language', message: 'language must be en or es; the phone speaks any other' };
+    return { error: 'unsupported_language', message: 'language must be en, es or pt; the phone speaks any other' };
   }
   if (typeof b.text !== 'string' || b.text.trim() === '') return { error: 'bad_request', message: 'text must be a non-empty string' };
   if (b.text.length > SPEAK_LIMITS.textChars) {
     return { error: 'text_too_long', message: `text must be at most ${SPEAK_LIMITS.textChars} characters` };
   }
-  return { account: getAddress(b.account), text: b.text, language: b.language as SpeakLanguage };
+  if (b.audio !== undefined && b.audio !== 'pcm' && b.audio !== 'mp3') return { error: 'bad_request', message: 'audio must be pcm or mp3' };
+  return { account: getAddress(b.account), text: b.text, language: b.language as SpeakLanguage, pcm: b.audio === 'pcm' };
 }
 
 /** The voice's spend this month: its own model row (the store keeps a month's models, the router never one). */
@@ -126,6 +145,28 @@ export function audioBody(out: unknown): ReadableStream<Uint8Array> | Uint8Array
     return bytes;
   }
   return null;
+}
+
+/** Gemini's first event must arrive within this; it took 1.3 to 1.8 s through the gateway on 2026-12-16. */
+export const GEMINI_FIRST_BYTE_MS = 8_000;
+
+class SpeakTimeout extends Error {
+  override name = 'SpeakTimeout';
+}
+
+/** The response, or a `SpeakTimeout` when its headers take longer than `ms`. */
+async function withFirstByteTimeout(p: Promise<Response>, ms: number): Promise<Response> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new SpeakTimeout()), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /** Never the text: the event and its numbers only. */
@@ -217,6 +258,12 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
     }
     const parsed = parseSpeakRequest(body);
     if ('error' in parsed) return c.json({ ok: false, error: parsed.error, message: parsed.message }, 400);
+    // Gemini speaks every language when it is on (decision 0137); otherwise Aura, which has no Portuguese: refused
+    // before the gate, so it costs nothing and the phone speaks.
+    const gemini = parsed.pcm && geminiSpeechReady(c.env);
+    if (!gemini && parsed.language === 'pt') {
+      return c.json({ ok: false, error: 'unsupported_language', message: 'Portuguese is spoken by the phone' }, 400);
+    }
 
     const ip = c.req.header('cf-connecting-ip');
     if (ip && (await overLimit(c.env.CHAT_IP_RL, `chat-speak-ip:${ip}`))) {
@@ -229,10 +276,10 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
       return c.json({ ok: false, error: 'rate_limited', message: 'slow down a little; retry shortly' }, 429);
     }
 
-    const inference = deps.inference(c.env);
-    if (!inference) return c.json({ ok: false, error: 'ai_unprovisioned' }, 503);
+    const inference = gemini ? null : deps.inference(c.env);
+    if (!gemini && !inference) return c.json({ ok: false, error: 'ai_unprovisioned' }, 503);
     const variant = language === 'es' ? 'es' : undefined;
-    const model = await inference.model('chat-speak', variant);
+    const model = gemini ? geminiSpeechModel(c.env) : await inference!.model('chat-speak', variant);
     // Priced before the call, so the check is exact; a voice with no price is refused rather than spoken for free.
     if (!MODEL_PRICES[model]) {
       log({ event: 'speak_unpriced_model', model });
@@ -287,9 +334,39 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
     };
     const meter = () => background(c, Promise.all([store.record(account, month, delta), store.recordGlobal(month, delta)]));
 
+    if (gemini) {
+      const run = (deps.gatewayRun ?? strictGatewayRun)(c.env);
+      if (!run) return c.json({ ok: false, error: 'ai_unprovisioned' }, 503);
+      let res: Response;
+      try {
+        res = await withFirstByteTimeout(streamGeminiSpeech(run, c.env, text, c.req.raw.signal), GEMINI_FIRST_BYTE_MS);
+      } catch (err) {
+        meter();
+        const timeout = err instanceof SpeakTimeout;
+        log({ event: 'speak_failed', language, provider: 'gemini', reason: timeout ? 'timeout' : err instanceof Error ? err.name : 'unknown' });
+        return c.json({ ok: false, error: timeout ? 'speak_timeout' : 'speak_failed' }, timeout ? 504 : 502);
+      }
+      if (!res.ok || !res.body) {
+        // The strict gateway's DLP answers its block (code 2030) before Google is reached: not metered.
+        const detail = await res.text().catch(() => '');
+        if (/"code"\s*:\s*2030\b/.test(detail)) {
+          log({ event: 'speak_strict_blocked', language, provider: 'gemini' });
+          return c.json({ ok: false, error: 'strict_blocked' }, 422);
+        }
+        meter();
+        log({ event: 'speak_failed', language, provider: 'gemini', reason: `status_${res.status}` });
+        return c.json({ ok: false, error: 'speak_failed' }, 502);
+      }
+      meter();
+      log({ event: 'speak', language, provider: 'gemini', chars, micro_usd: cost });
+      return new Response(pcmFromSse(res.body as ReadableStream<Uint8Array>), {
+        headers: { 'content-type': GEMINI_AUDIO.contentType, 'cache-control': 'no-store', 'x-accel-buffering': 'no' },
+      });
+    }
+
     let out: unknown;
     try {
-      out = await inference.run('chat-speak', { text, speaker: SPEAK_VOICES[language], encoding: 'mp3' }, { variant, signal: c.req.raw.signal });
+      out = await inference!.run('chat-speak', { text, speaker: SPEAK_VOICES[language === 'es' ? 'es' : 'en'], encoding: 'mp3' }, { variant, signal: c.req.raw.signal });
     } catch (err) {
       if (isStrictBlock(err)) {
         log({ event: 'speak_strict_blocked', language });

@@ -243,6 +243,13 @@ export const MODEL_PRICES: Record<string, { input: number; output: number; cache
   // micro-dollars (`routes/speak.ts` prices a sentence before the call).
   '@cf/deepgram/aura-2-en': { input: 30, output: 0 },
   '@cf/deepgram/aura-2-es': { input: 30, output: 0 },
+  // Gemini TTS on Vertex (workspace decision 0137), priced per character like Aura: Google bills 25 audio tokens a
+  // second of speech (Flash-Lite TTS US$12 a million from 2027-01-01, Flash TTS US$18; read 2026-12-16, preview rows),
+  // and speech runs about 14.5 characters a second (measured 2026-12-15), so about 1.72 audio tokens a character:
+  // 21 and 31 micro-dollars a character, the 2027 rates (until 2026-12-31 they are half). The text's input tokens
+  // (US$1 a million) are under a micro-dollar a sentence and left out.
+  'google/gemini-3.8-flash-lite-tts': { input: 21, output: 0 },
+  'google/gemini-3.8-flash-tts': { input: 31, output: 0 },
 };
 
 const unpriced = new Set<string>();

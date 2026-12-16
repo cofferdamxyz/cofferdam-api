@@ -361,6 +361,18 @@ export interface Env {
   CHAT_SPEAK_MODEL?: string;
   /** Its Spanish voice (`chat-speak`'s `es` variant); unset, `@cf/deepgram/aura-2-es`. */
   CHAT_SPEAK_ES_MODEL?: string;
+  /** Which voice speaks the replies (workspace decision 0137): `aura` (unset) or `gemini`, Gemini TTS on Vertex. */
+  SPEAK_PROVIDER?: string;
+  /** Gemini's Google project (`cofferdam-vertex-ai`); unset, Gemini never speaks. */
+  VERTEX_PROJECT?: string;
+  /** Vertex's location; unset, `global` (the 3.8 TTS models answer only there). */
+  VERTEX_LOCATION?: string;
+  /** Gemini's TTS model; unset, `gemini-3.8-flash-lite-tts`. */
+  VERTEX_TTS_MODEL?: string;
+  /** The strict gateway's provider-key alias for Vertex (`vertex-ai-key`). */
+  VERTEX_BYOK_ALIAS?: string;
+  /** Gemini's prebuilt voice; unset, `Kore`. */
+  SPEAK_GEMINI_VOICE?: string;
   /** `POST /v1/chat/speak`: per account after the chat's gate passes, 30 sentences a minute (decision 0135 rule 11). */
   CHAT_SPEAK_RL?: RateLimit;
   /** `POST /v1/chat`: a global brake, and per account after the gate passes. */
