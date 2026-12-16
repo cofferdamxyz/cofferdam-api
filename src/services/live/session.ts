@@ -41,12 +41,22 @@ export function liveCostMicroUsd(inBytes: number, outBytes: number): number {
 export const LIVE_SYSTEM = [
   'You are on a live voice call in Cofferdam, a work and payments app. Speak naturally and briefly: one or two short sentences at a time, no lists, no markdown, no links read out.',
   'Answer in the language the person speaks.',
-  'Use the tools to read the person’s own schedule, jobs and payments, to read a web page, or to start a browsing run, whenever their question needs them; say in a few words what you are doing first.',
+  'Use the tools to read the person’s own schedule, jobs and payments whenever their question needs them; say in a few words what you are doing first.',
   'You never pay, send, sign, accept or change anything: anything like that becomes a card in the chat for the person to confirm with their passkey. Say so plainly when asked.',
   'Never say a wallet address, a key or an identifier aloud.',
 ].join(' ');
 
 /** The browsing run Gemini may start, as the chat starts one (`startChatBrowse`): its result arrives as a card. */
+/**
+ * When to search and when to browse (the founder, 2026-12-16, after a news question waited minutes on a browsing
+ * run): Google Search answers within the call; a browsing run is the slow path, for what only a browser can do.
+ */
+export const SEARCH_RULE =
+  'For news, current events, facts, prices, weather, scores and anything else a web search can answer, use Google Search and answer aloud right away, in the call. Start a browsing run only when the task needs a particular site opened, signed in to, clicked through or read in full, or when the person asks for one; it takes minutes, so say that its result will come to the chat, and never start one for something a search answers.';
+/** The same, with no search to use. */
+export const BROWSE_ONLY_RULE =
+  'To look something up on the web, start a browsing run: it takes minutes and its result comes to the chat as a card, so say so.';
+
 export const BROWSE_DECLARATION = {
   name: 'browse',
   description:
@@ -93,8 +103,8 @@ export interface LiveTool {
 }
 
 /** The setup message: model, voice, rules, brief, tools; audio out with both sides transcribed. */
-export function liveSetup(o: { voice: string; brief: string | null; tools: readonly LiveTool[]; browse: boolean; nowLine?: string }): string {
-  const system = [LIVE_SYSTEM, o.nowLine ?? '', o.brief ? `The person set up this bot with this brief; follow it within the rules above: ${o.brief}` : '']
+export function liveSetup(o: { voice: string; brief: string | null; tools: readonly LiveTool[]; browse: boolean; search?: boolean; nowLine?: string }): string {
+  const system = [LIVE_SYSTEM, o.search ? SEARCH_RULE : o.browse ? BROWSE_ONLY_RULE : '', o.nowLine ?? '', o.brief ? `The person set up this bot with this brief; follow it within the rules above: ${o.brief}` : '']
     .filter(Boolean)
     .join('\n\n');
   const declarations = [
@@ -111,7 +121,10 @@ export function liveSetup(o: { voice: string; brief: string | null; tools: reado
       systemInstruction: { parts: [{ text: system }] },
       inputAudioTranscription: {},
       outputAudioTranscription: {},
-      ...(declarations.length ? { tools: [{ functionDeclarations: declarations }] } : {}),
+      // Google Search runs on Google's side, inside the call: no tool call reaches the plane for it.
+      ...(declarations.length || o.search
+        ? { tools: [...(declarations.length ? [{ functionDeclarations: declarations }] : []), ...(o.search ? [{ googleSearch: {} }] : [])] }
+        : {}),
     },
   });
 }

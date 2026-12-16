@@ -9,6 +9,7 @@
  *   GET /v1/live?account=0x…&voice=Achird[&agentId=…][&zone=…][&locale=…]   (Upgrade: websocket)
  *   Authorization: DPoP csa1:…, DPoP: <proof of GET and this URL>
  *
+ *  - **Google Search** inside the call when `LIVE_SEARCH` is `"on"` (Gemini's own tool; the plane sees no call).
  *  - **Off** unless `LIVE_VOICE` is `"on"` (404); `503 live_unprovisioned` without the key, the token or the gateway.
  *  - **The gate** is the chat's: a fast session pinned to the account, an active High remembered in the chat's memo,
  *    the account's root; the per-IP ceiling first and `CHAT_SPEAK_RL` on `live:<account>` after. The person's opt-in
@@ -185,7 +186,8 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
     } catch {
       return refuse('live_failed');
     }
-    upstream.send(liveSetup({ voice, brief, tools: tools.list(), browse, nowLine: nowLine(zone, Date.now()) }));
+    const search = c.env.LIVE_SEARCH === 'on';
+    upstream.send(liveSetup({ voice, brief, tools: tools.list(), browse, search, nowLine: nowLine(zone, Date.now()) }));
 
     let inBytes = 0;
     let outBytes = 0;
@@ -327,7 +329,7 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
       }
     };
 
-    log({ event: 'live', outcome: 'started', bot: agentId != null, tools: tools.list().length, browse });
+    log({ event: 'live', outcome: 'started', bot: agentId != null, tools: tools.list().length, browse, search });
     return new Response(null, { status: 101, webSocket: client });
   });
 

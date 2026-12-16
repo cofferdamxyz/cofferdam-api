@@ -375,6 +375,8 @@ export interface Env {
   SPEAK_GEMINI_VOICE?: string;
   /** Live voice calls with the bot (`GET /v1/live`, decision 0137): exactly `"on"` to serve them. */
   LIVE_VOICE?: string;
+  /** `"on"`: a live call may use Google Search, Gemini's own tool, for what a search answers (decision 0137). */
+  LIVE_SEARCH?: string;
   /** The voice gateway (`cofferdam-voice`), for a person's own voice after their opt-in. */
   AI_GATEWAY_VOICE_ID?: string;
   /** The Gemini API key for Live (secret; the founder's, decision 0137 rule 7): travels with each Live connection. */

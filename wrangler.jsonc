@@ -225,6 +225,7 @@
     // Live voice calls (GET /v1/live, decision 0137): through cofferdam-voice with the secrets GEMINI_LIVE_API_KEY and
     // AI_GATEWAY_VOICE_TOKEN (the founder's, set 2026-12-16).
     "LIVE_VOICE": "on",
+    "LIVE_SEARCH": "on",
     "AI_GATEWAY_VOICE_ID": "cofferdam-voice",
     // The embedding generation of the token registry and the listings: v2,
     // EmbeddingGemma 2's LiteRT-LM file (workspace decision 0068, the entry

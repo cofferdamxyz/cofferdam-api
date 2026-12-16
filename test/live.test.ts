@@ -11,6 +11,7 @@ import {
   geminiSchema,
   LIVE_LIMITS,
   LIVE_MODEL,
+  SEARCH_RULE,
   liveCostMicroUsd,
   frameBytes,
   frameText,
@@ -121,5 +122,21 @@ describe('frameBytes', () => {
     expect([...(await frameBytes(bytes.subarray(1, 3)))]).toEqual([2, 3]);
     expect([...(await frameBytes(new Blob([bytes])))]).toEqual([1, 2, 3, 4]);
     expect((await frameBytes('text')).length).toBe(0);
+  });
+});
+
+describe('search in the call', () => {
+  const base = { voice: 'Achird', brief: null, tools: [], browse: true } as const;
+  it('adds Google Search beside the function declarations, with the rule for when to browse', () => {
+    const setup = JSON.parse(liveSetup({ ...base, search: true })) as { setup: Record<string, any> };
+    expect(setup.setup.tools).toHaveLength(2);
+    expect(setup.setup.tools[0].functionDeclarations.map((d: { name: string }) => d.name)).toEqual(['browse']);
+    expect(setup.setup.tools[1]).toEqual({ googleSearch: {} });
+    expect(setup.setup.systemInstruction.parts[0].text).toContain(SEARCH_RULE);
+  });
+  it('leaves it out when off', () => {
+    const setup = JSON.parse(liveSetup(base)) as { setup: Record<string, any> };
+    expect(setup.setup.tools).toHaveLength(1);
+    expect(setup.setup.systemInstruction.parts[0].text).not.toContain('Google Search');
   });
 });
