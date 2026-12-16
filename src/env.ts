@@ -373,6 +373,14 @@ export interface Env {
   VERTEX_BYOK_ALIAS?: string;
   /** Gemini's prebuilt voice; unset, `Kore`. */
   SPEAK_GEMINI_VOICE?: string;
+  /** Live voice calls with the bot (`GET /v1/live`, decision 0137): exactly `"on"` to serve them. */
+  LIVE_VOICE?: string;
+  /** The voice gateway (`cofferdam-voice`), for a person's own voice after their opt-in. */
+  AI_GATEWAY_VOICE_ID?: string;
+  /** The Gemini API key for Live (secret; the founder's, decision 0137 rule 7): travels with each Live connection. */
+  GEMINI_LIVE_API_KEY?: string;
+  /** The voice gateway's run token (secret): the binding does not cover a real-time connection. */
+  AI_GATEWAY_VOICE_TOKEN?: string;
   /** `POST /v1/chat/speak`: per account after the chat's gate passes, 30 sentences a minute (decision 0135 rule 11). */
   CHAT_SPEAK_RL?: RateLimit;
   /** `POST /v1/chat`: a global brake, and per account after the gate passes. */
