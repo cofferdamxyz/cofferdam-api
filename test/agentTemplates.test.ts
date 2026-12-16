@@ -348,18 +348,13 @@ describe('Coffy by template (decision 0135)', () => {
     expect(listed.coffy).toBe('present');
     expect(listed.agents).toEqual([expect.objectContaining({ id: agent.id, template: 'coffy' })]);
 
-    // The person deletes Coffy: dismissed, and the app does not make it again.
-    expect((await call('DELETE', `/${agent.id}${q}`)).status).toBe(200);
-    expect(await (await call('GET', q)).json()).toMatchObject({ agents: [], coffy: 'dismissed' });
+    // Coffy is never deleted alone (the founder, 2026-12-16: Home's call goes to Coffy, decision 0137).
+    const refused = await call('DELETE', `/${agent.id}${q}`);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'coffy_required' });
+    expect(await (await call('GET', q)).json()).toMatchObject({ coffy: 'present' });
 
-    // An agent named Coffy but made from scratch is an ordinary agent.
-    const own = (await (await call('POST', '', { account, name: 'Coffy', instruction: 'Tell me what is new.' })).json()) as {
-      agent: { id: string; template: string | null };
-    };
-    expect(own.agent.template).toBeNull();
-    expect(await (await call('GET', q)).json()).toMatchObject({ coffy: 'dismissed' });
-
-    // Forget clears the dismissal.
+    // Forget this account still deletes every agent, Coffy included.
     expect(await (await call('DELETE', q)).json()).toEqual({ ok: true, deleted: 1 });
     expect(await (await call('GET', q)).json()).toMatchObject({ agents: [], coffy: 'absent' });
   });

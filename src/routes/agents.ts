@@ -103,6 +103,7 @@ import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorit
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
 import type { AgentPlace, AgentResult, AgentView, CoreError, CreateInput, StartTaskResult, UpdateInput } from '../services/agents/core.js';
+import { COFFY_TEMPLATE } from '../services/agents/store.js';
 import type { AgentRunCard, RunTrigger } from '../services/agents/card.js';
 import type { MeterRefusal } from '../services/agents/meter.js';
 import { monthlyCapMicro, planFor, primeDevPro, type AgentPlan } from '../services/agents/plans.js';
@@ -601,6 +602,10 @@ export function createAgentRoutes(deps: AgentRouteDeps = defaultAgentRouteDeps) 
     if (g instanceof Response) return g;
     const agent = await owned(c, g);
     if (agent instanceof Response) return agent;
+    // Coffy stays (the founder, 2026-12-16: live calls from Home's bar go to Coffy, decision 0137): it is never deleted
+    // alone; Forget this account (`DELETE /v1/agents`) still deletes every agent, Coffy included.
+    const entry = (await g.ports.hub(g.root).list()).find((a) => a.id === c.req.param('id'));
+    if (entry?.template === COFFY_TEMPLATE) return c.json({ ok: false, error: 'coffy_required', message: 'Coffy cannot be deleted' }, 409);
     // The object first: a hub entry without its object is listed as gone; an object without its entry is unreachable.
     await agent.remove();
     // The person's delete: a deleted Coffy is recorded, so the app does not make it again.
