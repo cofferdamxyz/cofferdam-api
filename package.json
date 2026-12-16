@@ -25,7 +25,7 @@
     "cf-typegen": "wrangler types"
   },
   "dependencies": {
-    "@cloudflare/blindrsa-ts": "0.4.5",
+    "@cloudflare/blindrsa-ts": "0.4.6",
     "@cloudflare/privacypass-ts": "0.9.0",
     "@cloudflare/puppeteer": "2.0.1",
     "@cofferdam/tools": "github:cofferdamxyz/cofferdam-tools#9f70ad820b5ec71c2d4d595855af668923fd45db",
@@ -33,20 +33,20 @@
     "h3-js": "4.5.0",
     "hono": "4.13.14",
     "pg": "8.23.1",
-    "viem": "2.57.13"
+    "viem": "2.58.10"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261031.1",
-    "@electric-sql/pglite": "0.5.17",
+    "@cloudflare/workers-types": "5.20261207.1",
+    "@electric-sql/pglite": "0.6.3",
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.5",
     "@types/pg": "8.23.1",
-    "eslint": "10.14.0",
+    "eslint": "10.16.0",
     "temporal-polyfill": "1.0.9",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.72.1",
+    "typescript-eslint": "8.75.0",
     "vitest": "4.1.12",
-    "wrangler": "4.171.0"
+    "wrangler": "4.172.1"
   },
   "resolutions": {
     "minimatch": "11.0.1",
