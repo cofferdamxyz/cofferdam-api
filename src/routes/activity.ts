@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { Hono, type Context } from 'hono';
+import { chainRpcUrl } from '../chain/chains.js';
 import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import type { Env } from '../env.js';
 import { ActivityRpcError } from '../services/activityScan.js';
@@ -28,19 +29,19 @@ export const activityRoutes = new Hono<{ Bindings: Env }>();
 const DEFAULT_CHAIN_ID = BASE_SEPOLIA_CHAIN_ID;
 
 /**
- * Read options for a chain: the activity RPC, the log span and, on Sepolia, the
- * store. Mainnet reads SQD Portal, and its RPC fallback viem's public Base
- * endpoint (`services/activity.ts` passes it no URL), whatever the mainnet
- * switch: `BASE_RPC_URL` may be a keyed provider's URL, and `failure` below
- * answers the caller with the error's message, which for viem names the URL.
+ * Read options for a chain: the activity RPC, the log span and, on Sepolia,
+ * the store. Mainnet reads SQD Portal and falls back to the configured
+ * BASE_RPC_URL when the mainnet switch is on; otherwise it retains its
+ * existing public-node fallback until the production cut.
  */
 export function activityOptions(env: Env, chainId: number): ActivityOptions {
   const range = Number(env.ACTIVITY_LOG_RANGE);
   const indexFrom = Number(env.ACTIVITY_INDEX_FROM_BLOCK);
   const storeOn = STORE_CHAINS.has(chainId) && env.ACTIVITY_DO != null && Number.isSafeInteger(indexFrom) && indexFrom > 0;
   return {
-    rpcUrl:
-      chainId === BASE_SEPOLIA_CHAIN_ID ? env.ACTIVITY_RPC_URL || env.BASE_SEPOLIA_RPC_URL : undefined,
+    rpcUrl: chainId === BASE_SEPOLIA_CHAIN_ID
+      ? env.ACTIVITY_RPC_URL || chainRpcUrl(env, chainId) || undefined
+      : chainRpcUrl(env, chainId) || undefined,
     logRange: Number.isSafeInteger(range) && range > 0 ? range : undefined,
     store: storeOn ? new DurableActivityStore(env.ACTIVITY_DO!) : undefined,
     indexFromBlock: storeOn ? indexFrom : undefined,
@@ -59,9 +60,10 @@ export function requestedToken(chainId: number, param: string | undefined): Acti
 }
 
 function failure(c: Context<{ Bindings: Env }>, error: string, err: unknown) {
-  const message = err instanceof Error ? err.message : String(err);
+  // A provider's error may embed a credential-bearing RPC URL. Neither the URL nor an account goes in the response or log.
+  console.warn('activity:', err instanceof Error ? err.name : typeof err);
   // An RPC refusal is upstream (502); anything else is ours (500). The app keeps its cache on both.
-  return c.json({ ok: false, error, message }, err instanceof ActivityRpcError ? 502 : 500);
+  return c.json({ ok: false, error }, err instanceof ActivityRpcError ? 502 : 500);
 }
 
 /**

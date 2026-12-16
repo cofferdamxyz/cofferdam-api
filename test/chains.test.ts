@@ -196,12 +196,11 @@ describe('ceremony pins per chain', () => {
 });
 
 describe('activity per chain', () => {
-  it('reads Sepolia as before and mainnet never through BASE_RPC_URL', () => {
+  it('reads Sepolia as before and uses the dedicated mainnet RPC only when enabled', () => {
     expect(activityOptions({ ...OFF, ACTIVITY_RPC_URL: 'https://cdp.example' } as unknown as Env, 84532).rpcUrl).toBe('https://cdp.example');
     expect(activityOptions(OFF as unknown as Env, 84532).rpcUrl).toBe('https://sepolia.example');
     expect(activityOptions(OFF as unknown as Env, 8453).rpcUrl).toBeUndefined();
-    // Never BASE_RPC_URL: the route answers with the error's message, which names the URL.
-    expect(activityOptions(ON as unknown as Env, 8453).rpcUrl).toBeUndefined();
+    expect(activityOptions(ON as unknown as Env, 8453).rpcUrl).toBe(ON.BASE_RPC_URL);
     expect(activityOptions(ON as unknown as Env, 1).rpcUrl).toBeUndefined();
   });
 });

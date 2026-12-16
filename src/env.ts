@@ -78,9 +78,10 @@ export interface Env {
   SQD_PORTAL_URL?: string;
 
   /**
-   * RPC endpoint for the Sepolia activity scans (workspace decision 0032),
+   * Sepolia-only activity scan override (workspace decision 0032),
    * normally the CDP Node URL. A secret, because the URL carries a client API
-   * key. Unset: the scans use `BASE_SEPOLIA_RPC_URL`.
+   * key. Unset: scans use `BASE_SEPOLIA_RPC_URL`. Mainnet activity fallback
+   * uses `BASE_RPC_URL` when the mainnet switch is on (decision 0140).
    */
   ACTIVITY_RPC_URL?: string;
 

@@ -148,6 +148,32 @@ describe('activity tokens', () => {
     }
   });
 
+  it('uses the configured RPC on Portal failure for both the check and the page', async () => {
+    const rpc = 'https://provider.example/v2/test-key';
+    const rpcRequests: string[] = [];
+    vi.stubGlobal('fetch', vi.fn((input: string | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.includes('portal.sqd.dev')) return Promise.resolve(new Response(null, { status: 503 }));
+      rpcRequests.push(url);
+      const method = (JSON.parse(String(init?.body)) as { method: string }).method;
+      const result = method === 'eth_blockNumber' ? '0x64' : method === 'eth_getLogs' ? [] : null;
+      return Promise.resolve(new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }), {
+        headers: { 'content-type': 'application/json' },
+      }));
+    }));
+    try {
+      const token = findActivityToken(8453, BRS)!;
+      const check = await checkActivity(undefined, ME, 99, 8453, { token, rpcUrl: rpc });
+      expect(check).toEqual({ hasNew: false, latestBlock: 100 });
+      const page = await getActivity(undefined, ME, 10, 99, 8453, { token, rpcUrl: rpc }, 100);
+      expect(page.transactions).toEqual([]);
+      expect(rpcRequests.length).toBeGreaterThanOrEqual(2);
+      expect(rpcRequests.every((url) => url === rpc)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('the route answers 400 unsupported_token for a token off the chain’s table, before any read', async () => {
     const env = {} as Env;
     for (const q of [

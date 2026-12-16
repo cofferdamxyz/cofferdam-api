@@ -21,7 +21,8 @@
  * - Base Mainnet (8453): SQD Portal Stream API (real-time dataset, 7-day
  *   lookback). The public Portal is rate-limited and used without an API key;
  *   on 429/529/502/503 or a network failure the same query runs as a chunked
- *   RPC scan and Portal is skipped for `Retry-After`.
+ *   RPC scan (on BASE_RPC_URL when mainnet is enabled), and Portal is skipped
+ *   for `Retry-After`.
  *
  * RPC refusals surface as errors (502 on the route), never as an empty list,
  * so the app keeps its cache instead of showing no activity.
@@ -352,10 +353,10 @@ export async function checkActivity(
   if (RPC_FALLBACK_CHAINS.has(chainId)) {
     return checkActivityViaRpc(address, sinceBlock, chainId, token, opts);
   }
-  // The public RPC fallback uses the chain's default endpoint: the Sepolia URLs are Sepolia-only.
+  // RPC falls back to the chain's configured URL where available.
   return withRpcFallback(
     () => checkActivityViaPortal(portalUrl, address, sinceBlock, chainId, token),
-    () => checkActivityViaRpc(address, sinceBlock, chainId, token, { logRange: opts.logRange, logReader: opts.logReader }),
+    () => checkActivityViaRpc(address, sinceBlock, chainId, token, { rpcUrl: opts.rpcUrl, logRange: opts.logRange, logReader: opts.logReader }),
   );
 }
 
@@ -463,7 +464,7 @@ export async function getActivity(
   }
   return withRpcFallback(
     () => getActivityViaPortal(portalUrl, address, limit, fromBlock, chainId, token, toBlock),
-    () => getActivityViaRpc(address, limit, fromBlock, chainId, token, { logRange: opts.logRange, logReader: opts.logReader }, toBlock),
+    () => getActivityViaRpc(address, limit, fromBlock, chainId, token, { rpcUrl: opts.rpcUrl, logRange: opts.logRange, logReader: opts.logReader }, toBlock),
   );
 }
 
