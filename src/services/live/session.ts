@@ -195,3 +195,11 @@ export async function frameText(data: unknown): Promise<string> {
   if (data instanceof Blob) return data.text();
   return new TextDecoder().decode(data as ArrayBuffer);
 }
+
+/** A binary frame from the phone as bytes: it arrives as an ArrayBuffer, a view or, in a Worker, a Blob. */
+export async function frameBytes(data: unknown): Promise<Uint8Array> {
+  if (data instanceof Blob) return new Uint8Array(await data.arrayBuffer());
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  return new Uint8Array(0);
+}

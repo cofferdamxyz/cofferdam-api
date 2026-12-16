@@ -12,6 +12,7 @@ import {
   LIVE_LIMITS,
   LIVE_MODEL,
   liveCostMicroUsd,
+  frameBytes,
   frameText,
   liveSetup,
   micMessage,
@@ -110,5 +111,15 @@ describe('frameText', () => {
     expect(await frameText(json)).toBe(json);
     expect(await frameText(new TextEncoder().encode(json).buffer)).toBe(json);
     expect(await frameText(new Blob([json]))).toBe(json);
+  });
+});
+
+describe('frameBytes', () => {
+  it('reads the mic audio as an ArrayBuffer, a view or a Blob', async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    expect([...(await frameBytes(bytes.buffer))]).toEqual([1, 2, 3, 4]);
+    expect([...(await frameBytes(bytes.subarray(1, 3)))]).toEqual([2, 3]);
+    expect([...(await frameBytes(new Blob([bytes])))]).toEqual([1, 2, 3, 4]);
+    expect((await frameBytes('text')).length).toBe(0);
   });
 });

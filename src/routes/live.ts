@@ -40,6 +40,7 @@ import { monthOf, type ChatUsageDelta } from '../services/chatUsageStore.js';
 import { googleLiveUrl } from '../services/inference/liveGateway.js';
 import { GEMINI_VOICES, isGeminiVoice } from '../services/inference/vertexSpeech.js';
 import {
+  frameBytes,
   frameText,
   LIVE_LIMITS,
   liveCostMicroUsd,
@@ -227,6 +228,7 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
       else if (liveCostMicroUsd(inBytes, outBytes) >= budgetMicro) end('voice_allowance');
     }, 2_000);
 
+    let mic: Promise<void> = Promise.resolve();
     phone.addEventListener('message', (e: MessageEvent) => {
       if (ended) return;
       if (typeof e.data === 'string') {
@@ -240,9 +242,16 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
         else if (m.type === 'text' && typeof m.text === 'string' && m.text.trim()) upstream.send(textMessage(m.text.slice(0, 2_000)));
         return;
       }
-      const pcm = new Uint8Array(e.data as ArrayBuffer);
-      inBytes += pcm.length;
-      upstream.send(micMessage(pcm));
+      // The mic's audio arrives as bytes or, in a Worker, a Blob; one chain keeps the blocks in order.
+      const data: unknown = e.data;
+      mic = mic
+        .then(async () => {
+          const pcm = await frameBytes(data);
+          if (ended || pcm.length === 0) return;
+          inBytes += pcm.length;
+          upstream.send(micMessage(pcm));
+        })
+        .catch(() => end('relay_error'));
     });
     phone.addEventListener('close', () => end('hung_up'));
     phone.addEventListener('error', () => end('phone_error'));
