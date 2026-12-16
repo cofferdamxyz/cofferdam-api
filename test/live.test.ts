@@ -12,6 +12,7 @@ import {
   LIVE_LIMITS,
   LIVE_MODEL,
   liveCostMicroUsd,
+  frameText,
   liveSetup,
   micMessage,
   serverEvents,
@@ -100,5 +101,14 @@ describe('GET /v1/live refusals before any socket', () => {
     expect((await app().request('/v1/live?account=nope', { headers: up }, env as never)).status).toBe(400);
     expect((await app().request(`/v1/live?account=${account}&voice=Someone`, { headers: up }, env as never)).status).toBe(400);
     expect((await app().request(`/v1/live?account=${account}`, { headers: up }, env as never)).status).toBe(401);
+  });
+});
+
+describe('frameText', () => {
+  it('reads a frame as text, bytes or a Blob, as a Worker hands Google frames over', async () => {
+    const json = '{"setupComplete":{}}';
+    expect(await frameText(json)).toBe(json);
+    expect(await frameText(new TextEncoder().encode(json).buffer)).toBe(json);
+    expect(await frameText(new Blob([json]))).toBe(json);
   });
 });

@@ -188,3 +188,10 @@ export function serverEvents(raw: string): LiveEvent[] {
   if (m.goAway) out.push({ kind: 'go_away' });
   return out;
 }
+
+/** A frame from Google as text: it arrives as text, bytes or, in a Worker, a Blob. */
+export async function frameText(data: unknown): Promise<string> {
+  if (typeof data === 'string') return data;
+  if (data instanceof Blob) return data.text();
+  return new TextDecoder().decode(data as ArrayBuffer);
+}

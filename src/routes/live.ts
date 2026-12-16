@@ -40,6 +40,7 @@ import { monthOf, type ChatUsageDelta } from '../services/chatUsageStore.js';
 import { googleLiveUrl } from '../services/inference/liveGateway.js';
 import { GEMINI_VOICES, isGeminiVoice } from '../services/inference/vertexSpeech.js';
 import {
+  frameText,
   LIVE_LIMITS,
   liveCostMicroUsd,
   liveSetup,
@@ -251,9 +252,20 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
       end('google_error', { why: String((e as ErrorEvent).message ?? '').slice(0, 120) }),
     );
 
+    // Google's frames arrive as text, bytes or, in a Worker, a Blob; a Blob reads asynchronously, so frames are
+    // handled through one chain, in the order they came.
+    let frames: Promise<void> = Promise.resolve();
     upstream.addEventListener('message', (e: MessageEvent) => {
-      if (ended) return;
-      const raw = typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data as ArrayBuffer);
+      const data: unknown = e.data;
+      frames = frames
+        .then(async () => {
+          if (ended) return;
+          const raw = await frameText(data);
+          onFrame(raw);
+        })
+        .catch(() => end('relay_error'));
+    });
+    const onFrame = (raw: string) => {
       for (const ev of serverEvents(raw)) {
         switch (ev.kind) {
           case 'ready':
@@ -304,7 +316,7 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
             break;
         }
       }
-    });
+    };
 
     log({ event: 'live', outcome: 'started', bot: agentId != null, tools: tools.list().length, browse });
     return new Response(null, { status: 101, webSocket: client });
