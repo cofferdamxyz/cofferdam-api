@@ -15,9 +15,9 @@
  *    once cannot both pass on the same room. A reservation lives `RESERVATION_TTL_MS` at most, so one a crash left
  *    behind frees itself.
  *  - **The arithmetic for Free** (`CHAT_MONTHLY_USD_CAP` 0.06, 60,000 micro-dollars; DeepSeek V4.1 Flash 1214 at
- *    $0.30 in and $1.20 out a million): a step reserves at most 3,000 × 0.3 + 1,200 × 1.2 = 2,340; a typical daily run
+ *    $0.30 in and $1.20 out a million): a step reserves at most 3,200 × 0.3 + 1,200 × 1.2 = 2,400; a typical daily run
  *    of two steps (1,600 and 2,400 tokens in, 550 out) costs about 1,860 uncached, so 31 runs come to about 57,700 and
- *    the 31st still finds its 2,340 of room. Reserving the whole run up front (three steps, 7,020 at today's estimate,
+ *    the 31st still finds its 2,400 of room. Reserving the whole run up front (three steps, 7,200 at today's estimate,
  *    9,720 at the old one) stopped the routine some days before the month's end. The chat shares the allowance, so a
  *    person who also chats can run out sooner; the test "fits a daily routine in Free's month" holds the figures.
  *  - **Refusals**, before any model call: the plane's month past `AI_MONTHLY_BUDGET_USD` with what is reserved answers

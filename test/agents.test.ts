@@ -423,7 +423,7 @@ describe('the meter', () => {
     createRunMeter({ account: ROOT as `0x${string}`, month: '2026-12', now: () => Date.UTC(2026, 11, 14), limits: { cap, budget }, usage, hold, log: () => {} });
 
   it('estimates the worst case and refuses a model with no price', async () => {
-    expect(estimate).toBe(3 * (3_000 * 0.3 + 1_200 * 1.2));
+    expect(estimate).toBe(3 * (3_200 * 0.3 + 1_200 * 1.2));
     expect(estimateRunMicroUsd('@cf/acme/unknown', 3)).toBeNull();
     expect(await meter(new MemoryUsage(), memoryHold(), null, null).reserve('r', '@cf/acme/unknown', 3)).toMatchObject({ error: 'unpriced_model', status: 503 });
   });
@@ -433,7 +433,7 @@ describe('the meter', () => {
     const hold = memoryHold();
     const m = meter(usage, hold, 60_000, 500_000_000);
     await usage.record(ROOT, '2026-12', { ...runDelta({ model: DEEPSEEK, calls: 1, tokensIn: 0, tokensOut: 0, neurons: 5_200 }, 0) });
-    expect(await m.reserve('r1', DEEPSEEK, 3)).toEqual({ ok: true }); // 57,200 used + 2,340 (one step) ≤ 60,000
+    expect(await m.reserve('r1', DEEPSEEK, 3)).toEqual({ ok: true }); // 57,200 used + 2,400 (one step) ≤ 60,000
     const second = await m.reserve('r2', DEEPSEEK, 3);
     expect(second).toMatchObject({ ok: false, status: 429, error: 'fair_use_cap', resetsAt: '2027-01-01T00:00:00.000Z' });
     // The refused one gave its global place back.
