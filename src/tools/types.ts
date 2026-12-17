@@ -38,6 +38,11 @@ export interface ToolOwner {
   root: string;
   zone: string | null;
   locale: string | null;
+  /**
+   * Ephemeral one-time addresses the phone holds for this turn only (decisions 0059/0086):
+   * never persisted, never logged, and never passed to any model or tool result.
+   */
+  extraAccounts?: readonly string[];
 }
 
 /**

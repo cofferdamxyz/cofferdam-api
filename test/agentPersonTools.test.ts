@@ -789,3 +789,35 @@ describe('one chain-scan budget per run', () => {
     expect(budget.exhausted).toBe(true);
   });
 });
+
+describe('my_payments with one-time addresses and atomic bundle collapsing', () => {
+  it('collapses same-tx multi-op transfers (50 + 25) into one payment of 75 and includes extraAccounts', async () => {
+    const OT_A = '0x41f20b0d39900c5000000000000909bb3d82a0e6';
+    const OT_B = '0x48e8398ccc62dbd00000000000c422ca13f04205';
+    const bundleHash = '0xc83629326648b884f2c1a3a8be21eb89a56a53a688953273e474218ced3bdd3e';
+    const at = Date.UTC(2026, 11, 17, 15, 0);
+    const inA = transfer(OTHER, OT_A, 50_000_000n, '2026-12-17T13:00:00Z');
+    const inB = transfer(OTHER, OT_B, 50_000_000n, '2026-12-17T13:05:00Z');
+    const outA = { ...transfer(OT_A, OTHER2, 50_000_000n, '2026-12-17T14:00:00Z'), hash: bundleHash, logIndex: 1 };
+    const outB = { ...transfer(OT_B, OTHER2, 25_000_000n, '2026-12-17T14:00:00Z'), hash: bundleHash, logIndex: 2 };
+    const store = memoryActivity({ [ROOT]: [], [OT_A]: [outA, inA], [OT_B]: [outB, inB] });
+    const d = deps(
+      {
+        payments: async (root, fromS, toS, extraAccounts) => ({
+          ok: true,
+          ...(await readPayments([root, ...(extraAccounts ?? [])], sepolia(store), fromS, toS)),
+          uncovered: [],
+        }),
+      },
+      at,
+    );
+    const r = await callTool(ENV, d, 'my_payments', { period: 'today', direction: 'both' }, agentCall({ ...owner(), extraAccounts: [OT_A, OT_B] }, at));
+    expect(r.structuredContent).toMatchObject({
+      received: [{ token: 'USDC', total: '100' }],
+      sent: [{ token: 'USDC', total: '75' }],
+      countIn: 2,
+      countOut: 1,
+    });
+    expectClean(r);
+  });
+});

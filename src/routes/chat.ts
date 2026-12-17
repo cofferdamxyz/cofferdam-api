@@ -457,7 +457,12 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       await primeDevPro(c.env);
       const waitUntil = (p: Promise<unknown>) => background(c, p);
       const toolDeps = deps.toolDeps ? deps.toolDeps(c.env, waitUntil) : defaultToolDeps(waitUntil);
-      const owner = { root, zone: parsed.zone, locale: parsed.locale };
+      const owner: ToolOwner = {
+        root,
+        zone: parsed.zone,
+        locale: parsed.locale,
+        ...(parsed.extraAccounts.length ? { extraAccounts: parsed.extraAccounts } : {}),
+      };
       if (chatToolsOn(c.env)) tools = chatToolStep(c.env, toolDeps, owner, () => deps.now());
       if (chatWebOn(c.env)) {
         const ports = (deps.agentPorts ?? envAgentPorts)(c.env);

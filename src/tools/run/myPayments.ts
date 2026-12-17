@@ -54,7 +54,12 @@ export const runMyPayments: ToolRunner<{ period: PaymentPeriod; direction?: Paym
   const zone = zoneOr(ctx.owner.zone);
   const window = periodWindow(input.period, ctx.deps.now(), zone);
   const base = { period: input.period, from: window.fromDay, to: window.toDay, zone };
-  const read = await personSourcesOf(ctx).payments(ctx.owner.root, Math.floor(window.from / 1000), Math.floor(window.to / 1000));
+  const read = await personSourcesOf(ctx).payments(
+    ctx.owner.root,
+    Math.floor(window.from / 1000),
+    Math.floor(window.to / 1000),
+    ctx.owner.extraAccounts,
+  );
   if (!read.ok) {
     if (read.reason === 'unavailable') return { ok: false, error: 'unavailable', message: 'Payments could not be read just now.' };
     const value: MyPayments = { ...base, received: [], sent: [], countIn: null, countOut: null, note: NO_RECORD_NOTE };

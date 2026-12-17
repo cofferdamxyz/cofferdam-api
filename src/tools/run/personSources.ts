@@ -49,8 +49,8 @@ export type PaymentsRead =
 export interface PersonSources {
   schedule(root: string, window: { from: number; to: number }, now: number): Promise<{ ok: true; assignments: AssignmentView[] } | { ok: false; reason: SourceGap }>;
   jobs(root: string, now: number): Promise<{ ok: true; hirer: HirerJobRow[]; worker: WorkerOfferRow[] } | { ok: false; reason: SourceGap }>;
-  /** Transfers with `fromS <= at < toS`, unix seconds. */
-  payments(root: string, fromS: number, toS: number): Promise<PaymentsRead>;
+  /** Transfers with `fromS <= at < toS`, unix seconds. `extraAccounts`: ephemeral one-time addresses from the phone. */
+  payments(root: string, fromS: number, toS: number, extraAccounts?: readonly string[]): Promise<PaymentsRead>;
 }
 
 /** The most jobs or offers a read returns on each side. */
@@ -227,6 +227,8 @@ export async function readPayments(
 ): Promise<{ rows: PaymentRow[]; truncated: boolean; beforeRecord: boolean }> {
   const mine = new Set(accounts.map((a) => a.toLowerCase()));
   const seen = new Set<string>();
+  // Collapse same-tx transfers of the same token and direction (e.g. a 50 + 25 one-time bundle = 1 payment of 75).
+  const byTx = new Map<string, PaymentRow>();
   const rows: PaymentRow[] = [];
   const budget = opts.budget ?? new ScanBudget(Math.max(0, opts.maxCalls ?? MAX_LOG_CALLS));
   let truncated = false;
@@ -236,10 +238,20 @@ export async function readPayments(
     const from = t.from.toLowerCase();
     const to = t.to.toLowerCase();
     if (mine.has(from) && mine.has(to)) return;
-    const key = `${chainId}:${t.hash.toLowerCase()}:${t.logIndex}`;
+    const hash = t.hash.toLowerCase();
+    const key = `${chainId}:${hash}:${t.logIndex}`;
     if (seen.has(key)) return;
     seen.add(key);
-    rows.push({ token: token.symbol, decimals: token.decimals, direction: mine.has(from) ? 'out' : 'in', value: BigInt(t.value), at: t.timestamp });
+    const direction: 'in' | 'out' = mine.has(from) ? 'out' : 'in';
+    const txKey = `${chainId}:${hash}:${token.symbol}:${direction}`;
+    const existing = byTx.get(txKey);
+    if (existing) {
+      existing.value += BigInt(t.value);
+      return;
+    }
+    const row: PaymentRow = { token: token.symbol, decimals: token.decimals, direction, value: BigInt(t.value), at: t.timestamp };
+    byTx.set(txKey, row);
+    rows.push(row);
   };
   for (const { chainId, store, indexFromBlock, logReader, logRange } of chains) {
     const tokens = ACTIVITY_TOKENS[chainId] ?? [];
@@ -408,11 +420,12 @@ export function envPersonSources(
       return readJobs(env.WORK_DB, await hirerTag(pKey, root), await workPseudonym(pKey, root), now);
     },
 
-    async payments(root, fromS, toS) {
+    async payments(root, fromS, toS, extraAccounts) {
       const chains = recordedChains(env, opts.logReader);
       if (!chains.length) return { ok: false, reason: 'no_record' };
       try {
-        const accounts = await accountSetOf(root, successionPortOf(env));
+        const base = await accountSetOf(root, successionPortOf(env));
+        const accounts = extraAccounts?.length ? [...new Set([...base, ...extraAccounts.map((a) => a.toLowerCase())])] : base;
         const { rows, truncated, beforeRecord } = await readPayments(accounts, chains, fromS, toS, opts.budget ? { budget: opts.budget } : {});
         const uncovered = mainnetEnabled(env) ? Object.values(UNRECORDED_NAMES) : [];
         return { ok: true, rows, truncated, beforeRecord, uncovered };

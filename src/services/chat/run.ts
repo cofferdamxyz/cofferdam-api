@@ -195,6 +195,8 @@ export function parseChatRequest(body: unknown): {
   zone: string | null;
   locale: string | null;
   agentId: string | null;
+  /** Ephemeral one-time addresses the phone holds for `my_payments` in this turn only (never stored or logged). */
+  extraAccounts: string[];
 } {
   if (!body || typeof body !== 'object') throw new ChatRequestError('expected a JSON object');
   const b = body as Record<string, unknown>;
@@ -238,7 +240,12 @@ export function parseChatRequest(body: unknown): {
   // A bot's thread (workspace decision 0135 phase 2): the agent's id, never sent to a model.
   if (b.agentId != null && !(typeof b.agentId === 'string' && AGENT_ID.test(b.agentId))) throw new ChatRequestError('agentId must be an agent id');
   const agentId = typeof b.agentId === 'string' ? b.agentId : null;
-  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, zone, locale, agentId };
+  // Ephemeral one-time addresses the phone holds for `my_payments` (never stored, logged, or sent to a model).
+  if (b.extraAccounts != null && !Array.isArray(b.extraAccounts)) throw new ChatRequestError('extraAccounts must be a list');
+  const extraAccounts = Array.isArray(b.extraAccounts)
+    ? [...new Set(b.extraAccounts.filter((x): x is string => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x)).map((x) => x.toLowerCase()))].slice(0, 32)
+    : [];
+  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, zone, locale, agentId, extraAccounts };
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
