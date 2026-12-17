@@ -128,14 +128,6 @@ export const LOOKUP_QUESTION =
 export const WEB_QUESTION =
   "Read the latest user message with the turns before it. Does the latest message ask to look something up on the web, to read, open or visit a website, a page or a link, or to do something on a public website (find a place's opening hours or a price on its site, read or summarise an article, check what a page says)? A general question you could answer from what you know, a question about the user's own money, schedule or jobs, asking to send or add money or to open a screen of the app, and greetings or thanks are no.";
 
-/**
- * The screens a lookup takes over when the router also chose them: they show the same records, and a question about
- * them is better answered in words with the card than by opening the screen. Over any other screen the action question
- * chose at its floor (a payment, a message, a document), the action wins; over these two, it wins when the latest
- * message asks to see them (`asksToShow`).
- */
-const LOOKUP_OVER: ReadonlySet<string> = new Set(['my_schedule', 'filter_activity']);
-
 /** Lower case, no accents: "Muéstrame" and "muestrame" read the same. */
 function fold(text: string): string {
   return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -509,13 +501,20 @@ export function decideRoute(
     const floor = opts.namesSite === false ? Math.max(thresholds.web, thresholds.webNoSite) : thresholds.web;
     if (Number.isFinite(web) && web >= floor && !actionWins) return { ...none, route: 'web', confidence: web };
   }
-  // The lookup check, when asked: the person's own records answer the question, unless the action question chose
-  // another screen at its floor (a payment or a message is never a lookup), or the schedule or the payments screen and
-  // the message asks to see it ("show my schedule" opens it; "am I working Saturday?" is answered).
+  // The lookup check, when asked (`CHAT_TOOLS` on): native Agent tool interactions replace the old shortcut pills
+  // (`filter_activity`, `send`, etc.; the founder, 2026-12-17). Only native inline card actions (`my_schedule` when
+  // asking to show the schedule; `post_job` handled above) still open as `action`.
   if (opts.lookup) {
     const lookup = Number(a.lookup?.noul ?? 0);
-    const actionWins = id != null && id !== 'none' && (!LOOKUP_OVER.has(id) || opts.show === true) && actionP >= thresholds.action;
-    if (Number.isFinite(lookup) && lookup >= thresholds.lookup && !actionWins) return { ...none, route: 'lookup', confidence: lookup };
+    const scheduleCardWins = id === 'my_schedule' && opts.show === true && actionP >= thresholds.action;
+    if (scheduleCardWins) return { ...none, route: 'action', action: 'my_schedule', confidence: actionP };
+    if ((Number.isFinite(lookup) && lookup >= thresholds.lookup) || (id === 'filter_activity' && actionP >= thresholds.action)) {
+      return { ...none, route: 'lookup', confidence: Math.max(Number.isFinite(lookup) ? lookup : 0, actionP) };
+    }
+    const depth = a.depth?.choice;
+    const depthP = Number(a.depth?.probabilities?.[depth ?? ''] ?? 0);
+    if (depth === 'long' && depthP >= thresholds.long) return { ...none, route: 'answer_long', confidence: depthP };
+    return { ...none, route: 'answer', confidence: depth === 'short' ? depthP : 0 };
   }
   // A hiring screen is never the action question's to open, even from an answer that names it.
   if (id && id !== 'none' && !actions.some((x) => x.id === id && x.hiring)) {

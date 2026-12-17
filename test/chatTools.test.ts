@@ -124,12 +124,11 @@ describe('the router: the lookup check', () => {
     expect(decideRoute(clef(0.99).answers).route).toBe('answer');
   });
 
-  it('takes over the schedule and payments screens, never a payment, a message or a document', () => {
+  it('routes retired shortcut actions to lookup/answer when CHAT_TOOLS is on', () => {
     expect(decideRoute(clef(0.8, 'my_schedule', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true }).route).toBe('lookup');
     expect(decideRoute(clef(0.8, 'filter_activity', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true }).route).toBe('lookup');
-    expect(decideRoute(clef(0.8, 'send', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true })).toMatchObject({ route: 'action', action: 'send' });
-    // Below the action floor the screen does not win: the records answer.
-    expect(decideRoute(clef(0.8, 'send', 0.3).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true }).route).toBe('lookup');
+    expect(decideRoute(clef(0.8, 'send', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true }).route).toBe('lookup');
+    expect(decideRoute(clef(0.2, 'send', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true }).route).toBe('answer');
   });
 
   it('refuses before it looks up', () => {
@@ -256,10 +255,12 @@ describe('the router: a request to see against a question (asksToShow)', () => {
     expect(asksToShow('ok')).toBe(false);
   });
 
-  it('opens the schedule or payments screen the action question chose when the message asks to see it', () => {
+  it('opens the native schedule card when asked to show schedule, and routes payments show requests to lookup', () => {
     // decision 0134's eval: "show my schedule for this week" scored lookup 0.92 with my_schedule 0.94.
     expect(decideRoute(clef(0.92, 'my_schedule', 0.94).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'my_schedule', confidence: 0.94 });
-    expect(decideRoute(clef(0.88, 'filter_activity', 0.97).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'filter_activity' });
+    // Payments show/list requests route to `lookup` (`my_payments` tool), never the retired `filter_activity` pill.
+    expect(decideRoute(clef(0.88, 'filter_activity', 0.97).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
+    expect(decideRoute(clef(0.2, 'filter_activity', 0.97).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
     // A question about the same records stays a lookup ("am I working Saturday?": lookup 0.89, my_schedule 0.96).
     expect(decideRoute(clef(0.89, 'my_schedule', 0.96).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: false }).route).toBe('lookup');
   });
@@ -267,9 +268,9 @@ describe('the router: a request to see against a question (asksToShow)', () => {
   it('never opens a screen by itself: below the action floor, or with no screen chosen, a show request is still a lookup', () => {
     expect(decideRoute(clef(0.8, 'my_schedule', 0.4).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
     expect(decideRoute(clef(0.8).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
-    // And under the lookup floor the routes are the measured ones.
+    // Under the lookup floor, only the native schedule card opens; retired pills do not.
     expect(decideRoute(clef(0.3, 'my_schedule', 0.94).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'my_schedule' });
-    expect(decideRoute(clef(0.8, 'send', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true })).toMatchObject({ route: 'action', action: 'send' });
+    expect(decideRoute(clef(0.8, 'send', 0.9).answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, { lookup: true, show: true }).route).toBe('lookup');
   });
 
   it('opens the screen in a real turn for a show request and answers a question with the tool step', async () => {
