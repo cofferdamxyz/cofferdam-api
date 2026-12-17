@@ -78,8 +78,8 @@ import {
   ENTRY_POINT_V07,
   ENTRY_POINT_V09,
   UserOpRequestError,
-  checkUserOperationPolicy,
-  parseUserOperationBody,
+  checkUserOperationsPolicy,
+  parseUserOperationsBody,
   type PackedUserOperationWire,
   type UserOpPolicy,
 } from '../services/userOp.js';
@@ -148,6 +148,14 @@ export interface AaRouteDeps {
   submit: (
     env: Env,
     op: PackedUserOperationWire,
+    admit: () => Promise<void>,
+    lane: RelayLane,
+    defer?: (work: Promise<unknown>) => void,
+  ) => Promise<RelayOutcome>;
+  /** Optional multi-op batch submitter for `userOps[]` (1..MAX_BUNDLE_OPS in one `EntryPoint.handleOps`). */
+  submitBatch?: (
+    env: Env,
+    ops: readonly PackedUserOperationWire[],
     admit: () => Promise<void>,
     lane: RelayLane,
     defer?: (work: Promise<unknown>) => void,
@@ -309,9 +317,10 @@ async function preflightExecution(
   client: Pick<ChainClient, 'simulateBlocks'>,
   from: Hex,
   data: Hex,
-  op: PackedUserOperationWire,
+  ops: readonly PackedUserOperationWire[],
   entryPoint: Address,
 ): Promise<void> {
+  const lead = ops[0]!;
   let call;
   try {
     const [block] = await client.simulateBlocks({
@@ -320,25 +329,28 @@ async function preflightExecution(
     call = block?.calls[0];
   } catch (err) {
     const reason = simulateUnsupported(err) ? 'eth_simulateV1 unsupported' : revertReason(err);
-    logRelay('aa_preflight_unavailable', op, { reason });
+    logRelay('aa_preflight_unavailable', lead, { reason });
     throw new UserOpSubmitError('preflight_unavailable', reason);
   }
   if (!call) {
-    logRelay('aa_preflight_unavailable', op, { reason: 'no call result' });
+    logRelay('aa_preflight_unavailable', lead, { reason: 'no call result' });
     throw new UserOpSubmitError('preflight_unavailable', 'no call result');
   }
   if (call.status !== 'success') {
     // `handleOps` itself reverted here although `eth_call` passed: a state
     // change between the two reads. Nothing is sent.
     const reason = handleOpsRevert(call.data, call.error);
-    logRelay('aa_simulation_failed', op, { reason, preflight: true });
+    logRelay('aa_simulation_failed', lead, { reason, preflight: true });
     throw new UserOpSubmitError('simulation_failed', reason);
   }
-  const outcome = opOutcome((call.logs ?? []) as OutcomeLog[], entryPoint, op.sender, op.nonce);
-  if (outcome.status === 'success') return;
-  const reason = outcome.status === 'reverted' ? outcome.reason : 'not_executed';
-  logRelay('aa_execution_reverted', op, { reason });
-  throw new UserOpSubmitError('execution_reverted', reason);
+  const logs = (call.logs ?? []) as OutcomeLog[];
+  for (const op of ops) {
+    const outcome = opOutcome(logs, entryPoint, op.sender, op.nonce);
+    if (outcome.status === 'success') continue;
+    const reason = outcome.status === 'reverted' ? outcome.reason : 'not_executed';
+    logRelay('aa_execution_reverted', op, { reason });
+    throw new UserOpSubmitError('execution_reverted', reason);
+  }
 }
 
 /** The revert data of a failed `eth_call`, if the node returned any. */
@@ -433,6 +445,23 @@ export async function submitUserOperation(
   /** Work that may outlive the answer (`ExecutionContext.waitUntil`): a late receipt's gas for the budget. */
   defer: (work: Promise<unknown>) => void = () => {},
 ): Promise<RelayOutcome> {
+  return submitUserOperations(env, [op], admit, receiptWaitMs, lane, defer);
+}
+
+/**
+ * Atomic multi-op submission: pre-flights every op in `ops`, admits, submits
+ * one `EntryPoint.handleOps(ops, relayer)` transaction, and verifies every
+ * op's `UserOperationEvent` in the receipt.
+ */
+export async function submitUserOperations(
+  env: Env,
+  ops: readonly PackedUserOperationWire[],
+  admit: () => Promise<void> = async () => {},
+  receiptWaitMs: number = RECEIPT_WAIT_MS,
+  lane: RelayLane | null = sepoliaLane(env),
+  defer: (work: Promise<unknown>) => void = () => {},
+): Promise<RelayOutcome> {
+  const lead = ops[0]!;
   // Nothing was sent: the same answer the route gives for a relayer that is not configured.
   if (!lane) throw new UserOpSubmitError('preflight_unavailable', signerMissing(env, 'relayer'));
   const { rpcUrl } = lane;
@@ -444,11 +473,21 @@ export async function submitUserOperation(
     rpcUrl,
     sendRaw: (raw) => publicClient.sendRawTransaction({ serializedTransaction: raw }),
   });
-  if (lane.identityRegistry) await registryPreflight(publicClient, lane.identityRegistry, op);
+  if (lane.identityRegistry) {
+    for (const op of ops) await registryPreflight(publicClient, lane.identityRegistry, op);
+  }
   // `initCode` deploys and nothing else: EntryPoint v0.9 ignores it on a sender
   // that has code (decision 0114 rule 5), and the test lane relaxes its policy
   // for a deployment, so an existing account never sends one.
-  if (op.initCode !== '0x') {
+  const deployingSenders = new Set<string>();
+  for (const op of ops) {
+    if (op.initCode === '0x') continue;
+    const key = op.sender.toLowerCase();
+    if (deployingSenders.has(key)) {
+      logRelay('aa_init_code_on_deployed', op, {});
+      throw new UserOpSubmitError('init_code_on_deployed', 'duplicate initCode for the same sender in one bundle');
+    }
+    deployingSenders.add(key);
     let code: Hex | undefined;
     try {
       code = await publicClient.getCode({ address: op.sender });
@@ -468,35 +507,35 @@ export async function submitUserOperation(
       address: lane.entryPoint,
       abi: ENTRY_POINT_ABI,
       functionName: 'handleOps',
-      args: [[op], relayer.address],
+      args: [ops, relayer.address],
       account: relayer.address,
     }));
   } catch (err) {
     const reason = revertReason(err);
-    logRelay('aa_simulation_failed', op, { reason });
+    logRelay('aa_simulation_failed', lead, { reason });
     throw new UserOpSubmitError('simulation_failed', reason);
   }
   const data = encodeFunctionData({ abi: request.abi, functionName: request.functionName, args: request.args });
-  if (lane.opPaysL1) await l1FeePreflight(publicClient, op, data);
-  await preflightExecution(publicClient, relayer.address, data, op, lane.entryPoint);
+  if (lane.opPaysL1) await l1FeePreflight(publicClient, lead, data);
+  await preflightExecution(publicClient, relayer.address, data, ops, lane.entryPoint);
   await admit();
   // The key's daily budget (decision 0090 item 11): refused only at the hard
   // stop, set well above normal use; counted per signer and chain.
   const budget = keyBudgetOf(env, 'relayer', lane.chainId, relayer.address);
   if (!(await budget.admit())) {
-    logRelay('aa_budget_stopped', op, { chainId: lane.chainId });
+    logRelay('aa_budget_stopped', lead, { chainId: lane.chainId });
     throw new UserOpSubmitError('budget_exhausted', "the relayer's daily budget is spent; retry later");
   }
   // The mainnet test lane signs at the op's own price, so the EntryPoint's
   // repayment matches what the relayer's transaction pays for L2 gas.
-  const fees = lane.opPaysL1 ? unpackGasFees(op.gasFees) : null;
+  const fees = lane.opPaysL1 ? unpackGasFees(lead.gasFees) : null;
   let txHash: Hex;
   try {
     // A raw key signs once and resends the same bytes; a CDP account resends
     // under one idempotency key and never signs a second transaction.
     txHash = await relayer.sendTransaction(
       { to: request.address, data, ...(fees ? { maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas } : {}) },
-      { onAttemptError: (attempt, cls, reason) => logRelay('aa_send_refused', op, { attempt, class: cls, reason }) },
+      { onAttemptError: (attempt, cls, reason) => logRelay('aa_send_refused', lead, { attempt, class: cls, reason }) },
     );
   } catch (err) {
     // Refused as rate-limited on every attempt: the node took nothing, so the client may report a plain failure
@@ -520,7 +559,7 @@ export async function submitUserOperation(
   try {
     receipt = await publicClient.waitForTransactionReceipt({ hash: txHash, timeout: receiptWaitMs, pollingInterval: RECEIPT_POLL_MS });
   } catch (err) {
-    logRelay('aa_receipt_pending', op, { txHash, reason: revertReason(err) });
+    logRelay('aa_receipt_pending', lead, { txHash, reason: revertReason(err) });
     // The budget still counts its gas: read the receipt once more after the answer, within waitUntil's time.
     defer(
       publicClient
@@ -535,14 +574,18 @@ export async function submitUserOperation(
     // `handleOps` itself reverted: the op did not run in this transaction. A
     // resend after a nonce clash (`relaySend.ts`) may mean it ran in the
     // first, so its fate is not ours to call reverted.
-    logRelay('aa_handle_ops_reverted', op, { txHash });
+    logRelay('aa_handle_ops_reverted', lead, { txHash });
     return { txHash, receipt: 'unknown' };
   }
-  const outcome = opOutcome(receipt.logs as OutcomeLog[], lane.entryPoint, op.sender, op.nonce);
-  if (outcome.status === 'success') return { txHash, receipt: 'success' };
-  const reason = outcome.status === 'reverted' ? outcome.reason : 'not_executed';
-  logRelay('aa_user_op_reverted', op, { txHash, reason });
-  throw new UserOpSubmitError('user_op_reverted', reason, txHash);
+  const receiptLogs = receipt.logs as OutcomeLog[];
+  for (const op of ops) {
+    const outcome = opOutcome(receiptLogs, lane.entryPoint, op.sender, op.nonce);
+    if (outcome.status === 'success') continue;
+    const reason = outcome.status === 'reverted' ? outcome.reason : 'not_executed';
+    logRelay('aa_user_op_reverted', op, { txHash, reason });
+    throw new UserOpSubmitError('user_op_reverted', reason, txHash);
+  }
+  return { txHash, receipt: 'success' };
 }
 
 /** The answer's status per submission failure. */
@@ -589,19 +632,22 @@ export function createAaRoutes(deps: AaRouteDeps) {
     let parsed;
     let entryPoint: Address = ENTRY_POINT_V07;
     try {
-      parsed = parseUserOperationBody(body);
+      parsed = parseUserOperationsBody(body);
       if (config) {
+        if (parsed.userOps.length > 1) {
+          throw new UserOpRequestError('bad_user_op', 'the mainnet test relay accepts a single userOp only');
+        }
         // The test generation zkp-test-1 pins v0.7.
         if (parsed.entryPoint && parsed.entryPoint !== ENTRY_POINT_V07) {
           throw new UserOpRequestError('bad_entry_point', `the mainnet test relay serves EntryPoint v0.7 (${ENTRY_POINT_V07}) only`);
         }
-        checkTestRelayPolicy(parsed.userOp, config);
+        checkTestRelayPolicy(parsed.userOps[0]!, config);
       } else {
-        entryPoint = checkUserOperationPolicy(
-          parsed.userOp,
+        entryPoint = checkUserOperationsPolicy(
+          parsed.userOps,
           policyWithOneTimePaymaster(deps.policy, c.env),
           parsed.entryPoint,
-        ).entryPoint;
+        )[0]!.entryPoint;
       }
     } catch (err) {
       if (err instanceof UserOpRequestError) {
@@ -610,7 +656,7 @@ export function createAaRoutes(deps: AaRouteDeps) {
         // mismatch with the SDK shows in the logs; a body that does not parse
         // as an op has none. The Sepolia lane logs none, as before, since
         // anyone can post it an op.
-        if (parsed && config) logRelay('aa_policy_refused', parsed.userOp, { chainId, code: err.code });
+        if (parsed && config) logRelay('aa_policy_refused', parsed.userOps[0]!, { chainId, code: err.code });
         return c.json({ ok: false, error: err.code, message: err.message }, err.code === 'not_test_account' ? 403 : 400);
       }
       throw err;
@@ -643,13 +689,19 @@ export function createAaRoutes(deps: AaRouteDeps) {
       // sender's bucket goes first, so an op it refuses spends no other
       // account's share. The relay's own brake, `aa:global`, still runs first
       // on every request, this lane's included.
-      const sender = parsed.userOp.sender.toLowerCase();
+      const senders = [...new Set(parsed.userOps.map((o) => o.sender.toLowerCase()))];
       const testRl = c.env.AA_TEST_RELAY_RL ?? c.env.AA_RELAY_RL;
       const admit = async () => {
-        const over = config
-          ? (await overLimit(testRl, `aa-test:${sender}`)) || (await overLimit(testRl, TEST_GLOBAL_KEY))
-          : await overLimit(c.env.AA_RELAY_RL, `aa:${sender}`);
-        if (over) throw new UserOpSubmitError('rate_limited', 'too many ops for this account; retry shortly');
+        if (config) {
+          const over = (await overLimit(testRl, `aa-test:${senders[0]!}`)) || (await overLimit(testRl, TEST_GLOBAL_KEY));
+          if (over) throw new UserOpSubmitError('rate_limited', 'too many ops for this account; retry shortly');
+          return;
+        }
+        for (const sender of senders) {
+          if (await overLimit(c.env.AA_RELAY_RL, `aa:${sender}`)) {
+            throw new UserOpSubmitError('rate_limited', 'too many ops for this account; retry shortly');
+          }
+        }
       };
       const defer = (work: Promise<unknown>) => {
         try {
@@ -658,7 +710,12 @@ export function createAaRoutes(deps: AaRouteDeps) {
           // No execution context (the tests): the work runs unawaited.
         }
       };
-      const { txHash, receipt } = await deps.submit(c.env, parsed.userOp, admit, lane, defer);
+      const { txHash, receipt } =
+        parsed.userOps.length === 1
+          ? await deps.submit(c.env, parsed.userOps[0]!, admit, lane, defer)
+          : deps.submitBatch
+            ? await deps.submitBatch(c.env, parsed.userOps, admit, lane, defer)
+            : await submitUserOperations(c.env, parsed.userOps, admit, RECEIPT_WAIT_MS, lane, defer);
       return c.json({ ok: true, txHash, entryPoint: lane.entryPoint, chainId: lane.chainId, receipt }, 202);
     } catch (err) {
       if (err instanceof UserOpSubmitError) {
@@ -706,4 +763,5 @@ export function policyWithOneTimePaymaster(
 export const aaRoutes = createAaRoutes({
   policy: { ...DEFAULT_USER_OP_POLICY, generations: SEPOLIA_GENERATIONS },
   submit: (env, op, admit, lane, defer) => submitUserOperation(env, op, admit, RECEIPT_WAIT_MS, lane, defer),
+  submitBatch: (env, ops, admit, lane, defer) => submitUserOperations(env, ops, admit, RECEIPT_WAIT_MS, lane, defer),
 });

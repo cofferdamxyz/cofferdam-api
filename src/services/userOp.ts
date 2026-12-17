@@ -152,6 +152,25 @@ function addressField(v: unknown, name: string): Address {
   return getAddress(v);
 }
 
+/** Maximum UserOperations accepted in one atomic `handleOps` bundle (e.g. `A -> F`, `B -> F`, `F -> target`). */
+export const MAX_BUNDLE_OPS = 8;
+
+function parseOneUserOp(op: unknown): PackedUserOperationWire {
+  if (!op || typeof op !== 'object') throw new UserOpRequestError('bad_user_op', 'userOp must be an object');
+  const o = op as Record<string, unknown>;
+  return {
+    sender: addressField(o.sender, 'sender'),
+    nonce: bigintField(o.nonce, 'nonce'),
+    initCode: hexField(o.initCode, 'initCode'),
+    callData: hexField(o.callData, 'callData'),
+    accountGasLimits: hexField(o.accountGasLimits, 'accountGasLimits', 32),
+    preVerificationGas: bigintField(o.preVerificationGas, 'preVerificationGas'),
+    gasFees: hexField(o.gasFees, 'gasFees', 32),
+    paymasterAndData: hexField(o.paymasterAndData, 'paymasterAndData'),
+    signature: hexField(o.signature, 'signature'),
+  };
+}
+
 /**
  * Parse `{ entryPoint?, userOp }`. `entryPoint` is null when the body names
  * none: the policy then takes the generation whose paymaster the op names.
@@ -162,23 +181,36 @@ export function parseUserOperationBody(body: unknown): { entryPoint: Address | n
   if (!body || typeof body !== 'object') throw new UserOpRequestError('bad_user_op', 'body must be a JSON object');
   const b = body as Record<string, unknown>;
   const entryPoint = b.entryPoint === undefined ? null : addressField(b.entryPoint, 'entryPoint');
-  const op = b.userOp;
-  if (!op || typeof op !== 'object') throw new UserOpRequestError('bad_user_op', 'userOp must be an object');
-  const o = op as Record<string, unknown>;
-  return {
-    entryPoint,
-    userOp: {
-      sender: addressField(o.sender, 'sender'),
-      nonce: bigintField(o.nonce, 'nonce'),
-      initCode: hexField(o.initCode, 'initCode'),
-      callData: hexField(o.callData, 'callData'),
-      accountGasLimits: hexField(o.accountGasLimits, 'accountGasLimits', 32),
-      preVerificationGas: bigintField(o.preVerificationGas, 'preVerificationGas'),
-      gasFees: hexField(o.gasFees, 'gasFees', 32),
-      paymasterAndData: hexField(o.paymasterAndData, 'paymasterAndData'),
-      signature: hexField(o.signature, 'signature'),
-    },
-  };
+  return { entryPoint, userOp: parseOneUserOp(b.userOp) };
+}
+
+/**
+ * Parse either `{ entryPoint?, userOp }` (single op) or
+ * `{ entryPoint?, userOps: PackedUserOperation[] }` (1..MAX_BUNDLE_OPS ops
+ * submitted atomically in one `EntryPoint.handleOps` call).
+ */
+export function parseUserOperationsBody(body: unknown): {
+  entryPoint: Address | null;
+  userOps: PackedUserOperationWire[];
+} {
+  if (!body || typeof body !== 'object') throw new UserOpRequestError('bad_user_op', 'body must be a JSON object');
+  const b = body as Record<string, unknown>;
+  const entryPoint = b.entryPoint === undefined ? null : addressField(b.entryPoint, 'entryPoint');
+  const hasSingle = b.userOp !== undefined;
+  const hasBatch = b.userOps !== undefined;
+  if (hasSingle && hasBatch) {
+    throw new UserOpRequestError('bad_user_op', 'provide either userOp or userOps, not both');
+  }
+  if (hasBatch) {
+    if (!Array.isArray(b.userOps) || b.userOps.length === 0) {
+      throw new UserOpRequestError('bad_user_op', 'userOps must be a non-empty array');
+    }
+    if (b.userOps.length > MAX_BUNDLE_OPS) {
+      throw new UserOpRequestError('bad_user_op', `userOps may contain at most ${MAX_BUNDLE_OPS} operations`);
+    }
+    return { entryPoint, userOps: b.userOps.map(parseOneUserOp) };
+  }
+  return { entryPoint, userOps: [parseOneUserOp(b.userOp)] };
 }
 
 /** v0.7 (and v0.9) pack two uint128 into a bytes32: high half first. */
@@ -244,4 +276,24 @@ export function checkUserOperationPolicy(op: PackedUserOperationWire, policy: Us
     (verificationGasLimit + callGasLimit + op.preVerificationGas + pm.verificationGasLimit + pm.postOpGasLimit) * maxFeePerGas;
   if (prefund > policy.maxPrefund) throw new UserOpRequestError('prefund_too_high', 'the op would prefund more than the per-op cap');
   return generation;
+}
+
+/**
+ * Check policy for every op in a bundle and require all ops to share one
+ * EntryPoint so they can execute atomically in a single `handleOps` call.
+ */
+export function checkUserOperationsPolicy(
+  ops: readonly PackedUserOperationWire[],
+  policy: UserOpPolicy,
+  entryPoint: Address | null,
+): RelayGeneration[] {
+  if (ops.length === 0) throw new UserOpRequestError('bad_user_op', 'userOps must be a non-empty array');
+  const generations = ops.map((op) => checkUserOperationPolicy(op, policy, entryPoint));
+  const sharedEntryPoint = getAddress(generations[0]!.entryPoint);
+  for (const g of generations) {
+    if (getAddress(g.entryPoint) !== sharedEntryPoint) {
+      throw new UserOpRequestError('bad_entry_point', 'every op in a bundle must target the same EntryPoint');
+    }
+  }
+  return generations;
 }

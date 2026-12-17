@@ -13,8 +13,11 @@ import {
   DEFAULT_USER_OP_POLICY,
   ENTRY_POINT_V07,
   ENTRY_POINT_V09,
+  MAX_BUNDLE_OPS,
   checkUserOperationPolicy,
+  checkUserOperationsPolicy,
   parseUserOperationBody,
+  parseUserOperationsBody,
   unpackGasFees,
   unpackGasLimits,
   unpackPaymasterAndData,
@@ -216,5 +219,41 @@ describe('POST /v1/aa/user-operation', () => {
     }).userOp;
     expect(checkUserOperationPolicy(op, extended, ENTRY_POINT_V09).id).toBe('base-sepolia-one-time');
     expect(() => checkUserOperationPolicy(op, policy, ENTRY_POINT_V09)).toThrow(/paymaster/);
+  });
+
+  it('parses and relays atomic multi-op userOps[] bundles (A -> F, B -> F, F -> target)', async () => {
+    const opA = wireOp({ paymasterAndData: pmData(PAYMASTER_09), nonce: '0' });
+    const opB = wireOp({ paymasterAndData: pmData(PAYMASTER_09), sender: '0x00000000000000000000000000000000000000b2', nonce: '0' });
+    const opF = wireOp({ paymasterAndData: pmData(PAYMASTER_09), sender: '0x00000000000000000000000000000000000000f3', nonce: '0' });
+
+    const parsed = parseUserOperationsBody({ entryPoint: ENTRY_POINT_V09, userOps: [opA, opB, opF] });
+    expect(parsed.userOps).toHaveLength(3);
+    expect(checkUserOperationsPolicy(parsed.userOps, policy, parsed.entryPoint).every((g) => g.entryPoint === ENTRY_POINT_V09)).toBe(true);
+
+    // Refuses empty, over-cap, mixed userOp+userOps, and mixed EntryPoints.
+    expect(() => parseUserOperationsBody({ userOps: [] })).toThrow(/non-empty/);
+    expect(() => parseUserOperationsBody({ userOps: Array.from({ length: MAX_BUNDLE_OPS + 1 }, () => opA) })).toThrow(/at most/);
+    expect(() => parseUserOperationsBody({ userOp: opA, userOps: [opA] })).toThrow(/not both/);
+    const mixed = parseUserOperationsBody({ userOps: [opA, wireOp({ paymasterAndData: pmData(PAYMASTER) })] });
+    expect(() => checkUserOperationsPolicy(mixed.userOps, policy, null)).toThrow(/same EntryPoint/);
+
+    let receivedCount = 0;
+    const h = new Hono();
+    h.route(
+      '/v1/aa',
+      createAaRoutes({
+        policy,
+        submit: (async () => sentOk) as never,
+        submitBatch: (async (_e, ops, admit) => {
+          await admit();
+          receivedCount = ops.length;
+          return sentOk;
+        }) as never,
+      }),
+    );
+    const res = await post(h, { entryPoint: ENTRY_POINT_V09, userOps: [opA, opB, opF] });
+    expect(res.status).toBe(202);
+    expect(receivedCount).toBe(3);
+    expect(await res.json()).toMatchObject({ ok: true, txHash: '0xbeef', entryPoint: ENTRY_POINT_V09, receipt: 'success' });
   });
 });
