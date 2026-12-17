@@ -32,7 +32,7 @@ describe('progress steps (the founder, 2026-12-15, after OpenBot)', () => {
   it('a run tells its tool calls and browser actions, an action without a URL keeping the last host', async () => {
     const steps: RunStep[] = [];
     await steppedRunTools(tools, (s) => steps.push(s)).call('my_jobs', {});
-    const browse = steppedBrowse({ step: async () => ({ ok: true }) }, (s) => steps.push(s));
+    const browse = steppedBrowse({ step: async (_args: unknown) => ({ ok: true }) }, (s) => steps.push(s));
     await browse.step({ action: 'open', url: 'https://news.ycombinator.com/newest' });
     await browse.step({ action: 'click', ref: 'e12' });
     expect(steps).toEqual([

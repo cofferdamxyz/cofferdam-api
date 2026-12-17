@@ -115,9 +115,9 @@
     dotenv "16.3.1"
     undici "7.30.2"
 
-"@cofferdam/tools@github:cofferdamxyz/cofferdam-tools#9f70ad820b5ec71c2d4d595855af668923fd45db":
+"@cofferdam/tools@github:cofferdamxyz/cofferdam-tools#17375b16d13bf29973a06b8cf11346508acf86c3":
   version "1.0.0"
-  resolved "https://codeload.github.com/cofferdamxyz/cofferdam-tools/tar.gz/9f70ad820b5ec71c2d4d595855af668923fd45db"
+  resolved "https://codeload.github.com/cofferdamxyz/cofferdam-tools/tar.gz/17375b16d13bf29973a06b8cf11346508acf86c3"
 
 "@cspotcode/source-map-support@0.8.1":
   version "0.8.1"

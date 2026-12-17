@@ -244,7 +244,7 @@ describe('POST /v1/aa/user-operation', () => {
       createAaRoutes({
         policy,
         submit: (async () => sentOk) as never,
-        submitBatch: (async (_e, ops, admit) => {
+        submitBatch: (async (_e: unknown, ops: readonly unknown[], admit: () => Promise<void>) => {
           await admit();
           receivedCount = ops.length;
           return sentOk;
