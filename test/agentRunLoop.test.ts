@@ -301,16 +301,16 @@ describe('reserving step by step', () => {
   const step = estimateStepMicroUsd(MODEL)!;
 
   it('holds one step first, then raises the hold to what was spent plus the next step, never counting itself twice', async () => {
-    expect(step).toBe(3_000 * 0.3 + AGENT_MAX_TOKENS * 1.2);
+    expect(step).toBe(AGENT_STEP_INPUT_TOKENS * 0.3 + AGENT_MAX_TOKENS * 1.2);
     const usage = new MemoryUsage();
     const hold = memoryHold();
     const m = meterFor(usage, hold, 10_000, 1_000_000);
     expect(await m.reserve('r1', MODEL, 3)).toEqual({ ok: true });
     expect(heldMicroUsd(hold.sql, 'account')).toBe(step);
     // 780 spent and a 3,000-token step: 780 + 2,340, though the old hold plus the new would pass 10,000 only later.
-    expect(await m.reserveStep('r1', MODEL, 780, 3_000)).toEqual({ ok: true });
+    expect(await m.reserveStep('r1', MODEL, 780, AGENT_STEP_INPUT_TOKENS)).toEqual({ ok: true });
     expect(heldMicroUsd(hold.sql, 'account')).toBe(780 + step);
-    expect(await m.reserveStep('r1', MODEL, 2_000, 3_000)).toEqual({ ok: true });
+    expect(await m.reserveStep('r1', MODEL, 2_000, AGENT_STEP_INPUT_TOKENS)).toEqual({ ok: true });
     expect(heldMicroUsd(hold.sql, 'account')).toBe(2_000 + step);
     // A step past the allowance is refused, and both hubs keep the hold they had.
     expect(await m.reserveStep('r1', MODEL, 9_000, 3_000)).toMatchObject({ ok: false, status: 429, error: 'fair_use_cap' });

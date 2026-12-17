@@ -71,7 +71,7 @@ export const AGENT_MAX_TOKENS = 1_200;
  * tool list with `finish` (about 1,100 for today's five reads) and the longest instruction (2,000 characters, at most
  * about 700). Later steps reserve from what they actually send (`estimateInputTokens`).
  */
-export const AGENT_STEP_INPUT_TOKENS = 3_000;
+export const AGENT_STEP_INPUT_TOKENS = 3_200;
 /** Tool calls one step may make; the rest are refused. */
 export const MAX_CALLS_PER_STEP = 4;
 /**

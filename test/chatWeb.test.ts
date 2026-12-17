@@ -173,7 +173,7 @@ describe('the router: the web check', () => {
     expect(decide(clef({ web: 0.9, harmful: 0.9 }).answers, { web: true }).route).toBe('refuse');
     expect(decide(clef({ web: 0.9, hire: 0.9 }).answers, { web: true, hireFloor: 0.5 })).toMatchObject({ route: 'action', action: 'post_job' });
     expect(decide(clef({ web: 0.9, action: 'send', actionP: 0.8 }).answers, { web: true })).toMatchObject({ route: 'action', action: 'send' });
-    expect(decide(clef({ web: 0.9, action: 'my_schedule', actionP: 0.8 }).answers, { web: true, lookup: true }).route).toBe('action');
+    expect(decide(clef({ web: 0.9, action: 'my_schedule', actionP: 0.8 }).answers, { web: true, lookup: true, show: true }).route).toBe('action');
     // Under its floor the screen is no match for a web request.
     expect(decide(clef({ web: 0.9, action: 'send', actionP: 0.3 }).answers, { web: true }).route).toBe('web');
   });
