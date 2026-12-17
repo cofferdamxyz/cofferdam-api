@@ -28,7 +28,7 @@
     "@cloudflare/blindrsa-ts": "0.4.5",
     "@cloudflare/privacypass-ts": "0.9.0",
     "@cloudflare/puppeteer": "2.0.1",
-    "@cofferdam/tools": "github:cofferdamxyz/cofferdam-tools#9f70ad820b5ec71c2d4d595855af668923fd45db",
+    "@cofferdam/tools": "github:cofferdamxyz/cofferdam-tools#17375b16d13bf29973a06b8cf11346508acf86c3",
     "@noble/curves": "1.9.7",
     "h3-js": "4.5.0",
     "hono": "4.13.14",
