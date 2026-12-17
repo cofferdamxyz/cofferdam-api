@@ -171,6 +171,7 @@
     // EXPO_PUBLIC_ONE_TIME_FACTORY and EXPO_PUBLIC_ONE_TIME_INIT_CODE_HASH in cofferdam-app.
     "ONE_TIME_FACTORY": "0x19d57AF6Dc6CBc833EBBc58a06Cc4DCBBF84F945",
     "ONE_TIME_INIT_CODE_HASH": "0x6c5c14033878ecc4196fb66503183ed598c4ee201a4f608be9a2460fe7a42c82",
+    "ONE_TIME_PAYMASTER_ADDRESS": "0xd23c25Ee317dB522a572Db423E2AC76c70585C9a",
     // First block the webhook-fed activity store is complete from (decision
     // 0032). The head block read right after both CDP subscriptions (MockUSDC
     // 7bb4899b-a0ab-4848-bd09-f86935c1c813, pBRL 7b025699-22f1-4b38-8507-ce9344229420)

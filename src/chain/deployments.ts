@@ -307,6 +307,16 @@ export const SEPOLIA_DEPLOYMENTS = {
   CofferdamOneTimeAccountImplementation: {
     address: '0x8b74E9869F9d79dED9f6c86979D1BD9fCfEC8cB1',
   },
+  /**
+   * `CofferdamRelayPaymaster` instance sponsoring `CofferdamOneTimeAccount` clones (`CLONE_RUNTIME_CODE_HASH`,
+   * 45 bytes, `maskOffsets = []`), deployed 2026-12-16 at block 72773133; owned by the test Safe, relayer
+   * `0x8b5A…4176`, 0.002 ETH max per op, funded with 0.02 ETH on EntryPoint v0.9.
+   */
+  CofferdamOneTimeRelayPaymaster: {
+    address: '0xd23c25Ee317dB522a572Db423E2AC76c70585C9a',
+    txHash: '0x8870be3aebe3d1622a8124133d5ecaf3cdf294c677ee37c36dc7bbd7b0b995df',
+    deployer: '0x2c8A01e971d7C51B3B78f9F08c57c45584D96AB2',
+  },
 } as const satisfies Record<string, ContractDeployment>;
 
 export type ContractName = keyof typeof SEPOLIA_DEPLOYMENTS;
