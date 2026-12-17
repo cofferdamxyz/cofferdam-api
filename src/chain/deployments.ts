@@ -290,6 +290,23 @@ export const SEPOLIA_DEPLOYMENTS = {
   CofferdamSafe: {
     address: '0x48fDe2B5aF92BF4BE2Cc82DE71e7a87774CFF735',
   },
+  /**
+   * One-time account factory (workspace decisions 0059, 0063, 0083 rule 4, 0086 rule 5, 0139), deployed 2026-12-16
+   * at block 72738892 pinned to EntryPoint v0.9. Mirrors `deployments/baseSepolia.json`; `ONE_TIME_FACTORY` and
+   * `ONE_TIME_INIT_CODE_HASH` in `wrangler.jsonc` must match this address and its `INIT_CODE_HASH`.
+   */
+  CofferdamOneTimeAccountFactory: {
+    address: '0x19d57AF6Dc6CBc833EBBc58a06Cc4DCBBF84F945',
+    txHash: '0x6114e5350bcac728821fe567a8a2dacddea22c5fa31354bf092dd30cc90617ba',
+    deployer: '0x2c8A01e971d7C51B3B78f9F08c57c45584D96AB2',
+    accountCodes: [
+      { hash: '0xcf01a6cafd74eddf9c4bfd9e0e0316f70a2c0e565f406791752e3f3405305733', size: 45, maskOffsets: [] },
+    ],
+  },
+  /** Immutable `CofferdamOneTimeAccount` implementation contract every clone from the factory delegates to. */
+  CofferdamOneTimeAccountImplementation: {
+    address: '0x8b74E9869F9d79dED9f6c86979D1BD9fCfEC8cB1',
+  },
 } as const satisfies Record<string, ContractDeployment>;
 
 export type ContractName = keyof typeof SEPOLIA_DEPLOYMENTS;

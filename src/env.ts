@@ -844,6 +844,8 @@ export interface Env {
    */
   ONE_TIME_FACTORY?: string;
   ONE_TIME_INIT_CODE_HASH?: string;
+  /** Optional `CofferdamRelayPaymaster` sponsoring `CofferdamOneTimeAccount` clones (`CLONE_RUNTIME_CODE_HASH`). */
+  ONE_TIME_PAYMASTER_ADDRESS?: string;
   /** The authenticated handle routes' per-account bucket (`handles-acct:<account>`), counted after the gate. */
   HANDLES_ACCOUNT_RL?: RateLimit;
 

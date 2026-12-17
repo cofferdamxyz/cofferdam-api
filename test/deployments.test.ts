@@ -16,6 +16,11 @@ describe('the Base Sepolia deployments table', () => {
     expect(anchor).toBe(SEPOLIA_DEPLOYMENTS.CofferdamHandleAnchor.address);
   });
 
+  it("holds the one-time account factory wrangler.jsonc's ONE_TIME_FACTORY names", () => {
+    const factory = /"ONE_TIME_FACTORY":\s*"(0x[0-9a-fA-F]{40})"/.exec(readFileSync(WRANGLER, 'utf8'))?.[1];
+    expect(factory).toBe(SEPOLIA_DEPLOYMENTS.CofferdamOneTimeAccountFactory.address);
+  });
+
   it.skipIf(!existsSync(BASE_SEPOLIA_JSON))('mirrors every address in base-contracts deployments/baseSepolia.json', () => {
     const json = JSON.parse(readFileSync(BASE_SEPOLIA_JSON, 'utf8')) as Record<string, { address: string }>;
     const ours = new Set(Object.values(SEPOLIA_DEPLOYMENTS).map((d) => d.address.toLowerCase()));

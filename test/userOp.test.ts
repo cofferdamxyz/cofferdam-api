@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { encodePacked, type Address, type Hex } from 'viem';
 
 import type { Env } from '../src/env.js';
-import { UserOpSubmitError, createAaRoutes } from '../src/routes/aa.js';
+import { UserOpSubmitError, createAaRoutes, policyWithOneTimePaymaster } from '../src/routes/aa.js';
 import {
   DEFAULT_USER_OP_POLICY,
   ENTRY_POINT_V07,
@@ -201,5 +201,20 @@ describe('POST /v1/aa/user-operation', () => {
     const pending = await post(app(async () => ({ txHash: '0xbeef' as Hex, receipt: 'pending' as const })), { userOp: wireOp() });
     expect(pending.status).toBe(202);
     expect(await pending.json()).toMatchObject({ ok: true, txHash: '0xbeef', receipt: 'pending' });
+  });
+
+  it('appends the one-time account generation only when ONE_TIME_PAYMASTER_ADDRESS is configured', () => {
+    expect(policyWithOneTimePaymaster(policy, {})).toBe(policy);
+    const otFactory: Address = '0x19d57AF6Dc6CBc833EBBc58a06Cc4DCBBF84F945';
+    const otPaymaster: Address = '0x00000000000000000000000000000000000009b1';
+    const extended = policyWithOneTimePaymaster(policy, {
+      ONE_TIME_FACTORY: otFactory,
+      ONE_TIME_PAYMASTER_ADDRESS: otPaymaster,
+    });
+    const op = parseUserOperationBody({
+      userOp: wireOp({ paymasterAndData: pmData(otPaymaster), initCode: otFactory + 'ab'.repeat(36) }),
+    }).userOp;
+    expect(checkUserOperationPolicy(op, extended, ENTRY_POINT_V09).id).toBe('base-sepolia-one-time');
+    expect(() => checkUserOperationPolicy(op, policy, ENTRY_POINT_V09)).toThrow(/paymaster/);
   });
 });

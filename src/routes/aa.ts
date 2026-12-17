@@ -59,6 +59,8 @@ import {
   ContractFunctionRevertedError,
   decodeErrorResult,
   encodeFunctionData,
+  getAddress,
+  isAddress,
   type Address,
   type Chain,
   type Hex,
@@ -67,13 +69,14 @@ import { base, baseSepolia } from 'viem/chains';
 
 import { getBaseClient, getBaseSepoliaClient, type ChainClient } from '../chain/client.js';
 import { DEFAULT_BASE_SEPOLIA_RPC_URL, chainRpcUrl } from '../chain/chains.js';
-import { BASE_MAINNET_CHAIN_ID, BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
+import { BASE_MAINNET_CHAIN_ID, BASE_SEPOLIA_CHAIN_ID, SEPOLIA_DEPLOYMENTS } from '../chain/deployments.js';
 import { SEPOLIA_GENERATIONS } from '../chain/generations.js';
 import type { Env } from '../env.js';
 import {
   DEFAULT_USER_OP_POLICY,
   ENTRY_POINT_ABI,
   ENTRY_POINT_V07,
+  ENTRY_POINT_V09,
   UserOpRequestError,
   checkUserOperationPolicy,
   parseUserOperationBody,
@@ -594,7 +597,11 @@ export function createAaRoutes(deps: AaRouteDeps) {
         }
         checkTestRelayPolicy(parsed.userOp, config);
       } else {
-        entryPoint = checkUserOperationPolicy(parsed.userOp, deps.policy, parsed.entryPoint).entryPoint;
+        entryPoint = checkUserOperationPolicy(
+          parsed.userOp,
+          policyWithOneTimePaymaster(deps.policy, c.env),
+          parsed.entryPoint,
+        ).entryPoint;
       }
     } catch (err) {
       if (err instanceof UserOpRequestError) {
@@ -666,6 +673,34 @@ export function createAaRoutes(deps: AaRouteDeps) {
   });
 
   return routes;
+}
+
+/**
+ * Appends the `CofferdamOneTimeAccountFactory` relay generation when
+ * `ONE_TIME_PAYMASTER_ADDRESS` is configured on the plane.
+ */
+export function policyWithOneTimePaymaster(
+  base: UserOpPolicy,
+  env: Pick<Env, 'ONE_TIME_FACTORY' | 'ONE_TIME_PAYMASTER_ADDRESS'>,
+): UserOpPolicy {
+  const paymaster = env.ONE_TIME_PAYMASTER_ADDRESS?.trim();
+  if (!paymaster || !isAddress(paymaster)) return base;
+  const rawFactory = env.ONE_TIME_FACTORY?.trim();
+  const factory =
+    rawFactory && isAddress(rawFactory)
+      ? getAddress(rawFactory)
+      : SEPOLIA_DEPLOYMENTS.CofferdamOneTimeAccountFactory.address;
+  const pm = getAddress(paymaster);
+  if (base.generations.some((g) => getAddress(g.paymaster) === pm && getAddress(g.factory) === factory)) {
+    return base;
+  }
+  return {
+    ...base,
+    generations: [
+      ...base.generations,
+      { id: 'base-sepolia-one-time', entryPoint: ENTRY_POINT_V09, factory, paymaster: pm },
+    ],
+  };
 }
 
 export const aaRoutes = createAaRoutes({
