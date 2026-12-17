@@ -27,6 +27,7 @@ import {
   TRUNCATED_NOTE,
   type MyPayments,
   type PaymentDirection,
+  type PaymentItem,
   type TokenTotal,
 } from '@cofferdam/tools/catalogue/myPayments';
 import { periodWindow, zoneOr, type PaymentPeriod, type PaymentRow } from '@cofferdam/tools/time';
@@ -34,6 +35,38 @@ import { periodWindow, zoneOr, type PaymentPeriod, type PaymentRow } from '@coff
 import type { ToolRunner } from '../types.js';
 import { formatUnits, personSourcesOf } from './personSources.js';
 import { withPlainZone } from './plainZone.js';
+
+/** Most individual payment items returned alongside totals (newest first). */
+export const MAX_PAYMENT_ITEMS = 20;
+
+/** Format a unix timestamp (seconds) as `YYYY-MM-DD HH:mm` in the person's local zone. */
+function formatLocalAt(atSeconds: number, zone: string): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: zone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(atSeconds * 1000));
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '00';
+  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+}
+
+/** Reduced per-payment items (newest first, capped): direction, amount, token, and local time only. */
+export function paymentItems(rows: readonly PaymentRow[], direction: PaymentDirection, zone: string): PaymentItem[] {
+  return [...rows]
+    .filter((r) => direction === 'both' || r.direction === direction)
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_PAYMENT_ITEMS)
+    .map((r) => ({
+      direction: r.direction,
+      amount: formatUnits(r.value, r.decimals),
+      token: r.token,
+      at: formatLocalAt(r.at, zone),
+    }));
+}
 
 /** Totals per token, in first-seen order, as whole-unit decimal strings. */
 export function totals(rows: readonly PaymentRow[], direction: 'in' | 'out'): { totals: TokenTotal[]; count: number } {
@@ -67,6 +100,7 @@ export const runMyPayments: ToolRunner<{ period: PaymentPeriod; direction?: Paym
   }
   const inn = totals(read.rows, 'in');
   const out = totals(read.rows, 'out');
+  const items = paymentItems(read.rows, direction, zone);
   const notes = [
     ...(read.truncated ? [TRUNCATED_NOTE] : []),
     ...(read.beforeRecord ? [BEFORE_RECORD_NOTE] : []),
@@ -78,6 +112,7 @@ export const runMyPayments: ToolRunner<{ period: PaymentPeriod; direction?: Paym
     sent: direction === 'in' ? [] : out.totals,
     countIn: direction === 'out' ? null : inn.count,
     countOut: direction === 'in' ? null : out.count,
+    ...(items.length ? { items } : {}),
     ...(notes.length ? { note: notes.join(' ') } : {}),
   };
   return { ok: true, value, text: withPlainZone(paymentsText(value, direction), zone) };

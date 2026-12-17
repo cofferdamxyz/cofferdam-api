@@ -74,7 +74,7 @@ export function chatTools(env: Env, deps: ToolDeps, session: () => ToolSession, 
 export const LOOKUP_RULES = [
   "This question is about the user's own records. Read them with the tools you were given before you answer, and call the reads you need together in one step.",
   'Answer only from what the tools returned: never invent a figure, a shift, a job or a person. If a read gave nothing, say so plainly; if it failed, say you could not check it right now.',
-  'You never see addresses, transaction hashes, counterparties or single transactions; money comes as totals the plane computed. Never ask for them.',
+  'You never see addresses, transaction hashes or counterparties; money comes as totals and per-payment amounts and local times the plane computed. When answering about payments, list each payment with its amount and time when helpful. Never ask for addresses or hashes.',
   'The tools only read; none of them changes anything. When the user wants something done, say which screen of the app does it.',
   'When a read returns a card, the app shows it under your answer: give the answer in a few sentences rather than repeating every row.',
 ].join(' ');

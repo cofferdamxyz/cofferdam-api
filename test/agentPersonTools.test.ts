@@ -241,6 +241,11 @@ describe('my_payments', () => {
       sent: [],
       countIn: 3,
       countOut: null,
+      items: [
+        { direction: 'in', amount: '5', token: 'pBRL', at: '2026-12-16 10:00' },
+        { direction: 'in', amount: '30.5', token: 'USDC', at: '2026-12-16 09:00' },
+        { direction: 'in', amount: '120', token: 'USDC', at: '2026-12-15 09:00' },
+      ],
     });
     expect(r.content[0]!.text).toContain('Received: 150.5 USDC, 5 pBRL (3 payments)');
     expectClean(r);
@@ -817,7 +822,13 @@ describe('my_payments with one-time addresses and atomic bundle collapsing', () 
       sent: [{ token: 'USDC', total: '75' }],
       countIn: 2,
       countOut: 1,
+      items: [
+        { direction: 'out', amount: '75', token: 'USDC' },
+        { direction: 'in', amount: '50', token: 'USDC' },
+        { direction: 'in', amount: '50', token: 'USDC' },
+      ],
     });
+    expect(r.content.map((c) => c.text).join('\n')).toContain('Sent 75 USDC');
     expectClean(r);
   });
 });
