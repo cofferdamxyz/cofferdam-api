@@ -9,7 +9,7 @@ const MAC_LANES = ['src/routes/chat.ts', 'src/services/chat/**', 'src/services/i
 
 export default tseslint.config(
   // `.claude/**`: the session worktrees, full checkouts inside this one on the Mac.
-  { ignores: ['node_modules/**', '**/.wrangler/**', 'dist/**', '.claude/**'] },
+  { ignores: ['node_modules/**', '**/.wrangler/**', '**/.cloudflare/**', 'dist/**', '.claude/**'] },
   js.configs.recommended,
   tseslint.configs.recommendedTypeChecked,
   {

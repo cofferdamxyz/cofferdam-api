@@ -682,11 +682,10 @@ describe('the identity key', () => {
   });
 });
 
-describe('wrangler.jsonc', () => {
+describe('cloudflare.config.ts', () => {
   it('carries the W-9 var beside ENVIRONMENT "staging" only, and the uniqueness flag nowhere', () => {
-    // Whole-line comments only: no value in the file spans lines.
-    const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-    const vars = [...config.matchAll(/"(ENVIRONMENT|KYC_[A-Z_]+)":\s*"([^"]*)"/g)].map((m) => [m[1], m[2]]);
+    const config = readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    const vars = [...config.matchAll(/\b(ENVIRONMENT|KYC_[A-Z_]+):\s*bindings\.text\(\s*"([^"]*)"\s*,?\s*\)/g)].map((m) => [m[1], m[2]]);
     const value = (name: string) => vars.filter(([k]) => k === name).map(([, v]) => v);
     expect(value('ENVIRONMENT')).toHaveLength(1);
     if (value('KYC_CDP_TAX_ATTESTATION').some((v) => v !== 'false')) expect(value('ENVIRONMENT')).toEqual(['staging']);

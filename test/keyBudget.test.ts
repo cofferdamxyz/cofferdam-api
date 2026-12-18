@@ -110,10 +110,9 @@ describe('the limits from KEY_BUDGETS', () => {
     expect(budgetLimitsOf({}, 'relayer')).toBeNull();
   });
 
-  it('keeps every limit wrangler.jsonc sets: a malformed one is dropped without a word', () => {
-    // Whole-line comments only: no value in the file spans lines.
-    const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-    const values = [...config.matchAll(/"KEY_BUDGETS":\s*("(?:[^"\\]|\\.)*")/g)].map((m) => JSON.parse(m[1]!) as string);
+  it('keeps every limit cloudflare.config.ts sets: a malformed one is dropped without a word', () => {
+    const config = readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    const values = [...config.matchAll(/\bKEY_BUDGETS:\s*bindings\.text\(\s*("(?:[^"\\]|\\.)*")\s*,?\s*\)/g)].map((m) => JSON.parse(m[1]!) as string);
     expect(values).toHaveLength(1);
     const set = JSON.parse(values[0]!) as Record<string, BudgetLimitsWire>;
     expect(Object.keys(set).sort()).toEqual(['escrowCreator', 'registrar', 'relayer']);

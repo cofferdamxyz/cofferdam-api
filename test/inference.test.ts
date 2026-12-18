@@ -158,20 +158,25 @@ describe('createInference', () => {
 });
 
 describe("the v2 generation's pin (workspace decision 0068)", () => {
-  it("names one model in wrangler.jsonc's var and the seam's default, the LiteRT-LM file the v2 indexes hold, at 768", () => {
-    const text = readFileSync(join(__dirname, '..', 'wrangler.jsonc'), 'utf8')
+  it("names one model in cloudflare.config.ts's var and the seam's default, the LiteRT-LM file the v2 indexes hold, at 768", () => {
+    const text = readFileSync(join(__dirname, '..', 'cloudflare.config.ts'), 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/^\s*\/\/.*$/gm, '')
-      .replace(/,(\s*[}\]])/g, '$1');
-    const config = JSON.parse(text) as { vars: Record<string, string>; vectorize: { binding: string; index_name: string }[] };
-    expect(config.vars.WORK_EMBED_MODEL).toBe(EMBEDDINGGEMMA_2_LITERT);
+      .replace(/^\s*\/\/.*$/gm, '');
+    const textVar = (name: string) => {
+      const m = new RegExp(`\\b${name}:\\s*bindings\\.text\\(\\s*("(?:[^"\\\\]|\\\\.)*")\\s*,?\\s*\\)`).exec(text);
+      return m ? (JSON.parse(m[1]!) as string) : undefined;
+    };
+    const vectorize = Object.fromEntries(
+      [...text.matchAll(/\b([A-Z0-9_]+):\s*bindings\.vectorize\(\s*\{[^}]*name:\s*"([^"]+)"/g)].map((m) => [m[1], m[2]]),
+    );
+    expect(textVar('WORK_EMBED_MODEL')).toBe(EMBEDDINGGEMMA_2_LITERT);
     expect(OPS['work-embed'].model).toBe(EMBEDDINGGEMMA_2_LITERT);
     // Cofferdam Cloud's stand-in (workspace decision 0084): the var, the seam's default and the pin's stand-in agree.
-    expect(config.vars.WORK_EMBED_CLOUD_MODEL).toBe(PLANE_STAND_INS[EMBEDDINGGEMMA_2_LITERT]);
+    expect(textVar('WORK_EMBED_CLOUD_MODEL')).toBe(PLANE_STAND_INS[EMBEDDINGGEMMA_2_LITERT]);
     expect(OPS['work-embed-cloud'].model).toBe(PLANE_STAND_INS[EMBEDDINGGEMMA_2_LITERT]);
     expect(CLIENT_EMBED_MODELS.has(EMBEDDINGGEMMA_2_LITERT)).toBe(true);
     expect(EMBED_DIMS_BY_MODEL[EMBEDDINGGEMMA_2_LITERT]).toBe(768);
-    expect(Object.fromEntries(config.vectorize.map((v) => [v.binding, v.index_name]))).toEqual({ TOKEN_REGISTRY: 'token-registry-v2', JOBS_LISTINGS: 'jobs-listings-v2' });
+    expect(vectorize).toEqual({ TOKEN_REGISTRY: 'token-registry-v2', JOBS_LISTINGS: 'jobs-listings-v2' });
   });
 });
 

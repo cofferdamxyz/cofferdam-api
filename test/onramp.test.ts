@@ -373,7 +373,7 @@ describe('the staging lane (0100 rule 5: the canonical account, for testing only
     for (const ENVIRONMENT of ['production', 'Staging', undefined] as unknown as Env['ENVIRONMENT'][]) {
       expect(await rampVerifierOf({ ENVIRONMENT, RAMP_CANONICAL_TEST: 'true' } as Env)).toBeNull();
     }
-    expect(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')).not.toContain('RAMP_CANONICAL_TEST');
+    expect(readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')).not.toContain('RAMP_CANONICAL_TEST');
   });
 });
 
@@ -1548,8 +1548,8 @@ describe('never a KYC result (0103 question 19)', () => {
   });
 
   it('the config keeps it off and never live', () => {
-    const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-    expect(config).toContain('"ONRAMP_ENABLED": "false"');
+    const config = readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    expect(config).toContain('ONRAMP_ENABLED: bindings.text("false")');
     expect(config).not.toContain('CDP_ONRAMP_LIVE');
   });
 });

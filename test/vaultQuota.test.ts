@@ -75,10 +75,10 @@ describe('the figures', () => {
     expect(VAULT_LISTS_PER_DAY).toBe(2_000);
   });
 
-  it('are bound: the object, its migration and its export', () => {
-    const wrangler = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
-    expect(wrangler).toContain('{ "name": "VAULT_QUOTA_DO", "class_name": "VaultQuotaDO" }');
-    expect(wrangler).toContain('{ "tag": "v10-vault-quota", "new_sqlite_classes": ["VaultQuotaDO"] }');
+  it('are bound: the object, its SQLite storage export and its worker export', () => {
+    const config = readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8');
+    expect(config).toContain('VAULT_QUOTA_DO: bindings.durableObject({ worker: "cofferdam-api", exportName: "VaultQuotaDO" })');
+    expect(config).toContain('VaultQuotaDO: exports.durableObject({ storage: "sqlite" })');
     expect(readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8')).toContain('export { VaultQuotaDO }');
   });
 });

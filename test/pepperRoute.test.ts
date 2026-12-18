@@ -547,8 +547,8 @@ describe('the whole plane', () => {
   });
 
   it('is off in the deployed settings', () => {
-    const config = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
-    for (const name of ['PEPPER_ENABLED', 'INTEGRITY_ENABLED']) expect(config).toMatch(new RegExp(`"${name}": "false"`));
+    const config = readFileSync(new URL('../cloudflare.config.ts', import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+    for (const name of ['PEPPER_ENABLED', 'INTEGRITY_ENABLED']) expect(config).toMatch(new RegExp(`${name}:\\s*bindings\\.text\\("false"\\)`));
     expect(config).not.toContain('PEPPER_DAILY_CAP');
   });
 });

@@ -6,8 +6,8 @@ Cloudflare Workers API plane for Cofferdam.
 
 ## Runtime
 
-- TypeScript, `wrangler`, viem, @noble/curves.
-- Do not hardcode `account_id` in `wrangler.jsonc`.
+- TypeScript, Cloudflare `cf` CLI (`cf@1.1.0`, `cloudflare.config.ts`, `wrangler.config.ts`) with `wrangler@4.171.0` as bundler (and for secrets/tail and the nested `browser/wrangler.jsonc` and `xmtp/*/wrangler.jsonc` sub-Workers until `cf` supports ancestor-package sub-Workers and Containers), viem, @noble/curves. Node `^24.22.0`.
+- Do not hardcode `accountId` in `cloudflare.config.ts` or `account_id` in nested `wrangler.jsonc` files.
 
 ## Key Services
 
