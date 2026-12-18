@@ -44,6 +44,33 @@ export function oneTimeFactoryOf(env: { ONE_TIME_FACTORY?: string; ONE_TIME_INIT
   return { address: getAddress(address), initCodeHash: hash.toLowerCase() as Hex };
 }
 
+/**
+ * All configured one-time account factories for multi-generation address
+ * registration (OT2 first when configured, then OT1; decision 0141). Returns
+ * `null` when either pair is half-configured or malformed, or when OT2 names
+ * the test fixture placeholder.
+ */
+export function oneTimeFactoriesOf(env: {
+  ONE_TIME_FACTORY?: string;
+  ONE_TIME_INIT_CODE_HASH?: string;
+  ONE_TIME_OT2_FACTORY?: string;
+  ONE_TIME_OT2_INIT_CODE_HASH?: string;
+}): OneTimeFactory[] | null {
+  const ot1 = oneTimeFactoryOf(env);
+  if (!ot1) return null;
+  const ot2Address = env.ONE_TIME_OT2_FACTORY?.trim();
+  const ot2Hash = env.ONE_TIME_OT2_INIT_CODE_HASH?.trim();
+  if (!ot2Address && !ot2Hash) return [ot1];
+  if (!ot2Address || !ot2Hash || !/^0x[0-9a-fA-F]{40}$/.test(ot2Address) || !/^0x[0-9a-fA-F]{64}$/.test(ot2Hash)) {
+    return null;
+  }
+  const ot2: OneTimeFactory = { address: getAddress(ot2Address), initCodeHash: ot2Hash.toLowerCase() as Hex };
+  if (ot2.address === FIXTURE_ONE_TIME_FACTORY.address || ot2.initCodeHash === FIXTURE_ONE_TIME_FACTORY.initCodeHash) {
+    return null;
+  }
+  return ot2.address === ot1.address && ot2.initCodeHash === ot1.initCodeHash ? [ot2] : [ot2, ot1];
+}
+
 function hexBytes(hex: string): Uint8Array {
   const body = hex.slice(2);
   const out = new Uint8Array(body.length / 2);
@@ -99,4 +126,23 @@ export function isRegistrationOf(account: Address, metaAddress: string, sharedSe
   if (!keys) return false;
   const signer = stealthSigner(keys.spending, sharedSecretHash);
   return signer !== null && oneTimeAccount(signer, factory).toLowerCase() === account.toLowerCase();
+}
+
+/**
+ * Whether `account` is a one-time account of `metaAddress` for `h` under ANY
+ * configured factory (OT2 or historical OT1), while still rejecting raw
+ * scheme-1 EOA signer addresses (`0086` rule 5 / `0141` account/EOA boundary).
+ */
+export function isRegistrationOfAny(
+  account: Address,
+  metaAddress: string,
+  sharedSecretHash: Hex,
+  factories: readonly OneTimeFactory[],
+): boolean {
+  const keys = splitMetaAddress(metaAddress);
+  if (!keys) return false;
+  const signer = stealthSigner(keys.spending, sharedSecretHash);
+  if (signer === null) return false;
+  const target = account.toLowerCase();
+  return factories.some((factory) => oneTimeAccount(signer, factory).toLowerCase() === target);
 }

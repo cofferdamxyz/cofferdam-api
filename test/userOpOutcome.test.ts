@@ -56,6 +56,23 @@ describe('revertName', () => {
     expect(revertName('0x')).toBe('empty');
     expect(revertName('0x12')).toBe('malformed');
   });
+
+  it('names CofferdamOT2Account and CofferdamOT2Paymaster custom errors without arguments', () => {
+    const ot2Errors = parseAbi([
+      'error PaymentExpired()',
+      'error InvalidAnnouncementMetadata()',
+      'error DuplicatePaymentSource()',
+      'error UnauthorizedContributionPull()',
+      'error UnsupportedPaymasterData()',
+      'error SenderNotClone()',
+    ]);
+    expect(revertName(encodeErrorResult({ abi: ot2Errors, errorName: 'PaymentExpired' }))).toBe('PaymentExpired');
+    expect(revertName(encodeErrorResult({ abi: ot2Errors, errorName: 'InvalidAnnouncementMetadata' }))).toBe('InvalidAnnouncementMetadata');
+    expect(revertName(encodeErrorResult({ abi: ot2Errors, errorName: 'DuplicatePaymentSource' }))).toBe('DuplicatePaymentSource');
+    expect(revertName(encodeErrorResult({ abi: ot2Errors, errorName: 'UnauthorizedContributionPull' }))).toBe('UnauthorizedContributionPull');
+    expect(revertName(encodeErrorResult({ abi: ot2Errors, errorName: 'UnsupportedPaymasterData' }))).toBe('UnsupportedPaymasterData');
+    expect(revertName(encodeErrorResult({ abi: ot2Errors, errorName: 'SenderNotClone' }))).toBe('SenderNotClone');
+  });
 });
 
 describe('opOutcome', () => {

@@ -219,6 +219,41 @@ describe('POST /v1/aa/user-operation', () => {
     }).userOp;
     expect(checkUserOperationPolicy(op, extended, ENTRY_POINT_V09).id).toBe('base-sepolia-one-time');
     expect(() => checkUserOperationPolicy(op, policy, ENTRY_POINT_V09)).toThrow(/paymaster/);
+
+    // Optional OT2 generation requires both factory + paymaster and refuses the fixture placeholder.
+    const ot2Factory: Address = '0x00000000000000000000000000000000000009f2';
+    const ot2Paymaster: Address = '0x00000000000000000000000000000000000009b2';
+    expect(policyWithOneTimePaymaster(policy, { ONE_TIME_OT2_FACTORY: ot2Factory })).toBe(policy);
+    expect(
+      policyWithOneTimePaymaster(policy, {
+        ONE_TIME_OT2_FACTORY: '0x59DAe9808abd873C1c736C063A29e96C53bebb22',
+        ONE_TIME_OT2_PAYMASTER_ADDRESS: ot2Paymaster,
+      }),
+    ).toBe(policy);
+    const withOt2 = policyWithOneTimePaymaster(policy, {
+      ONE_TIME_FACTORY: otFactory,
+      ONE_TIME_PAYMASTER_ADDRESS: otPaymaster,
+      ONE_TIME_OT2_FACTORY: ot2Factory,
+      ONE_TIME_OT2_PAYMASTER_ADDRESS: ot2Paymaster,
+    });
+    const ot2Op = parseUserOperationBody({
+      userOp: wireOp({ paymasterAndData: pmData(ot2Paymaster), initCode: ot2Factory + 'cd'.repeat(36) }),
+    }).userOp;
+    expect(checkUserOperationPolicy(ot2Op, withOt2, ENTRY_POINT_V09).id).toBe('base-sepolia-one-time-ot2');
+  });
+
+  it('rejects multi-op bundles carrying more than 4 ERC-5564 announcing ops (matches MAX_KEPT_PER_TX)', () => {
+    const announcingCallData = (`0x12345678${'00'.repeat(12)}55649e01b5df198d18d95b5cc5051630cfd45564`) as Hex;
+    const opWithAnn = (n: number) =>
+      wireOp({
+        paymasterAndData: pmData(PAYMASTER_09),
+        sender: `0x00000000000000000000000000000000000000a${n}` as Address,
+        callData: announcingCallData,
+      });
+    const four = parseUserOperationsBody({ entryPoint: ENTRY_POINT_V09, userOps: [1, 2, 3, 4].map(opWithAnn) });
+    expect(checkUserOperationsPolicy(four.userOps, policy, ENTRY_POINT_V09)).toHaveLength(4);
+    const five = parseUserOperationsBody({ entryPoint: ENTRY_POINT_V09, userOps: [1, 2, 3, 4, 5].map(opWithAnn) });
+    expect(() => checkUserOperationsPolicy(five.userOps, policy, ENTRY_POINT_V09)).toThrow(/at most 4 handle-announcing/);
   });
 
   it('parses and relays atomic multi-op userOps[] bundles (A -> F, B -> F, F -> target)', async () => {

@@ -84,6 +84,7 @@ import {
   type UserOpPolicy,
 } from '../services/userOp.js';
 import { identityLogLine } from '../services/identityLog.js';
+import { FIXTURE_ONE_TIME_FACTORY } from '../services/handles/stealth.js';
 import { hotSigner, keySpec, signerMissing, signerSpecOf, type SignerSpec } from '../services/hotSigner.js';
 import { keyBudgetOf, receiptGasWei } from '../services/keyBudgetStore.js';
 import { SendRefusedError } from '../services/relaySend.js';
@@ -733,31 +734,46 @@ export function createAaRoutes(deps: AaRouteDeps) {
 }
 
 /**
- * Appends the `CofferdamOneTimeAccountFactory` relay generation when
- * `ONE_TIME_PAYMASTER_ADDRESS` is configured on the plane.
+ * Appends the `CofferdamOneTimeAccountFactory` (OT1) and optional
+ * `CofferdamOT2AccountFactory` (OT2) relay generations when their paymaster
+ * environment variables are configured on the plane.
+ *
+ * OT2 requires BOTH `ONE_TIME_OT2_FACTORY` and `ONE_TIME_OT2_PAYMASTER_ADDRESS`
+ * and refuses the test fixture placeholder; partial OT2 env is ignored cleanly.
  */
 export function policyWithOneTimePaymaster(
   base: UserOpPolicy,
-  env: Pick<Env, 'ONE_TIME_FACTORY' | 'ONE_TIME_PAYMASTER_ADDRESS'>,
+  env: Pick<
+    Env,
+    'ONE_TIME_FACTORY' | 'ONE_TIME_PAYMASTER_ADDRESS' | 'ONE_TIME_OT2_FACTORY' | 'ONE_TIME_OT2_PAYMASTER_ADDRESS'
+  >,
 ): UserOpPolicy {
-  const paymaster = env.ONE_TIME_PAYMASTER_ADDRESS?.trim();
-  if (!paymaster || !isAddress(paymaster)) return base;
-  const rawFactory = env.ONE_TIME_FACTORY?.trim();
-  const factory =
-    rawFactory && isAddress(rawFactory)
-      ? getAddress(rawFactory)
-      : SEPOLIA_DEPLOYMENTS.CofferdamOneTimeAccountFactory.address;
-  const pm = getAddress(paymaster);
-  if (base.generations.some((g) => getAddress(g.paymaster) === pm && getAddress(g.factory) === factory)) {
-    return base;
-  }
-  return {
-    ...base,
-    generations: [
-      ...base.generations,
-      { id: 'base-sepolia-one-time', entryPoint: ENTRY_POINT_V09, factory, paymaster: pm },
-    ],
+  const generations = [...base.generations];
+  const appendIfNew = (id: string, factory: Address, paymaster: Address) => {
+    if (generations.some((g) => getAddress(g.paymaster) === paymaster && getAddress(g.factory) === factory)) return;
+    generations.push({ id, entryPoint: ENTRY_POINT_V09, factory, paymaster });
   };
+
+  const ot1Paymaster = env.ONE_TIME_PAYMASTER_ADDRESS?.trim();
+  if (ot1Paymaster && isAddress(ot1Paymaster)) {
+    const rawFactory = env.ONE_TIME_FACTORY?.trim();
+    const factory =
+      rawFactory && isAddress(rawFactory)
+        ? getAddress(rawFactory)
+        : SEPOLIA_DEPLOYMENTS.CofferdamOneTimeAccountFactory.address;
+    appendIfNew('base-sepolia-one-time', factory, getAddress(ot1Paymaster));
+  }
+
+  const ot2FactoryRaw = env.ONE_TIME_OT2_FACTORY?.trim();
+  const ot2PaymasterRaw = env.ONE_TIME_OT2_PAYMASTER_ADDRESS?.trim();
+  if (ot2FactoryRaw && ot2PaymasterRaw && isAddress(ot2FactoryRaw) && isAddress(ot2PaymasterRaw)) {
+    const ot2Factory = getAddress(ot2FactoryRaw);
+    if (ot2Factory !== FIXTURE_ONE_TIME_FACTORY.address) {
+      appendIfNew('base-sepolia-one-time-ot2', ot2Factory, getAddress(ot2PaymasterRaw));
+    }
+  }
+
+  return generations.length === base.generations.length ? base : { ...base, generations };
 }
 
 export const aaRoutes = createAaRoutes({

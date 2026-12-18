@@ -95,7 +95,7 @@ import { handlesLog } from '../services/handles/limits.js';
 import { mapKeysOf, type MapKeys } from '../services/handles/mapKey.js';
 import { readPhoto } from '../services/handles/photo.js';
 import { D1HandleRegistry, RegistryConflict } from '../services/handles/registry.js';
-import { isCompressedPoint, isRegistrationOf, oneTimeFactoryOf, splitMetaAddress } from '../services/handles/stealth.js';
+import { isCompressedPoint, isRegistrationOfAny, oneTimeFactoriesOf, splitMetaAddress } from '../services/handles/stealth.js';
 import { quarantineMs, type HandleRow } from '../services/handles/store.js';
 import { anchorSigner, registrySigner, signAnchor, signRegistry, type RegistryPrimaryType } from '../services/handles/typedData.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
@@ -642,10 +642,10 @@ export function createHandlesWriteRoutes(deps: HandlesWriteDeps = defaultHandles
       const sharedSecretHash = hex32(b, 'sharedSecretHash');
       const metaAddress = meta(b, 'metaAddress');
       const { nonce, expiresAt } = requestWindow(b, now);
-      const factory = oneTimeFactoryOf(c.env) ?? refuse(503, 'factory_misconfigured');
+      const factories = oneTimeFactoriesOf(c.env) ?? refuse(503, 'factory_misconfigured');
       // 0086 q18 (ruled 2026-11-19 as recommended): any meta-address this identity's handles have had, signed by the current handle key.
       if (!(await a.registry.hadMetaAddress(a.identity, metaAddress))) refuse(403, 'not_your_meta_address');
-      if (!isRegistrationOf(account, metaAddress, sharedSecretHash, factory)) refuse(400, 'not_derived', { hint: 'the address is not the meta-address\'s for h' });
+      if (!isRegistrationOfAny(account, metaAddress, sharedSecretHash, factories)) refuse(400, 'not_derived', { hint: 'the address is not the meta-address\'s for h' });
       const message = {
         handleId: row.handleId,
         serial: BigInt(row.serial!),

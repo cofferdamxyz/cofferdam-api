@@ -846,6 +846,16 @@ export interface Env {
   ONE_TIME_INIT_CODE_HASH?: string;
   /** Optional `CofferdamRelayPaymaster` sponsoring `CofferdamOneTimeAccount` clones (`CLONE_RUNTIME_CODE_HASH`). */
   ONE_TIME_PAYMASTER_ADDRESS?: string;
+  /**
+   * Optional OT2 one-time generation (decision 0141, `one-time-account-protocol.md`;
+   * unset in `wrangler.jsonc` while OT2 remains `BLOCK DEPLOY`): its factory,
+   * ERC-1167 init code hash (for multi-generation address registration alongside
+   * OT1), and `CofferdamOT2Paymaster` address. All stay optional and fail closed
+   * if half-configured or pointing at the test fixture placeholder.
+   */
+  ONE_TIME_OT2_FACTORY?: string;
+  ONE_TIME_OT2_INIT_CODE_HASH?: string;
+  ONE_TIME_OT2_PAYMASTER_ADDRESS?: string;
   /** The authenticated handle routes' per-account bucket (`handles-acct:<account>`), counted after the gate. */
   HANDLES_ACCOUNT_RL?: RateLimit;
 

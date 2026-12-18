@@ -155,6 +155,15 @@ function addressField(v: unknown, name: string): Address {
 /** Maximum UserOperations accepted in one atomic `handleOps` bundle (e.g. `A -> F`, `B -> F`, `F -> target`). */
 export const MAX_BUNDLE_OPS = 8;
 
+/**
+ * Maximum handle-announcing operations permitted in one `handleOps` bundle
+ * (matches `MAX_KEPT_PER_TX` in `services/handles/announcements.ts` so the
+ * announcement indexer never drops paid handle announcements in a relayed tx).
+ * OT2 single-op multi-source settlement emits at most 1 announcement per op.
+ */
+export const MAX_ANNOUNCING_BUNDLE_OPS = 4;
+const ERC5564_ANNOUNCER_HEX = '55649e01b5df198d18d95b5cc5051630cfd45564';
+
 function parseOneUserOp(op: unknown): PackedUserOperationWire {
   if (!op || typeof op !== 'object') throw new UserOpRequestError('bad_user_op', 'userOp must be an object');
   const o = op as Record<string, unknown>;
@@ -290,10 +299,21 @@ export function checkUserOperationsPolicy(
   if (ops.length === 0) throw new UserOpRequestError('bad_user_op', 'userOps must be a non-empty array');
   const generations = ops.map((op) => checkUserOperationPolicy(op, policy, entryPoint));
   const sharedEntryPoint = getAddress(generations[0]!.entryPoint);
-  for (const g of generations) {
+  let announcingOps = 0;
+  for (let i = 0; i < generations.length; i++) {
+    const g = generations[i]!;
     if (getAddress(g.entryPoint) !== sharedEntryPoint) {
       throw new UserOpRequestError('bad_entry_point', 'every op in a bundle must target the same EntryPoint');
     }
+    if (ops[i]!.callData.toLowerCase().includes(ERC5564_ANNOUNCER_HEX)) {
+      announcingOps++;
+    }
+  }
+  if (announcingOps > MAX_ANNOUNCING_BUNDLE_OPS) {
+    throw new UserOpRequestError(
+      'too_many_announcements',
+      `a bundle may carry at most ${MAX_ANNOUNCING_BUNDLE_OPS} handle-announcing operations`,
+    );
   }
   return generations;
 }
