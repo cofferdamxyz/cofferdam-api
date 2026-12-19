@@ -1,18 +1,13 @@
 // Copyright (c) 2026 Cofferdam Inc.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Randomized domestic arbiter panel selector (decisions 0142 §5 & 0147 O4.1–O4.8, O4.10, O6).
-// - O4.1 B: Voluntary, unique passport-bound human, age 18+, active High passkey, good standing, conduct accepted.
-// - O4.2 C: Free assessment passed; optional randomized ESCO/COBRA specialist preference with disclosed generalist fallback.
-// - O4.3 C: One verified residence country; on-site uses jobCountry, remote uses hirerCountry.
-// - O4.4 C: All 3 proficient in agreed case language.
-// - O4.5 C: Auditable uniform randomized draw via injected SimulationRng; >= 12 distinct eligible available
-//   candidates before initial draw (3 primary seats + 3 distinct reserves); on-site 4-stage domestic expansion
-//   (municipality -> metro -> state_province -> country); no wealth/ranking/distance/vote-history weighting.
-// - O4.6 C1: Blind selection excluding ONLY direct assignment participants, duplicate humans, and substantiated
-//   conflict/recusal exclusions (no commercial history, company sweep, or social-graph surveillance).
-// - O4.7 C: Renewable 8h availability, max 1 active case, 15m invite expiry, 2h formation cap, 24h seat vote deadline.
-// - O4.8 C: Privacy-preserving independently verifiable ShortageRecord; outages/missing specialist never qualify.
+// Randomized domestic arbiter panel selector & independent shortage verifier
+// (decisions 0142 §5 & 0147 O4.1–O4.8, O4.10, O6; Slice 7.1 hardened).
+// - Explicit positive qualifications (missing/inconsistent observations return retryable_outage, NEVER shortage).
+// - Renewable availability <= 8h, max 1 active accepted case (`ActiveCaseCapacityTracker`), ignored invite disables availability.
+// - Auditable uniform randomized draw via injected SimulationRng from >= 12 domestic eligible candidates
+//   (3 primary seats + 3 distinct reserves + remaining eligible domestic pool).
+// - Standalone deterministic `verifyShortageRecord(record, snapshot)` required before any Safe fallback transfer.
 //
 // Test-only; zero runtime imports, VERDICT: BLOCK DEPLOY.
 
@@ -23,6 +18,7 @@ import type {
   FrozenEscrowPolicySnapshot,
   InvitePreview,
   LanguageCode,
+  OutageReason,
   PanelSelectionResult,
   ShortageRecord,
   SimulationRng,
@@ -38,6 +34,47 @@ export const PANEL_TIMING_MS = {
   MAX_FORMATION_WINDOW_MS: 2 * 3_600_000,
   SEAT_VOTE_DEADLINE_MS: 24 * 3_600_000,
 } as const;
+
+/** O4.7 C: Tracks single active accepted case capacity per person & ignored-invite availability disablement. */
+export class ActiveCaseCapacityTracker {
+  private readonly activeCaseByPerson = new Map<string, string>();
+  private readonly availabilityDisabledPersons = new Set<string>();
+
+  hasActiveCase(personId: string): boolean {
+    return this.activeCaseByPerson.has(personId);
+  }
+
+  getActiveCase(personId: string): string | undefined {
+    return this.activeCaseByPerson.get(personId);
+  }
+
+  acquireSeat(personId: string, escrowId: string): boolean {
+    const existing = this.activeCaseByPerson.get(personId);
+    if (existing !== undefined && existing !== escrowId) {
+      return false;
+    }
+    this.activeCaseByPerson.set(personId, escrowId);
+    return true;
+  }
+
+  releaseSeat(personId: string, escrowId: string): void {
+    if (this.activeCaseByPerson.get(personId) === escrowId) {
+      this.activeCaseByPerson.delete(personId);
+    }
+  }
+
+  disableAvailabilityForIgnoredInvite(personId: string): void {
+    this.availabilityDisabledPersons.add(personId);
+  }
+
+  isAvailabilityDisabled(personId: string): boolean {
+    return this.availabilityDisabledPersons.has(personId);
+  }
+
+  reEnableAvailability(personId: string): void {
+    this.availabilityDisabledPersons.delete(personId);
+  }
+}
 
 /** Reproducible seeded Mulberry32 simulation PRNG (replaces closest/ID-first selection). */
 export function createSeededSimulationRng(seed = 0x51c7_0007): SimulationRng {
@@ -81,9 +118,11 @@ export interface PanelSelectionOptions {
   /** Candidates already seated, recused, or removed from this case. */
   readonly excludedPersonIds?: ReadonlySet<string>;
   /** Current simulated clock time (ms) for O4.7 availability & O4.10 conduct checks. */
-  readonly nowMs?: number;
+  readonly nowMs: number;
   /** Optional O4.10 C private conduct/reliability ledger. */
   readonly conductLedger?: ArbiterConductLedger;
+  /** Optional O4.7 C single active case & ignored-invite availability tracker. */
+  readonly capacityTracker?: ActiveCaseCapacityTracker;
   /** Optional O4.5 C reproducible simulation randomness. */
   readonly rng?: SimulationRng;
   /** O4.8 C: simulates unavailable randomness (must return retryable_outage, NEVER shortage). */
@@ -92,25 +131,57 @@ export interface PanelSelectionOptions {
   readonly formationAttempts?: number;
 }
 
+type CandidateClassification =
+  | 'ok'
+  | 'incomplete_observation'
+  | 'qualification'
+  | 'conflict'
+  | 'availability';
+
 function classifyCandidateRejection(
   candidate: ArbiterCandidate,
   snapshot: FrozenEscrowPolicySnapshot,
   excludedPersonIds: ReadonlySet<string>,
-  nowMs?: number,
+  nowMs: number,
   conductLedger?: ArbiterConductLedger,
-): 'ok' | 'qualification' | 'conflict' | 'availability' {
-  // O4.1 B & O4.2 C & O4.3 C qualification checks
+  capacityTracker?: ActiveCaseCapacityTracker,
+): CandidateClassification {
+  // Slice 7.1 Important 8: Distinguish missing/inconsistent observations from genuine ineligibility!
+  if (
+    typeof candidate.optedIn !== 'boolean' ||
+    typeof candidate.countryVerified !== 'boolean' ||
+    typeof candidate.passportBoundHuman !== 'boolean' ||
+    typeof candidate.ageYears !== 'number' ||
+    !Number.isFinite(candidate.ageYears) ||
+    typeof candidate.hasActiveHighPasskey !== 'boolean' ||
+    typeof candidate.goodStanding !== 'boolean' ||
+    typeof candidate.acceptedConductAndConfidentiality !== 'boolean' ||
+    typeof candidate.trainingAssessmentPassed !== 'boolean' ||
+    typeof candidate.availableFromMs !== 'number' ||
+    !Number.isFinite(candidate.availableFromMs) ||
+    typeof candidate.availableUntilMs !== 'number' ||
+    !Number.isFinite(candidate.availableUntilMs) ||
+    typeof candidate.activeCaseCount !== 'number' ||
+    !Number.isFinite(candidate.activeCaseCount) ||
+    candidate.availableUntilMs < candidate.availableFromMs ||
+    candidate.availableUntilMs - candidate.availableFromMs > PANEL_TIMING_MS.MAX_AVAILABILITY_MS ||
+    candidate.activeCaseCount < 0
+  ) {
+    return 'incomplete_observation';
+  }
+
+  // O4.1 B & O4.2 C & O4.3 C explicit positive qualification checks
   if (candidate.role !== 'user') return 'qualification';
   if (!candidate.optedIn || !candidate.countryVerified) return 'qualification';
-  if (candidate.passportBoundHuman === false) return 'qualification';
-  if ((candidate.ageYears ?? 25) < 18) return 'qualification';
-  if (candidate.hasActiveHighPasskey === false) return 'qualification';
-  if (candidate.goodStanding === false) return 'qualification';
-  if (candidate.acceptedConductAndConfidentiality === false) return 'qualification';
-  if (candidate.trainingAssessmentPassed === false) return 'qualification';
+  if (!candidate.passportBoundHuman) return 'qualification';
+  if (candidate.ageYears < 18) return 'qualification';
+  if (!candidate.hasActiveHighPasskey) return 'qualification';
+  if (!candidate.goodStanding) return 'qualification';
+  if (!candidate.acceptedConductAndConfidentiality) return 'qualification';
+  if (!candidate.trainingAssessmentPassed) return 'qualification';
 
   // O4.10 C private conduct/reliability eligibility
-  if (conductLedger && nowMs !== undefined) {
+  if (conductLedger) {
     if (!conductLedger.checkPanelEligibility(candidate.personId, nowMs).eligible) {
       return 'qualification';
     }
@@ -129,9 +200,16 @@ function classifyCandidateRejection(
   }
 
   // O4.7 C availability & single active case limit
-  if (candidate.availabilityDisabledByIgnoredInvite) return 'availability';
-  if ((candidate.activeCaseCount ?? 0) >= 1) return 'availability';
-  if (candidate.availableUntilMs !== undefined && nowMs !== undefined && nowMs > candidate.availableUntilMs) {
+  if (
+    candidate.availabilityDisabledByIgnoredInvite === true ||
+    capacityTracker?.isAvailabilityDisabled(candidate.personId) === true
+  ) {
+    return 'availability';
+  }
+  if (candidate.activeCaseCount >= 1 || capacityTracker?.hasActiveCase(candidate.personId) === true) {
+    return 'availability';
+  }
+  if (nowMs < candidate.availableFromMs || nowMs > candidate.availableUntilMs) {
     return 'availability';
   }
 
@@ -156,11 +234,11 @@ function drawThreeSeatsAndThreeReserves(
 ): {
   readonly selected: readonly [ArbiterCandidate, ArbiterCandidate, ArbiterCandidate];
   readonly reserves: readonly [ArbiterCandidate, ArbiterCandidate, ArbiterCandidate];
+  readonly remainingEligiblePool: readonly ArbiterCandidate[];
   readonly specialistSeated: boolean;
   readonly specialistUnavailableDisclosed: boolean;
 } {
-  // Sort deterministically by candidateId ONLY to canonicalize input order before uniform shuffle
-  // (so identical pools + identical seed always yield identical unbiased draws regardless of directory order).
+  // Canonicalize input order before uniform shuffle so identical pools + seed give identical unbiased draws.
   const canonical = [...eligiblePool].sort((a, b) => a.candidateId.localeCompare(b.candidateId));
 
   let specialistSeated = false;
@@ -190,13 +268,125 @@ function drawThreeSeatsAndThreeReserves(
     chosenPrimary.push(next);
   }
   const reserves = remaining.slice(0, REQUIRED_RESERVE_SIZE);
+  const rest = remaining.slice(REQUIRED_RESERVE_SIZE);
 
   return {
     selected: [chosenPrimary[0]!, chosenPrimary[1]!, chosenPrimary[2]!],
     reserves: [reserves[0]!, reserves[1]!, reserves[2]!],
+    remainingEligiblePool: rest,
     specialistSeated,
     specialistUnavailableDisclosed,
   };
+}
+
+/**
+ * O4.8 C (Slice 7.1 Important 8): Standalone deterministic verifier over a synthetic `ShortageRecord`.
+ * Must return `{ valid: true }` before ANY irreversible transfer to `safe_fallback_locked`.
+ */
+export function verifyShortageRecord(
+  record: ShortageRecord | null | undefined,
+  snapshot: FrozenEscrowPolicySnapshot,
+): { readonly valid: boolean; readonly reason?: string } {
+  if (!record) return { valid: false, reason: 'missing_shortage_record' };
+  if (snapshot.resolverPhase !== 'post_launch_panel_with_safe_fallback') {
+    return { valid: false, reason: 'safe_fallback_not_preauthorized_in_policy' };
+  }
+  if (
+    record.policyVersion !== snapshot.policyVersion ||
+    record.resolverPolicyCommit !== snapshot.resolverPolicyCommit
+  ) {
+    return { valid: false, reason: 'shortage_policy_commitment_mismatch' };
+  }
+  const expectedCountry =
+    snapshot.workPlace.kind === 'onsite' ? snapshot.workPlace.jobCountry : snapshot.workPlace.hirerCountry;
+  const expectedLang = snapshot.workPlace.kind === 'remote' ? snapshot.workPlace.caseLanguage : null;
+  if (record.targetCountry !== expectedCountry || record.requiredLanguage !== expectedLang) {
+    return { valid: false, reason: 'shortage_market_scope_mismatch' };
+  }
+  if (
+    !record.infrastructureHealthy ||
+    !record.serviceHealth.directoryHealthy ||
+    !record.serviceHealth.randomnessHealthy ||
+    !record.serviceHealth.notificationsHealthy ||
+    !record.serviceHealth.observationsComplete
+  ) {
+    return { valid: false, reason: 'unhealthy_infrastructure_or_incomplete_observations' };
+  }
+  if (record.missingObservationCount > 0) {
+    return { valid: false, reason: 'missing_candidate_observations_cannot_prove_shortage' };
+  }
+  if (record.specialistOnlyShortfall) {
+    return { valid: false, reason: 'missing_specialist_alone_never_qualifies' };
+  }
+  if (record.formationAttempts < 1) {
+    return { valid: false, reason: 'no_formation_attempts_recorded' };
+  }
+  if (record.stageAggregateCounts.length === 0) {
+    return { valid: false, reason: 'missing_stage_aggregate_counts' };
+  }
+  for (let i = 1; i < record.stageAggregateCounts.length; i += 1) {
+    if (record.stageAggregateCounts[i]!.eligibleCount < record.stageAggregateCounts[i - 1]!.eligibleCount) {
+      return { valid: false, reason: 'non_monotonic_stage_counts' };
+    }
+  }
+  for (const inv of record.invitationAttempts) {
+    if (inv.deliveryStatus !== 'delivered') {
+      return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };
+    }
+    if (inv.invitedAtMs > record.recordedAtMs) {
+      return { valid: false, reason: 'inconsistent_invitation_chronology' };
+    }
+  }
+
+  if (
+    record.reason === 'confirmed_nationwide_below_12' ||
+    record.reason === 'confirmed_domestic_language_shortage'
+  ) {
+    if (record.requiredMinimumCandidates !== MIN_INITIAL_DRAW_CANDIDATES) {
+      return { valid: false, reason: 'invalid_initial_minimum_threshold' };
+    }
+    const finalStageCount = record.stageAggregateCounts[record.stageAggregateCounts.length - 1]!.eligibleCount;
+    if (finalStageCount >= MIN_INITIAL_DRAW_CANDIDATES) {
+      return { valid: false, reason: 'pool_meets_initial_draw_threshold' };
+    }
+    if (
+      snapshot.workPlace.kind === 'onsite' &&
+      record.stageAggregateCounts.length < Math.max(1, snapshot.workPlace.coarseAreaRings.length)
+    ) {
+      return { valid: false, reason: 'incomplete_domestic_ring_expansion' };
+    }
+    return { valid: true };
+  }
+
+  if (record.reason === 'documented_2h_formation_unsuccessful') {
+    if (record.formationStartedAtMs === null || record.formationDeadlineMs === null) {
+      return { valid: false, reason: 'missing_formation_window_timestamps' };
+    }
+    if (record.invitationAttempts.length < REQUIRED_PANEL_SIZE) {
+      return { valid: false, reason: 'insufficient_invitation_attempts' };
+    }
+    const acceptedCount = record.invitationAttempts.filter((a) => a.response === 'accepted').length;
+    if (acceptedCount >= REQUIRED_PANEL_SIZE) {
+      return { valid: false, reason: 'panel_already_formed' };
+    }
+    const hasPending = record.invitationAttempts.some((a) => a.response === 'pending');
+    const twoHoursElapsed = record.recordedAtMs > record.formationDeadlineMs;
+    if (hasPending && !twoHoursElapsed) {
+      return { valid: false, reason: 'formation_still_in_progress' };
+    }
+    return { valid: true };
+  }
+
+  if (record.reason === 'exhausted_eligible_replacements') {
+    const finalCount = record.stageAggregateCounts[record.stageAggregateCounts.length - 1]!.eligibleCount;
+    const hasPending = record.invitationAttempts.some((a) => a.response === 'pending');
+    if (finalCount > 0 || hasPending) {
+      return { valid: false, reason: 'replacement_candidates_not_exhausted' };
+    }
+    return { valid: true };
+  }
+
+  return { valid: false, reason: 'unknown_shortage_reason' };
 }
 
 /**
@@ -204,7 +394,7 @@ function drawThreeSeatsAndThreeReserves(
  * eligible available domestic candidates (O4.1–O4.8, O4.10).
  */
 export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelectionResult {
-  const { directory, snapshot } = options;
+  const { directory, snapshot, nowMs } = options;
   const excludedPersonIds = options.excludedPersonIds ?? new Set<string>();
   const rng = options.rng ?? createSeededSimulationRng();
   const targetCountry =
@@ -216,7 +406,7 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
     return { outcome: 'retryable_outage', reason: 'randomness_unavailable' };
   }
 
-  const lookup = directory.lookup({ country: targetCountry });
+  const lookup = directory.lookup({ country: targetCountry, nowMs });
   if (!lookup.ok) {
     return { outcome: 'retryable_outage', reason: lookup.reason };
   }
@@ -227,6 +417,7 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
   let excludedLanguageCount = 0;
   let excludedQualificationCount = 0;
   let excludedAvailabilityCount = 0;
+  let missingObservationCount = 0;
 
   const domesticPool: ArbiterCandidate[] = [];
   const seenPersons = new Set<string>();
@@ -241,9 +432,14 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
       candidate,
       snapshot,
       excludedPersonIds,
-      options.nowMs,
+      nowMs,
       options.conductLedger,
+      options.capacityTracker,
     );
+    if (status === 'incomplete_observation') {
+      missingObservationCount += 1;
+      continue;
+    }
     if (status === 'qualification') {
       excludedQualificationCount += 1;
       continue;
@@ -267,6 +463,11 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
     seenPersons.add(candidate.personId);
     seenRoots.add(candidate.accountRootId);
     domesticPool.push(candidate);
+  }
+
+  // Missing/inconsistent candidate observations fail closed as retryable outage, NEVER confirmed shortage!
+  if (missingObservationCount > 0 && domesticPool.length < MIN_INITIAL_DRAW_CANDIDATES) {
+    return { outcome: 'retryable_outage', reason: 'incomplete_candidate_observations' };
   }
 
   if (snapshot.workPlace.kind === 'remote') {
@@ -293,8 +494,19 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
           requiredLanguage,
           requiredMinimumCandidates: MIN_INITIAL_DRAW_CANDIDATES,
           stageAggregateCounts: stageCounts,
+          formationStartedAtMs: nowMs,
+          formationDeadlineMs: nowMs + PANEL_TIMING_MS.MAX_FORMATION_WINDOW_MS,
           formationAttempts: options.formationAttempts ?? 1,
-          recordedAtMs: options.nowMs ?? 0,
+          missingObservationCount: 0,
+          specialistOnlyShortfall: false,
+          invitationAttempts: [],
+          serviceHealth: {
+            directoryHealthy: true,
+            randomnessHealthy: true,
+            notificationsHealthy: true,
+            observationsComplete: true,
+          },
+          recordedAtMs: nowMs,
           infrastructureHealthy: true,
           reason: shortageReason,
         },
@@ -305,11 +517,13 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
       outcome: 'seated',
       selected: draw.selected,
       reserves: draw.reserves,
+      remainingEligiblePool: draw.remainingEligiblePool,
       eligiblePoolCount: domesticPool.length,
       specialistSeated: draw.specialistSeated,
       specialistUnavailableDisclosed: draw.specialistUnavailableDisclosed,
       expandedToRingIndex: 0,
       expandedRingLabel: `country:${targetCountry}:lang:${snapshot.workPlace.caseLanguage}`,
+      stageAggregateCounts: stageCounts,
       excludedCrossBorderCount,
       excludedConflictCount,
       excludedDuplicatePersonCount,
@@ -331,7 +545,6 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
   for (let ringIndex = 0; ringIndex < rings.length; ringIndex += 1) {
     const ring = rings[ringIndex]!;
     lastRingIndex = ringIndex;
-    // Cumulative domestic pool up through `ringIndex`
     const allowedRings = new Set(rings.slice(0, ringIndex + 1));
     const stagePool = domesticPool.filter((c) => c.coarseAreaRings.some((r) => allowedRings.has(r)));
     stageCounts.push({ stageIndex: ringIndex, eligibleCount: stagePool.length });
@@ -342,11 +555,13 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
         outcome: 'seated',
         selected: draw.selected,
         reserves: draw.reserves,
+        remainingEligiblePool: draw.remainingEligiblePool,
         eligiblePoolCount: stagePool.length,
         specialistSeated: draw.specialistSeated,
         specialistUnavailableDisclosed: draw.specialistUnavailableDisclosed,
         expandedToRingIndex: ringIndex,
         expandedRingLabel: ring,
+        stageAggregateCounts: stageCounts,
         excludedCrossBorderCount,
         excludedConflictCount,
         excludedDuplicatePersonCount,
@@ -357,7 +572,6 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
     }
   }
 
-  // Full country fallback inside jobCountry if final ring didn't tag every domestic candidate
   if (domesticPool.length >= MIN_INITIAL_DRAW_CANDIDATES) {
     lastRingIndex = rings.length;
     stageCounts.push({ stageIndex: lastRingIndex, eligibleCount: domesticPool.length });
@@ -366,11 +580,13 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
       outcome: 'seated',
       selected: draw.selected,
       reserves: draw.reserves,
+      remainingEligiblePool: draw.remainingEligiblePool,
       eligiblePoolCount: domesticPool.length,
       specialistSeated: draw.specialistSeated,
       specialistUnavailableDisclosed: draw.specialistUnavailableDisclosed,
       expandedToRingIndex: lastRingIndex,
       expandedRingLabel: `country:${targetCountry}`,
+      stageAggregateCounts: stageCounts,
       excludedCrossBorderCount,
       excludedConflictCount,
       excludedDuplicatePersonCount,
@@ -395,8 +611,19 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
       requiredLanguage: null,
       requiredMinimumCandidates: MIN_INITIAL_DRAW_CANDIDATES,
       stageAggregateCounts: stageCounts,
+      formationStartedAtMs: nowMs,
+      formationDeadlineMs: nowMs + PANEL_TIMING_MS.MAX_FORMATION_WINDOW_MS,
       formationAttempts: options.formationAttempts ?? 1,
-      recordedAtMs: options.nowMs ?? 0,
+      missingObservationCount: 0,
+      specialistOnlyShortfall: false,
+      invitationAttempts: [],
+      serviceHealth: {
+        directoryHealthy: true,
+        randomnessHealthy: true,
+        notificationsHealthy: true,
+        observationsComplete: true,
+      },
+      recordedAtMs: nowMs,
       infrastructureHealthy: true,
       reason: 'confirmed_nationwide_below_12',
     },
@@ -405,15 +632,12 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
 
 export type ReplacementSelectionResult =
   | { readonly outcome: 'replaced'; readonly replacement: ArbiterCandidate; readonly ringLabel: string }
-  | {
-      readonly outcome: 'retryable_outage';
-      readonly reason: 'directory_unavailable' | 'timeout' | 'notification_failure' | 'randomness_unavailable';
-    }
+  | { readonly outcome: 'retryable_outage'; readonly reason: OutageReason }
   | { readonly outcome: 'confirmed_shortage'; readonly shortageRecord: ShortageRecord };
 
-/** Selects 1 domestic conflict-free replacement arbiter uniformly at random after a recusal (O4.5 / O4.8 / O6). */
+/** Selects 1 domestic conflict-free replacement arbiter uniformly at random after a recusal/expiry (O4.5 / O4.8 / O6). */
 export function selectDomesticReplacement(options: PanelSelectionOptions): ReplacementSelectionResult {
-  const { directory, snapshot } = options;
+  const { directory, snapshot, nowMs } = options;
   const excludedPersonIds = options.excludedPersonIds ?? new Set<string>();
   const rng = options.rng ?? createSeededSimulationRng();
   const targetCountry =
@@ -425,26 +649,29 @@ export function selectDomesticReplacement(options: PanelSelectionOptions): Repla
     return { outcome: 'retryable_outage', reason: 'randomness_unavailable' };
   }
 
-  const lookup = directory.lookup({ country: targetCountry });
+  const lookup = directory.lookup({ country: targetCountry, nowMs });
   if (!lookup.ok) return { outcome: 'retryable_outage', reason: lookup.reason };
 
   const eligible: ArbiterCandidate[] = [];
   const seenPersons = new Set<string>();
   const seenRoots = new Set<string>();
+  let missingObservationCount = 0;
 
   for (const candidate of lookup.candidates) {
     if (candidate.country !== targetCountry) continue;
-    if (
-      classifyCandidateRejection(
-        candidate,
-        snapshot,
-        excludedPersonIds,
-        options.nowMs,
-        options.conductLedger,
-      ) !== 'ok'
-    ) {
+    const status = classifyCandidateRejection(
+      candidate,
+      snapshot,
+      excludedPersonIds,
+      nowMs,
+      options.conductLedger,
+      options.capacityTracker,
+    );
+    if (status === 'incomplete_observation') {
+      missingObservationCount += 1;
       continue;
     }
+    if (status !== 'ok') continue;
     if (seenPersons.has(candidate.personId) || seenRoots.has(candidate.accountRootId)) continue;
     if (requiredLanguage !== null && !candidate.verifiedLanguages.includes(requiredLanguage)) {
       continue;
@@ -455,6 +682,9 @@ export function selectDomesticReplacement(options: PanelSelectionOptions): Repla
   }
 
   if (eligible.length === 0) {
+    if (missingObservationCount > 0) {
+      return { outcome: 'retryable_outage', reason: 'incomplete_candidate_observations' };
+    }
     return {
       outcome: 'confirmed_shortage',
       shortageRecord: {
@@ -464,8 +694,19 @@ export function selectDomesticReplacement(options: PanelSelectionOptions): Repla
         requiredLanguage,
         requiredMinimumCandidates: 1,
         stageAggregateCounts: [{ stageIndex: 0, eligibleCount: 0 }],
+        formationStartedAtMs: null,
+        formationDeadlineMs: null,
         formationAttempts: options.formationAttempts ?? 1,
-        recordedAtMs: options.nowMs ?? 0,
+        missingObservationCount: 0,
+        specialistOnlyShortfall: false,
+        invitationAttempts: [],
+        serviceHealth: {
+          directoryHealthy: true,
+          randomnessHealthy: true,
+          notificationsHealthy: true,
+          observationsComplete: true,
+        },
+        recordedAtMs: nowMs,
         infrastructureHealthy: true,
         reason: 'exhausted_eligible_replacements',
       },

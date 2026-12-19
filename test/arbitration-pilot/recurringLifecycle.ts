@@ -14,6 +14,7 @@ import { keccak256, toBytes, type Hex } from 'viem';
 
 import { CLOSEOUT_WINDOW_SENTINEL } from './interfaceFixtures.ts';
 import { floorBps } from './marketQuote.ts';
+import type { FrozenEscrowPolicySnapshot } from './types.ts';
 
 // ── P1 C: Phase-specific confirmation digest (remote single-tap & on-site QR) ──
 
@@ -39,6 +40,131 @@ export interface PhaseConfirmationResult {
 }
 
 export const ZERO_BYTES32: Hex = `0x${'00'.repeat(32)}`;
+const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+
+/** P1 C / P2 A: Structured phase confirmation record passed to active state-machine transitions. */
+export interface PhaseConfirmationRecord {
+  readonly escrowId: string;
+  readonly phase: ConfirmationPhase;
+  readonly termsHash: Hex;
+  readonly method: ConfirmationMethod;
+  readonly confirmationId: string;
+  readonly actorKind: ConfirmationActorKind;
+  readonly hasSignedWorkerQr?: boolean;
+  readonly workerDeviceKind?: WorkerDeviceKind;
+  readonly disclosedBeforeAcceptance?: boolean;
+  readonly digest: Hex;
+}
+
+/** Builds a valid synthetic P1 C phase confirmation record for a frozen escrow snapshot. */
+export function buildValidPhaseConfirmation(
+  snapshot: FrozenEscrowPolicySnapshot,
+  phase: ConfirmationPhase,
+  confirmationId: string,
+  overrides?: Partial<PhaseConfirmationRecord>,
+): PhaseConfirmationRecord {
+  const isOnsite = snapshot.workPlace.kind === 'onsite';
+  const method: ConfirmationMethod = overrides?.method ?? (isOnsite ? 'onsite_signed_qr' : 'remote_single_tap');
+  const actorKind: ConfirmationActorKind = overrides?.actorKind ?? (isOnsite ? 'witness' : 'hirer');
+  const escrowId = overrides?.escrowId ?? snapshot.escrowId;
+  const termsHash = (overrides?.termsHash ?? snapshot.termsHash) as Hex;
+  const hasSignedWorkerQr = overrides?.hasSignedWorkerQr ?? isOnsite;
+  const computed = computePhaseConfirmationDigest({
+    escrowId,
+    phase: overrides?.phase ?? phase,
+    termsHash,
+    method,
+    confirmationId,
+    actorKind,
+    requiresScanCommit: isOnsite,
+    hasSignedWorkerQr,
+  });
+  const digest = overrides?.digest ?? computed.digest ?? ZERO_BYTES32;
+  return {
+    escrowId,
+    phase: overrides?.phase ?? phase,
+    termsHash,
+    method,
+    confirmationId,
+    actorKind,
+    ...(hasSignedWorkerQr ? { hasSignedWorkerQr } : {}),
+    ...(isOnsite ? { workerDeviceKind: overrides?.workerDeviceKind ?? 'phrase_authorized_phone', disclosedBeforeAcceptance: overrides?.disclosedBeforeAcceptance ?? true } : {}),
+    digest,
+  };
+}
+
+/**
+ * Validates a P1 C / P2 A phase confirmation record inside active state-machine transitions.
+ * Rejects missing, malformed, all-zero, duplicate, wrong-phase/terms/escrow, AI/auto,
+ * and non-phrase-phone on-site QR confirmations.
+ */
+export function validatePhaseConfirmationRecord(
+  record: PhaseConfirmationRecord | string | null | undefined,
+  expected: {
+    readonly escrowId: string;
+    readonly termsHash: string;
+    readonly phase: ConfirmationPhase;
+    readonly requiresScanCommit: boolean;
+  },
+  usedConfirmationIds: ReadonlySet<string>,
+  usedConfirmationDigests: ReadonlySet<string>,
+): { readonly ok: boolean; readonly reason?: string; readonly digest?: Hex; readonly confirmationId?: string } {
+  if (!record || typeof record !== 'object') {
+    return { ok: false, reason: 'invalid_or_missing_phase_confirmation' };
+  }
+  if (!BYTES32_RE.test(record.digest) || record.digest.toLowerCase() === ZERO_BYTES32) {
+    return { ok: false, reason: 'zero_or_malformed_confirmation_digest' };
+  }
+  if (record.escrowId !== expected.escrowId) {
+    return { ok: false, reason: 'confirmation_escrow_mismatch' };
+  }
+  if (record.termsHash.toLowerCase() !== expected.termsHash.toLowerCase()) {
+    return { ok: false, reason: 'confirmation_terms_mismatch' };
+  }
+  if (record.phase !== expected.phase) {
+    return { ok: false, reason: 'confirmation_phase_mismatch' };
+  }
+  if (usedConfirmationIds.has(record.confirmationId)) {
+    return { ok: false, reason: 'duplicate_confirmation_id' };
+  }
+  if (usedConfirmationDigests.has(record.digest.toLowerCase())) {
+    return { ok: false, reason: 'duplicate_confirmation_digest' };
+  }
+  if (expected.requiresScanCommit) {
+    if (record.method !== 'onsite_signed_qr' || !record.hasSignedWorkerQr) {
+      return { ok: false, reason: 'onsite_signed_qr_mandatory' };
+    }
+    const devCheck = verifyWorkerDeviceAction({
+      deviceKind: record.workerDeviceKind ?? 'phrase_authorized_phone',
+      action: 'onsite_qr_presence_grant',
+      disclosedBeforeAcceptance: record.disclosedBeforeAcceptance ?? true,
+      actorRole: 'worker',
+    });
+    if (!devCheck.ok) {
+      return { ok: false, reason: devCheck.reason };
+    }
+  } else if (record.method !== 'remote_single_tap') {
+    return { ok: false, reason: 'remote_confirmation_method_mismatch' };
+  }
+
+  const recomputed = computePhaseConfirmationDigest({
+    escrowId: record.escrowId,
+    phase: record.phase,
+    termsHash: record.termsHash,
+    method: record.method,
+    confirmationId: record.confirmationId,
+    actorKind: record.actorKind,
+    requiresScanCommit: expected.requiresScanCommit,
+    hasSignedWorkerQr: record.hasSignedWorkerQr,
+  });
+  if (!recomputed.ok || !recomputed.digest) {
+    return { ok: false, reason: recomputed.reason ?? 'invalid_phase_confirmation' };
+  }
+  if (recomputed.digest.toLowerCase() !== record.digest.toLowerCase()) {
+    return { ok: false, reason: 'confirmation_digest_mismatch' };
+  }
+  return { ok: true, digest: recomputed.digest, confirmationId: record.confirmationId };
+}
 
 export function computePhaseConfirmationDigest(
   input: PhaseConfirmationInput,

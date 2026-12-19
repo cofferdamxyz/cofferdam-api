@@ -263,6 +263,33 @@ export class FakeCaseThreadSink {
   }
 
   /**
+   * Slice 7.1 Important 5 (O4.9 amendment): Opens the narrow frozen-record read-only window
+   * for the unvoted 3rd seat IMMEDIATELY when 2 matching votes establish a panel ruling
+   * (while settlement receipt is still pending), revoking all other seats at once.
+   */
+  openPendingRulingThirdSeatWindow(
+    atMs: number,
+    exception: {
+      readonly seatLabel: SeatLabel;
+      readonly caseViewToken: string;
+      readonly expiresAtMs: number;
+    },
+  ): void {
+    const frozenMessageCount = this.caseMessages.length;
+    this.accessClosed = true;
+    this.revokeAllSeats(atMs);
+    this.revokedTokens.delete(exception.caseViewToken);
+    this.compensationException = {
+      seatLabel: exception.seatLabel,
+      caseViewToken: exception.caseViewToken,
+      expiresAtMs: exception.expiresAtMs,
+      frozenMessageCount,
+      outcomeHiddenInUi: true,
+      publicSettlementMayRevealOutcome: true,
+    };
+  }
+
+  /**
    * Closes case access on settlement, starts the 30-day encrypted retention clock, and
    * optionally preserves the narrow O4.9 C frozen-record read-only exception for an unvoted 3rd seat.
    */
@@ -275,7 +302,7 @@ export class FakeCaseThreadSink {
       readonly expiresAtMs: number;
     },
   ): void {
-    const frozenMessageCount = this.caseMessages.length;
+    const preservedFrozenCount = this.compensationException?.frozenMessageCount ?? this.caseMessages.length;
     this.accessClosed = true;
     this.closedAtMs = atMs;
     this.retentionExpiresAtMs = atMs + CASE_RETENTION_MS;
@@ -287,7 +314,7 @@ export class FakeCaseThreadSink {
         seatLabel: compensationVoteException.seatLabel,
         caseViewToken: compensationVoteException.caseViewToken,
         expiresAtMs: compensationVoteException.expiresAtMs,
-        frozenMessageCount,
+        frozenMessageCount: preservedFrozenCount,
         outcomeHiddenInUi: true,
         publicSettlementMayRevealOutcome: true,
       };

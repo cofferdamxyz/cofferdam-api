@@ -85,6 +85,7 @@ export interface FrozenEscrowPolicySnapshot {
   readonly quoteSignerId: string;
   readonly token: TokenSymbol;
   readonly funderId: string;
+  readonly hiringEntityId: string;
   readonly refundToId: string;
   readonly workerId: string;
   readonly feePayeeId: string;
@@ -146,14 +147,14 @@ export interface ArbiterCandidate {
   readonly accountRootId: string;
   readonly role: ArbiterCandidateRole;
   readonly optedIn: boolean;
-  /** O4.1 B: unique passport-bound human, age 18+, active High passkey, good standing, conduct accepted. */
-  readonly passportBoundHuman?: boolean;
-  readonly ageYears?: number;
-  readonly hasActiveHighPasskey?: boolean;
-  readonly goodStanding?: boolean;
-  readonly acceptedConductAndConfidentiality?: boolean;
+  /** O4.1 B: explicit positive qualification facts (missing/undefined fails closed as incomplete observation). */
+  readonly passportBoundHuman: boolean;
+  readonly ageYears: number;
+  readonly hasActiveHighPasskey: boolean;
+  readonly goodStanding: boolean;
+  readonly acceptedConductAndConfidentiality: boolean;
   /** O4.2 C: free multilingual training & practical assessment passed; optional verified ESCO/COBRA specialties. */
-  readonly trainingAssessmentPassed?: boolean;
+  readonly trainingAssessmentPassed: boolean;
   readonly verifiedSpecialties?: readonly string[];
   /** O4.3 C: one verified residence country per arbiter. */
   readonly country: CountryCode;
@@ -166,10 +167,11 @@ export interface ArbiterCandidate {
   readonly coarseAreaRings: readonly string[];
   /** Simulated geometric distance in km (used only to prove closer foreign candidates are excluded; NEVER a selection weight). */
   readonly distanceKm: number;
-  /** O4.7 C: renewable availability up to 8h; max 1 active accepted case; ignored invite disables availability. */
-  readonly availableUntilMs?: number;
+  /** O4.7 C: renewable availability session (<= 8h duration); max 1 active accepted case; ignored invite disables availability. */
+  readonly availableFromMs: number;
+  readonly availableUntilMs: number;
   readonly availabilityDisabledByIgnoredInvite?: boolean;
-  readonly activeCaseCount?: number;
+  readonly activeCaseCount: number;
   readonly companyAnchor?: string;
   /**
    * Historical Slice 6.1 fields retained ONLY to verify O4.6 C1 blind selection does NOT
@@ -199,6 +201,22 @@ export interface InvitePreview {
   readonly expertiseRequirement: string | null;
 }
 
+export interface ShortageInvitationAttempt {
+  readonly inviteId: string;
+  readonly role: 'primary' | 'reserve' | 'replacement';
+  readonly invitedAtMs: number;
+  readonly expiresAtMs: number;
+  readonly deliveryStatus: 'delivered' | 'notification_failed';
+  readonly response: 'pending' | 'accepted' | 'declined' | 'expired_ignored';
+}
+
+export interface ShortageServiceHealth {
+  readonly directoryHealthy: boolean;
+  readonly randomnessHealthy: boolean;
+  readonly notificationsHealthy: boolean;
+  readonly observationsComplete: boolean;
+}
+
 /** O4.8 C: Privacy-preserving independently verifiable shortage record (zero arbiter identities or small-area leaks). */
 export interface ShortageRecord {
   readonly policyVersion: string;
@@ -207,9 +225,15 @@ export interface ShortageRecord {
   readonly requiredLanguage: LanguageCode | null;
   readonly requiredMinimumCandidates: number;
   readonly stageAggregateCounts: readonly { readonly stageIndex: number; readonly eligibleCount: number }[];
+  readonly formationStartedAtMs: number | null;
+  readonly formationDeadlineMs: number | null;
   readonly formationAttempts: number;
+  readonly missingObservationCount: number;
+  readonly specialistOnlyShortfall: boolean;
+  readonly invitationAttempts: readonly ShortageInvitationAttempt[];
+  readonly serviceHealth: ShortageServiceHealth;
   readonly recordedAtMs: number;
-  readonly infrastructureHealthy: true;
+  readonly infrastructureHealthy: boolean;
   readonly reason:
     | 'confirmed_nationwide_below_12'
     | 'confirmed_domestic_language_shortage'
@@ -217,12 +241,19 @@ export interface ShortageRecord {
     | 'exhausted_eligible_replacements';
 }
 
+export type OutageReason =
+  | 'directory_unavailable'
+  | 'timeout'
+  | 'notification_failure'
+  | 'randomness_unavailable'
+  | 'incomplete_candidate_observations';
+
 export type DirectoryLookupResult =
   | { readonly ok: true; readonly candidates: readonly ArbiterCandidate[] }
-  | { readonly ok: false; readonly reason: 'directory_unavailable' | 'timeout' | 'notification_failure' | 'randomness_unavailable' };
+  | { readonly ok: false; readonly reason: OutageReason };
 
 export interface CandidateDirectory {
-  lookup(query: { readonly country: CountryCode }): DirectoryLookupResult;
+  lookup(query: { readonly country: CountryCode; readonly nowMs?: number }): DirectoryLookupResult;
 }
 
 export type PanelSelectionResult =
@@ -230,11 +261,13 @@ export type PanelSelectionResult =
       readonly outcome: 'seated';
       readonly selected: readonly [ArbiterCandidate, ArbiterCandidate, ArbiterCandidate];
       readonly reserves: readonly [ArbiterCandidate, ArbiterCandidate, ArbiterCandidate];
+      readonly remainingEligiblePool: readonly ArbiterCandidate[];
       readonly eligiblePoolCount: number;
       readonly specialistSeated: boolean;
       readonly specialistUnavailableDisclosed: boolean;
       readonly expandedToRingIndex: number;
       readonly expandedRingLabel: string;
+      readonly stageAggregateCounts: readonly { readonly stageIndex: number; readonly eligibleCount: number }[];
       readonly excludedCrossBorderCount: number;
       readonly excludedConflictCount: number;
       readonly excludedDuplicatePersonCount: number;
@@ -244,7 +277,7 @@ export type PanelSelectionResult =
     }
   | {
       readonly outcome: 'retryable_outage';
-      readonly reason: 'directory_unavailable' | 'timeout' | 'notification_failure' | 'randomness_unavailable';
+      readonly reason: OutageReason;
     }
   | {
       readonly outcome: 'confirmed_shortage';
@@ -300,10 +333,12 @@ export interface EvidenceSubmissionInput {
   readonly originalRef?: string;
 }
 
-/** O4.12 C: Simulated private vote eligibility proof (fail-closed when invalid/missing under proof enforcement). */
+/** O4.12 C: Simulated private vote eligibility proof bound to exact case revision (mandatory in normal path). */
 export interface VoteEligibilityProof {
   readonly escrowId: string;
   readonly seatLabel: string;
+  readonly recordRevision: number;
+  readonly recordDigest: string;
   readonly commitmentHash: string;
   readonly simulatedProofValid: boolean;
 }
@@ -330,6 +365,19 @@ export interface ExceptionalReviewRecord {
   readonly autoReversed: false;
 }
 
+/** O7 B2 [DESIGN PROPOSAL]: Simulated party authorization record over exact agreement terms & validity. */
+export interface AgreementAuthorizationRecord {
+  readonly escrowId: string;
+  readonly chainId: number;
+  readonly disputeId: string;
+  readonly workerShareBps: WorkerShareBps;
+  readonly agreementNonce: number;
+  readonly validUntilMs: number;
+  readonly party: 'hirer' | 'worker';
+  readonly signerId: string;
+  readonly signature: string;
+}
+
 /** O7 B2 [DESIGN PROPOSAL]: Dual-signed, chain-registered mutual agreement commitment. */
 export interface MutualAgreementRegistrationInput {
   readonly escrowId: string;
@@ -337,10 +385,11 @@ export interface MutualAgreementRegistrationInput {
   readonly disputeId: string;
   readonly workerShareBps: WorkerShareBps;
   readonly agreementNonce: number;
+  readonly validUntilMs: number;
   readonly funderId: string;
   readonly workerId: string;
-  readonly funderSig: string;
-  readonly workerSig: string;
+  readonly hirerAuth: AgreementAuthorizationRecord;
+  readonly workerAuth: AgreementAuthorizationRecord;
 }
 
 export interface RegisteredMutualAgreement extends MutualAgreementRegistrationInput {
@@ -354,6 +403,8 @@ export interface SafeApprovalInput {
   readonly signerId: string;
   readonly role: 'safe_signer' | 'relay' | 'quote_signer' | 'bot' | 'plane';
   readonly workerShareBps: WorkerShareBps;
+  /** O5 C: optional explicit evidence record revision bound to this approval. */
+  readonly expectedRevision?: number;
 }
 
 export interface PayoutLedger {

@@ -19,6 +19,7 @@ import {
   PILOT_DURATIONS_MS,
   SafePolicyApprovalRegistry,
   checkMinimumFeeCompatibility,
+  confirmEscrowFunded,
   freezeMarketQuote,
   isAllowedWorkerShareBps,
   validateQuoteLifetime,
@@ -36,6 +37,7 @@ import {
   OfferLifecycleSimulator,
   RecurringEscrowSimulator,
   ZERO_BYTES32,
+  buildValidPhaseConfirmation,
   computePhaseConfirmationDigest,
   verifyPublicOneOffSchedulingFields,
   verifyWorkerDeviceAction,
@@ -47,7 +49,7 @@ import {
   projectReadOnlyOsQueueItem,
   verifyGtmSafeSigningCeremony,
 } from './rolloutReadiness.ts';
-import { FakeEscrowSettlementChain } from './settlementChain.ts';
+import { FakeEscrowSettlementChain, createSimulatedAgreementAuth } from './settlementChain.ts';
 import {
   ArbitrationPilotMachine,
   assertConservation,
@@ -61,6 +63,7 @@ import {
   createFakeClock,
   type ArbiterCandidate,
   type CandidateDirectory,
+  type WorkerShareBps,
 } from './types.ts';
 
 const SAFE_SIGNERS = ['safe-signer-1', 'safe-signer-2', 'safe-signer-3'] as const;
@@ -74,6 +77,15 @@ function makeCandidate(id: string): ArbiterCandidate {
     accountRootId: `root_${id}`,
     role: 'user',
     optedIn: true,
+    passportBoundHuman: true,
+    ageYears: 34,
+    hasActiveHighPasskey: true,
+    goodStanding: true,
+    acceptedConductAndConfidentiality: true,
+    trainingAssessmentPassed: true,
+    availableFromMs: T0,
+    availableUntilMs: T0 + 8 * 3_600_000,
+    activeCaseCount: 0,
     country: 'US',
     countryVerified: true,
     verifiedLanguages: ['en'],
@@ -89,7 +101,70 @@ function makeCandidate(id: string): ArbiterCandidate {
 
 function makeSimpleDirectory(count = 12): CandidateDirectory {
   const candidates = Array.from({ length: count }, (_, i) => makeCandidate(`c${i + 1}`));
-  return { lookup: () => ({ ok: true, candidates }) };
+  return {
+    lookup: (q) => ({
+      ok: true,
+      candidates:
+        q.nowMs === undefined
+          ? candidates
+          : candidates.map((c) => ({
+              ...c,
+              availableFromMs: q.nowMs! - 1_000,
+              availableUntilMs: q.nowMs! + 8 * 3_600_000 - 1_000,
+            })),
+    }),
+  };
+}
+
+function acceptAllPendingInvitations(machine: ArbitrationPilotMachine): void {
+  const pending = machine.state.activeInvitations.filter((inv) => inv.response === 'pending');
+  for (const inv of pending) {
+    expect(machine.acceptPanelInvitation({ candidateId: inv.candidateId, impartialityDeclared: true }).ok).toBe(true);
+  }
+}
+
+function voteWithProof(machine: ArbitrationPilotMachine, caseViewToken: string, shareBps: WorkerShareBps) {
+  const seat = machine.state.panelSeats.find((s) => s.seatStatus === 'active' && s.caseViewToken === caseViewToken);
+  const proof = createSimulatedVoteProof(
+    machine.state.snapshot.escrowId,
+    seat ? seat.seatLabel : 'seat_1',
+    caseViewToken,
+    machine.state.evidenceRecordRevision,
+    machine.state.evidenceRecordDigest,
+  );
+  return machine.castPanelVote({ caseViewToken, shareBps, proof });
+}
+
+function buildAgreementAuthPair(
+  machine: ArbitrationPilotMachine,
+  workerShareBps: WorkerShareBps,
+  agreementNonce: number,
+  validUntilMs: number,
+  disputeId?: string,
+) {
+  const s = machine.state.snapshot;
+  const resolvedDisputeId = disputeId ?? machine.state.disputeId!;
+  const hirerAuth = createSimulatedAgreementAuth({
+    party: 'hirer',
+    signerId: s.funderId,
+    escrowId: s.escrowId,
+    chainId: machine.state.disputeChainId,
+    disputeId: resolvedDisputeId,
+    workerShareBps,
+    agreementNonce,
+    validUntilMs,
+  });
+  const workerAuth = createSimulatedAgreementAuth({
+    party: 'worker',
+    signerId: s.workerId,
+    escrowId: s.escrowId,
+    chainId: machine.state.disputeChainId,
+    disputeId: resolvedDisputeId,
+    workerShareBps,
+    agreementNonce,
+    validUntilMs,
+  });
+  return { disputeId: resolvedDisputeId, validUntilMs, hirerAuth, workerAuth };
 }
 
 describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1–P6, O1–O3, O4.14-B/C)', () => {
@@ -399,6 +474,8 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
     expect(firstDirect.protocolFeeFunded).toBe(0n);
     expect(firstDirect.disputeDepositFunded).toBe(15_000_000n); // Deposit NEVER waived
     expect(firstDirect.excludedFromOrganicMetrics).toBe(true); // Direct excluded from organic metrics
+    // Slice 7.1 Important 6: Authoritative funding starts the 30-day entity waiver clock
+    confirmEscrowFunded(waivers, { snapshot: firstDirect, fundedAtMs: T0 });
 
     // Same entity, different account, 30d + 1ms later -> waiver expired, pays 2%
     const afterWaiver = freezeMarketQuote(registry, {
@@ -444,7 +521,7 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
       thread: new FakeCaseThreadSink(),
       authorizedSafeSigners: SAFE_SIGNERS,
     });
-    expect(ownMachine.witnessCheckIn('0xown_in').ok).toBe(true);
+    expect(ownMachine.witnessCheckIn(buildValidPhaseConfirmation(ownSnap, 'check_in', 'conf_own_in')).ok).toBe(true);
     expect(ownMachine.openDispute('hirer')).toEqual({ ok: false, reason: 'own_job_excluded' });
     ownClock.advanceMs(PILOT_DURATIONS_MS.TWENTY_FOUR_HOURS + 1);
     expect(ownMachine.permissionlessClaimAfterCheckoutTimeout().ok).toBe(true);
@@ -625,7 +702,7 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
       thread,
       authorizedSafeSigners: SAFE_SIGNERS,
     });
-    expect(machine.witnessCheckIn('0xin').ok).toBe(true);
+    expect(machine.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_o5_in')).ok).toBe(true);
     expect(machine.openDispute('hirer').ok).toBe(true);
 
     expect(machine.state.settlementDeadlineMs).toBe(T0 + 48 * 3_600_000);
@@ -636,11 +713,12 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
 
     clock.setMs(machine.state.settlementDeadlineMs! + 1);
     expect(machine.beginAdjudication().ok).toBe(true);
+    acceptAllPendingInvitations(machine);
     const seat0 = machine.state.panelSeats[0]!;
     if (seat0.seatStatus !== 'active') throw new Error('expected active seat');
 
     // Voting blocked before rebuttal closure without dual waiver
-    expect(machine.castPanelVote({ caseViewToken: seat0.caseViewToken, shareBps: 5000 })).toEqual({
+    expect(voteWithProof(machine, seat0.caseViewToken, 5000)).toEqual({
       ok: false,
       reason: 'rebuttal_window_still_open',
     });
@@ -688,7 +766,7 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
     // Response denial blocks adjudication even after T+120h, while preserving worker-protective timeout after T+168h
     clock.setMs(machine.state.rebuttalDeadlineMs! + 1);
     expect(machine.flagResponseOpportunityDenied('party_blocked_from_rebuttal').ok).toBe(true);
-    expect(machine.castPanelVote({ caseViewToken: seat0.caseViewToken, shareBps: 5000 })).toEqual({
+    expect(voteWithProof(machine, seat0.caseViewToken, 5000)).toEqual({
       ok: false,
       reason: 'response_opportunity_denied_blocks_adjudication',
     });
@@ -723,7 +801,7 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
         authorizedSafeSigners: SAFE_SIGNERS,
         chain,
       });
-      expect(machine.witnessCheckIn('0xin').ok).toBe(true);
+      expect(machine.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_o7_a')).ok).toBe(true);
       expect(machine.openDispute('hirer').ok).toBe(true);
 
       clock.setMs(machine.state.settlementDeadlineMs! - 1_000);
@@ -731,13 +809,11 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
         machine.registerMutualAgreement({
           escrowId: snap.escrowId,
           chainId: 8453,
-          disputeId: 'disp_1',
           workerShareBps: 5000,
           agreementNonce: 1,
           funderId: 'hirer_1',
           workerId: 'worker_1',
-          funderSig: '0xsig_f_1',
-          workerSig: '0xsig_w_1',
+          ...buildAgreementAuthPair(machine, 5000, 1, machine.state.agreementExecutionDeadlineMs!),
         }).ok,
       ).toBe(true);
 
@@ -746,13 +822,11 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
         machine.registerMutualAgreement({
           escrowId: snap.escrowId,
           chainId: 8453,
-          disputeId: 'disp_1',
           workerShareBps: 2500,
           agreementNonce: 1,
           funderId: 'hirer_1',
           workerId: 'worker_1',
-          funderSig: '0xsig_f_dup',
-          workerSig: '0xsig_w_dup',
+          ...buildAgreementAuthPair(machine, 2500, 1, machine.state.agreementExecutionDeadlineMs!),
         }),
       ).toEqual({ ok: false, reason: 'stale_agreement_nonce' });
 
@@ -761,13 +835,11 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
         machine.registerMutualAgreement({
           escrowId: snap.escrowId,
           chainId: 8453,
-          disputeId: 'disp_1',
           workerShareBps: 7500,
           agreementNonce: 2,
           funderId: 'hirer_1',
           workerId: 'worker_1',
-          funderSig: '0xsig_f_2',
-          workerSig: '0xsig_w_2',
+          ...buildAgreementAuthPair(machine, 7500, 2, machine.state.agreementExecutionDeadlineMs!),
         }).ok,
       ).toBe(true);
 
@@ -777,23 +849,22 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
         machine.registerMutualAgreement({
           escrowId: snap.escrowId,
           chainId: 8453,
-          disputeId: 'disp_1',
           workerShareBps: 10000,
           agreementNonce: 3,
           funderId: 'hirer_1',
           workerId: 'worker_1',
-          funderSig: '0xsig_f_3',
-          workerSig: '0xsig_w_3',
+          ...buildAgreementAuthPair(machine, 10000, 3, machine.state.agreementExecutionDeadlineMs!),
         }),
       ).toEqual({ ok: false, reason: 'agreement_registration_cutoff_passed' });
 
       expect(machine.beginAdjudication().ok).toBe(true);
+      acceptAllPendingInvitations(machine);
       const rev = machine.state.evidenceRecordRevision;
       expect(machine.authorizeEarlyCompletion('hirer', rev).ok).toBe(true);
       expect(machine.authorizeEarlyCompletion('worker', rev).ok).toBe(true);
       const seat0 = machine.state.panelSeats[0]!;
       if (seat0.seatStatus !== 'active') throw new Error('expected active seat');
-      expect(machine.castPanelVote({ caseViewToken: seat0.caseViewToken, shareBps: 2500 })).toEqual({
+      expect(voteWithProof(machine, seat0.caseViewToken, 2500)).toEqual({
         ok: false,
         reason: 'pending_mutual_agreement_blocks_adjudication',
       });
@@ -834,20 +905,18 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
         thread: new FakeCaseThreadSink(),
         authorizedSafeSigners: SAFE_SIGNERS,
       });
-      expect(machine.witnessCheckIn('0xin').ok).toBe(true);
+      expect(machine.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_o7_b')).ok).toBe(true);
       expect(machine.openDispute('hirer').ok).toBe(true);
       clock.setMs(machine.state.settlementDeadlineMs!);
       expect(
         machine.registerMutualAgreement({
           escrowId: snap.escrowId,
           chainId: 8453,
-          disputeId: 'disp_2',
           workerShareBps: 5000,
           agreementNonce: 1,
           funderId: 'hirer_1',
           workerId: 'worker_1',
-          funderSig: '0xf',
-          workerSig: '0xw',
+          ...buildAgreementAuthPair(machine, 5000, 1, machine.state.agreementExecutionDeadlineMs!),
         }).ok,
       ).toBe(true);
       clock.setMs(machine.state.agreementExecutionDeadlineMs! + 1); // T+50h + 1ms
@@ -1172,7 +1241,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         authorizedSafeSigners: SAFE_SIGNERS,
         chain,
       });
-      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_500_m')).ok).toBe(true);
       expect(m.openDispute('hirer').ok).toBe(true);
       expect(m.proposeMutualSettlement('hirer', 7500).ok).toBe(true);
       const acc = m.acceptMutualSettlement('worker');
@@ -1201,12 +1270,12 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         thread,
         authorizedSafeSigners: SAFE_SIGNERS,
         chain,
-        requireVoteProof: true,
       });
-      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_500_p3')).ok).toBe(true);
       expect(m.openDispute('worker').ok).toBe(true);
       clock.setMs(m.state.settlementDeadlineMs! + 1);
       expect(m.beginAdjudication().ok).toBe(true);
+      acceptAllPendingInvitations(m);
       expect(m.submitEvidence({ party: 'worker', evidenceRef: 'ev_work', summary: 'Completed deliverable' }).ok).toBe(true);
       clock.setMs(m.state.rebuttalDeadlineMs! + 1);
 
@@ -1222,9 +1291,27 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         ok: false,
         reason: 'missing_or_invalid_vote_proof',
       });
-      const p0 = createSimulatedVoteProof(snap.escrowId, s0.seatLabel, s0.caseViewToken);
-      const p1 = createSimulatedVoteProof(snap.escrowId, s1.seatLabel, s1.caseViewToken);
-      const p2 = createSimulatedVoteProof(snap.escrowId, s2.seatLabel, s2.caseViewToken);
+      const p0 = createSimulatedVoteProof(
+        snap.escrowId,
+        s0.seatLabel,
+        s0.caseViewToken,
+        m.state.evidenceRecordRevision,
+        m.state.evidenceRecordDigest,
+      );
+      const p1 = createSimulatedVoteProof(
+        snap.escrowId,
+        s1.seatLabel,
+        s1.caseViewToken,
+        m.state.evidenceRecordRevision,
+        m.state.evidenceRecordDigest,
+      );
+      const p2 = createSimulatedVoteProof(
+        snap.escrowId,
+        s2.seatLabel,
+        s2.caseViewToken,
+        m.state.evidenceRecordRevision,
+        m.state.evidenceRecordDigest,
+      );
 
       expect(m.castPanelVote({ caseViewToken: s0.caseViewToken, shareBps: 10000, proof: p0 }).ok).toBe(true);
       const v2 = m.castPanelVote({ caseViewToken: s1.caseViewToken, shareBps: 10000, proof: p1 });
@@ -1271,10 +1358,11 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         authorizedSafeSigners: SAFE_SIGNERS,
         chain,
       });
-      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_500_p2')).ok).toBe(true);
       expect(m.openDispute('worker').ok).toBe(true);
       clock.setMs(m.state.settlementDeadlineMs! + 1);
       expect(m.beginAdjudication().ok).toBe(true);
+      acceptAllPendingInvitations(m);
       clock.setMs(m.state.rebuttalDeadlineMs! + 1);
       const s0 = m.state.panelSeats[0]!;
       const s1 = m.state.panelSeats[1]!;
@@ -1282,8 +1370,8 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
       if (s0.seatStatus !== 'active' || s1.seatStatus !== 'active' || s2.seatStatus !== 'active') {
         throw new Error('expected active seats');
       }
-      expect(m.castPanelVote({ caseViewToken: s0.caseViewToken, shareBps: 10000 }).ok).toBe(true);
-      const v2 = m.castPanelVote({ caseViewToken: s1.caseViewToken, shareBps: 10000 });
+      expect(voteWithProof(m, s0.caseViewToken, 10000).ok).toBe(true);
+      const v2 = voteWithProof(m, s1.caseViewToken, 10000);
       chain.includeTx(v2.txId!, clock.nowMs());
       expect(m.reconcileSettlement().ok).toBe(true);
       expect(m.state.resolverRewardLedger?.reservedPendingLiability).toBe(5_000_000n);
@@ -1298,7 +1386,16 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         chain: FakeEscrowSettlementChain.restoreChainState(chain.serializeChainState()),
       });
       clock.setMs(s2.voteDeadlineMs + 1);
-      expect(restored.castCompensationOnlyVote({ caseViewToken: s2.caseViewToken, shareBps: 10000 })).toEqual({
+      const lateProof = createSimulatedVoteProof(
+        snap.escrowId,
+        s2.seatLabel,
+        s2.caseViewToken,
+        restored.state.evidenceRecordRevision,
+        restored.state.evidenceRecordDigest,
+      );
+      expect(
+        restored.castCompensationOnlyVote({ caseViewToken: s2.caseViewToken, shareBps: 10000, proof: lateProof }),
+      ).toEqual({
         ok: false,
         reason: 'third_seat_vote_deadline_expired',
       });
@@ -1324,7 +1421,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         authorizedSafeSigners: SAFE_SIGNERS,
         chain,
       });
-      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_500_safe')).ok).toBe(true);
       expect(m.openDispute('hirer').ok).toBe(true);
       clock.setMs(m.state.settlementDeadlineMs! + 1);
       expect(m.beginAdjudication().ok).toBe(true);
@@ -1361,7 +1458,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         thread: new FakeCaseThreadSink(snap.escrowId),
         authorizedSafeSigners: SAFE_SIGNERS,
       });
-      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_500_to')).ok).toBe(true);
       expect(m.openDispute('hirer').ok).toBe(true);
       clock.setMs(m.state.disputeDeadlineMs! + 1);
       expect(m.permissionlessClaimAfterDisputeTimeout().ok).toBe(true);
@@ -1400,7 +1497,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
       authorizedSafeSigners: SAFE_SIGNERS,
       chain,
     });
-    expect(m.witnessCheckIn('0xin').ok).toBe(true);
+    expect(m.witnessCheckIn(buildValidPhaseConfirmation(snap, 'check_in', 'conf_o411')).ok).toBe(true);
     expect(m.openDispute('hirer').ok).toBe(true);
     clock.setMs(m.state.settlementDeadlineMs! + 1);
     expect(m.beginAdjudication().ok).toBe(true);

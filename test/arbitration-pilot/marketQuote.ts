@@ -195,32 +195,81 @@ export interface QuoteFreezeRequest {
 
 /**
  * O1 C: Tracks the single 30-day protocol-fee waiver per eligible hiring entity, starting
- * from its first funded Work escrow of either kind (`OneOff` or `Recurring`).
+ * ONCE on its first authoritative funded Work escrow of either kind (`OneOff` or `Recurring`).
+ * Quote previews, rejected quotes, expired quotes, and abandoned quotes NEVER start this clock.
  * Never resets by account, repeat hire, or mode, and never removes a required dispute deposit.
  */
 export class HiringEntityWaiverTracker {
   private readonly firstFundedAtMsByEntity = new Map<string, number>();
+  private readonly fundedEscrowIds = new Set<string>();
   private readonly waiverDurationMs = 30 * 24 * 3_600_000;
 
-  isWaiverActive(entityId: string, nowMs: number): boolean {
+  /** Pure read-only check used during quote preview/issuance (NEVER mutates state). */
+  isWaiverActive(entityId: string, atMs: number): boolean {
     const first = this.firstFundedAtMsByEntity.get(entityId);
-    if (first === undefined) return true; // First funded Work escrow starts the 30-day window
-    return nowMs <= first + this.waiverDurationMs;
+    if (first === undefined) return true;
+    return atMs >= first && atMs <= first + this.waiverDurationMs;
   }
 
-  recordFundedEscrow(entityId: string, workKind: 'OneOff' | 'Recurring', fundedAtMs: number): boolean {
-    void workKind; // Either kind starts and shares the single 30-day entity clock
-    const existing = this.firstFundedAtMsByEntity.get(entityId);
-    if (existing === undefined) {
-      this.firstFundedAtMsByEntity.set(entityId, fundedAtMs);
-      return true;
+  /**
+   * Authoritatively records a confirmed funded Work escrow (`OneOff` or `Recurring`).
+   * Starts the single 30-day entity clock ONCE on first genuine funding.
+   */
+  recordAuthoritativeFunding(input: {
+    readonly entityId: string;
+    readonly escrowId: string;
+    readonly workKind: 'OneOff' | 'Recurring';
+    readonly quoteIssuedAtMs: number;
+    readonly quoteExpiryMs: number;
+    readonly waiverQuoted: boolean;
+    readonly fundedAtMs: number;
+  }): { readonly ok: boolean; readonly waiverApplied: boolean; readonly reason?: string } {
+    void input.workKind; // Both OneOff and Recurring share the single 30-day entity clock
+    if (input.fundedAtMs < input.quoteIssuedAtMs || input.fundedAtMs > input.quoteExpiryMs) {
+      return { ok: false, waiverApplied: false, reason: 'quote_expired_before_funding' };
     }
-    return fundedAtMs <= existing + this.waiverDurationMs;
+    if (this.fundedEscrowIds.has(input.escrowId)) {
+      return { ok: false, waiverApplied: false, reason: 'escrow_already_recorded_funded' };
+    }
+
+    const existing = this.firstFundedAtMsByEntity.get(input.entityId);
+    const activeAtFunding =
+      existing === undefined ? true : input.fundedAtMs >= existing && input.fundedAtMs <= existing + this.waiverDurationMs;
+
+    if (input.waiverQuoted && !activeAtFunding) {
+      return { ok: false, waiverApplied: false, reason: 'waiver_expired_before_funding' };
+    }
+
+    if (existing === undefined) {
+      this.firstFundedAtMsByEntity.set(input.entityId, input.fundedAtMs);
+    }
+    this.fundedEscrowIds.add(input.escrowId);
+    return { ok: true, waiverApplied: input.waiverQuoted && activeAtFunding };
   }
 
   getFirstFundedAtMs(entityId: string): number | undefined {
     return this.firstFundedAtMsByEntity.get(entityId);
   }
+}
+
+/** Confirms authoritative funding of a previously frozen quote snapshot, starting the entity waiver clock once. */
+export function confirmEscrowFunded(
+  waiverTracker: HiringEntityWaiverTracker,
+  input: {
+    readonly snapshot: FrozenEscrowPolicySnapshot;
+    readonly workKind?: 'OneOff' | 'Recurring';
+    readonly fundedAtMs: number;
+  },
+): { readonly ok: boolean; readonly waiverApplied: boolean; readonly reason?: string } {
+  return waiverTracker.recordAuthoritativeFunding({
+    entityId: input.snapshot.hiringEntityId,
+    escrowId: input.snapshot.escrowId,
+    workKind: input.workKind ?? 'OneOff',
+    quoteIssuedAtMs: input.snapshot.quoteIssuedAtMs,
+    quoteExpiryMs: input.snapshot.quoteExpiryMs,
+    waiverQuoted: input.snapshot.waiverApplied,
+    fundedAtMs: input.fundedAtMs,
+  });
 }
 
 /**
@@ -435,11 +484,17 @@ export function freezeMarketQuote(
     ? (request.disputeDepositBpsOverride ?? policy.disputeDepositBps)
     : 0;
 
+  // Validate deposit cap BEFORE evaluating waiver eligibility; waiver evaluation during quoting is strictly read-only!
+  if (effectiveDepositBps < 0 || effectiveDepositBps > CONSUMER_ONE_OFF_IMMUTABLE_BOUNDS.maxDisputeDepositBps) {
+    throw new Error(`dispute_deposit_exceeds_immutable_cap: ${effectiveDepositBps} > 500`);
+  }
+
+  const hiringEntityId = request.hiringEntityId ?? request.funderId;
   let waiverApplied = false;
   let protocolFeeBps = isCofferdamFunded ? 0 : (request.protocolFeeBpsOverride ?? policy.protocolFeeBps);
   if (!isCofferdamFunded && request.waiverTracker && request.protocolFeeBpsOverride === undefined) {
-    const entityId = request.hiringEntityId ?? request.funderId;
-    waiverApplied = request.waiverTracker.recordFundedEscrow(entityId, 'OneOff', quoteNowMs);
+    // O1 C (Slice 7.1 Important 6): Read-only check on quote issuance; clock starts ONLY on confirmEscrowFunded()!
+    waiverApplied = request.waiverTracker.isWaiverActive(hiringEntityId, quoteNowMs);
     if (waiverApplied) {
       protocolFeeBps = 0;
     }
@@ -448,9 +503,6 @@ export function freezeMarketQuote(
   // O4.14-B C immutable consumer OneOff caps
   if (protocolFeeBps < 0 || protocolFeeBps > CONSUMER_ONE_OFF_IMMUTABLE_BOUNDS.maxProtocolFeeBps) {
     throw new Error(`protocol_fee_exceeds_immutable_cap: ${protocolFeeBps} > 500`);
-  }
-  if (effectiveDepositBps < 0 || effectiveDepositBps > CONSUMER_ONE_OFF_IMMUTABLE_BOUNDS.maxDisputeDepositBps) {
-    throw new Error(`dispute_deposit_exceeds_immutable_cap: ${effectiveDepositBps} > 500`);
   }
   if (protocolFeeBps + effectiveDepositBps > CONSUMER_ONE_OFF_IMMUTABLE_BOUNDS.maxCombinedBps) {
     throw new Error(`combined_fee_and_deposit_exceeds_cap: ${protocolFeeBps + effectiveDepositBps} > 1000`);
@@ -568,6 +620,7 @@ export function freezeMarketQuote(
     quoteSignerId: policy.quoteSignerId,
     token: policy.token,
     funderId: request.funderId,
+    hiringEntityId,
     refundToId,
     workerId: request.workerId,
     feePayeeId,
