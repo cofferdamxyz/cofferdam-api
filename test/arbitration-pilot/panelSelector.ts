@@ -89,19 +89,21 @@ export function createSeededSimulationRng(seed = 0x51c7_0007): SimulationRng {
   };
 }
 
-/** O4.7 C: Builds pre-acceptance invite preview with zero party identities or case evidence. */
+const VALID_LANGUAGE_CODES = new Set<string>(['en', 'pt', 'es']);
+
+function isValidLanguageCode(lang: unknown): lang is LanguageCode {
+  return typeof lang === 'string' && VALID_LANGUAGE_CODES.has(lang);
+}
+
+/** O4.7 C & O4.4 C: Builds pre-acceptance invite preview from explicit frozen caseLanguage (zero country guessing). */
 export function buildInvitePreview(
   snapshot: FrozenEscrowPolicySnapshot,
   deadlineMs: number,
 ): InvitePreview {
-  const language: LanguageCode =
-    snapshot.workPlace.kind === 'remote'
-      ? snapshot.workPlace.caseLanguage
-      : snapshot.workPlace.jobCountry === 'BR'
-        ? 'pt'
-        : snapshot.workPlace.jobCountry === 'MX' || snapshot.workPlace.jobCountry === 'AR'
-          ? 'es'
-          : 'en';
+  const language = snapshot.workPlace.caseLanguage;
+  if (!isValidLanguageCode(language)) {
+    throw new Error(`missing_or_invalid_case_language: ${String(language)}`);
+  }
   return {
     category: snapshot.workPlace.kind === 'onsite' ? 'onsite_one_off_escrow' : 'remote_one_off_escrow',
     language,
@@ -163,6 +165,8 @@ function classifyCandidateRejection(
     !Number.isFinite(candidate.availableUntilMs) ||
     typeof candidate.activeCaseCount !== 'number' ||
     !Number.isFinite(candidate.activeCaseCount) ||
+    !Array.isArray(candidate.verifiedLanguages) ||
+    !candidate.verifiedLanguages.every((l) => isValidLanguageCode(l)) ||
     candidate.availableUntilMs < candidate.availableFromMs ||
     candidate.availableUntilMs - candidate.availableFromMs > PANEL_TIMING_MS.MAX_AVAILABILITY_MS ||
     candidate.activeCaseCount < 0
@@ -299,8 +303,8 @@ export function verifyShortageRecord(
   }
   const expectedCountry =
     snapshot.workPlace.kind === 'onsite' ? snapshot.workPlace.jobCountry : snapshot.workPlace.hirerCountry;
-  const expectedLang = snapshot.workPlace.kind === 'remote' ? snapshot.workPlace.caseLanguage : null;
-  if (record.targetCountry !== expectedCountry || record.requiredLanguage !== expectedLang) {
+  const expectedLang = snapshot.workPlace.caseLanguage;
+  if (!isValidLanguageCode(expectedLang) || record.targetCountry !== expectedCountry || record.requiredLanguage !== expectedLang) {
     return { valid: false, reason: 'shortage_market_scope_mismatch' };
   }
   if (
@@ -329,9 +333,24 @@ export function verifyShortageRecord(
       return { valid: false, reason: 'non_monotonic_stage_counts' };
     }
   }
+  const deliveredById = new Map(
+    record.invitationAttempts.filter((a) => a.deliveryStatus === 'delivered').map((a) => [a.inviteId, a]),
+  );
   for (const inv of record.invitationAttempts) {
     if (inv.deliveryStatus !== 'delivered') {
-      return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };
+      if (!inv.remediatedByInviteId) {
+        return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };
+      }
+      const rem = deliveredById.get(inv.remediatedByInviteId);
+      if (
+        !rem ||
+        (inv.seatSlotIndex !== undefined && rem.seatSlotIndex !== inv.seatSlotIndex) ||
+        (record.reason === 'documented_2h_formation_unsuccessful' &&
+          rem.response !== 'declined' &&
+          rem.response !== 'expired_ignored')
+      ) {
+        return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };
+      }
     }
     if (inv.invitedAtMs > record.recordedAtMs) {
       return { valid: false, reason: 'inconsistent_invitation_chronology' };
@@ -362,14 +381,15 @@ export function verifyShortageRecord(
     if (record.formationStartedAtMs === null || record.formationDeadlineMs === null) {
       return { valid: false, reason: 'missing_formation_window_timestamps' };
     }
-    if (record.invitationAttempts.length < REQUIRED_PANEL_SIZE) {
+    const deliveredAttempts = record.invitationAttempts.filter((a) => a.deliveryStatus === 'delivered');
+    if (deliveredAttempts.length < REQUIRED_PANEL_SIZE) {
       return { valid: false, reason: 'insufficient_invitation_attempts' };
     }
-    const acceptedCount = record.invitationAttempts.filter((a) => a.response === 'accepted').length;
+    const acceptedCount = deliveredAttempts.filter((a) => a.response === 'accepted').length;
     if (acceptedCount >= REQUIRED_PANEL_SIZE) {
       return { valid: false, reason: 'panel_already_formed' };
     }
-    const hasPending = record.invitationAttempts.some((a) => a.response === 'pending');
+    const hasPending = deliveredAttempts.some((a) => a.response === 'pending');
     const twoHoursElapsed = record.recordedAtMs > record.formationDeadlineMs;
     if (hasPending && !twoHoursElapsed) {
       return { valid: false, reason: 'formation_still_in_progress' };
@@ -399,8 +419,10 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
   const rng = options.rng ?? createSeededSimulationRng();
   const targetCountry =
     snapshot.workPlace.kind === 'onsite' ? snapshot.workPlace.jobCountry : snapshot.workPlace.hirerCountry;
-  const requiredLanguage: LanguageCode | null =
-    snapshot.workPlace.kind === 'remote' ? snapshot.workPlace.caseLanguage : null;
+  const requiredLanguage = snapshot.workPlace.caseLanguage;
+  if (!isValidLanguageCode(requiredLanguage)) {
+    return { outcome: 'retryable_outage', reason: 'incomplete_candidate_observations' };
+  }
 
   if (options.randomnessUnavailable) {
     return { outcome: 'retryable_outage', reason: 'randomness_unavailable' };
@@ -596,19 +618,23 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
     };
   }
 
+  const onsiteShortageReason: ShortageRecord['reason'] =
+    excludedLanguageCount > 0 ? 'confirmed_domestic_language_shortage' : 'confirmed_nationwide_below_12';
   return {
     outcome: 'confirmed_shortage',
     eligibleCount: domesticPool.length,
     reason:
-      excludedConflictCount + excludedDuplicatePersonCount > 0
-        ? 'insufficient_after_conflicts_and_dedup'
-        : 'insufficient_domestic_pool',
+      excludedLanguageCount > 0
+        ? 'insufficient_language_matches'
+        : excludedConflictCount + excludedDuplicatePersonCount > 0
+          ? 'insufficient_after_conflicts_and_dedup'
+          : 'insufficient_domestic_pool',
     expandedToRingIndex: lastRingIndex,
     shortageRecord: {
       policyVersion: snapshot.policyVersion,
       resolverPolicyCommit: snapshot.resolverPolicyCommit,
       targetCountry,
-      requiredLanguage: null,
+      requiredLanguage,
       requiredMinimumCandidates: MIN_INITIAL_DRAW_CANDIDATES,
       stageAggregateCounts: stageCounts,
       formationStartedAtMs: nowMs,
@@ -625,7 +651,7 @@ export function selectDomesticPanel(options: PanelSelectionOptions): PanelSelect
       },
       recordedAtMs: nowMs,
       infrastructureHealthy: true,
-      reason: 'confirmed_nationwide_below_12',
+      reason: onsiteShortageReason,
     },
   };
 }
@@ -642,8 +668,10 @@ export function selectDomesticReplacement(options: PanelSelectionOptions): Repla
   const rng = options.rng ?? createSeededSimulationRng();
   const targetCountry =
     snapshot.workPlace.kind === 'onsite' ? snapshot.workPlace.jobCountry : snapshot.workPlace.hirerCountry;
-  const requiredLanguage: LanguageCode | null =
-    snapshot.workPlace.kind === 'remote' ? snapshot.workPlace.caseLanguage : null;
+  const requiredLanguage = snapshot.workPlace.caseLanguage;
+  if (!isValidLanguageCode(requiredLanguage)) {
+    return { outcome: 'retryable_outage', reason: 'incomplete_candidate_observations' };
+  }
 
   if (options.randomnessUnavailable) {
     return { outcome: 'retryable_outage', reason: 'randomness_unavailable' };

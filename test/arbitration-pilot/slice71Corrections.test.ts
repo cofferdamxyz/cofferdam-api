@@ -104,7 +104,7 @@ function make500UsRemoteFixture(
     readonly directory?: CandidateDirectory;
     readonly workPlace?:
       | { readonly kind: 'remote'; readonly hirerCountry: 'US'; readonly caseLanguage: 'en' }
-      | { readonly kind: 'onsite'; readonly jobCountry: 'US'; readonly coarseAreaRings: readonly string[] };
+      | { readonly kind: 'onsite'; readonly jobCountry: 'US'; readonly caseLanguage: 'en'; readonly coarseAreaRings: readonly string[] };
     readonly capacityTracker?: ActiveCaseCapacityTracker;
     readonly notificationFailure?: () => boolean;
     readonly randomnessUnavailable?: () => boolean;
@@ -1037,7 +1037,7 @@ describe('Slice 7.1 — Independent review corrections (Important 1–8)', () =>
     // 7b. On-site lifecycle: requires signed worker QR from phrase-authorized phone (linked phone & remote tap rejected)
     {
       const { snap, machine } = make500UsRemoteFixture('esc_71_imp7_onsite', {
-        workPlace: { kind: 'onsite', jobCountry: 'US', coarseAreaRings: ['muni:austin', 'country:US'] },
+        workPlace: { kind: 'onsite', jobCountry: 'US', caseLanguage: 'en', coarseAreaRings: ['muni:austin', 'country:US'] },
       });
       const validQrIn = buildValidPhaseConfirmation(snap, 'check_in', 'conf_qr_in_1');
       // Remote tap on on-site rejected

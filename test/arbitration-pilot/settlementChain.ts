@@ -25,6 +25,7 @@ import type {
 export type ChainRevertReason =
   | 'dispute_window_expired'
   | 'agreement_grace_expired'
+  | 'pending_agreement_has_priority'
   | 'already_settled'
   | 'execution_reverted';
 
@@ -549,6 +550,25 @@ export class FakeEscrowSettlementChain {
       };
       this.latestIncludedAtMs = includedAtMs;
       return tx.inclusion;
+    }
+
+    // Panel or Safe ruling: MUST NOT displace an active timely registered mutual agreement during grace (<= T+50h)!
+    const activeReg = this.registeredAgreements.get(tx.escrowId);
+    if (activeReg && activeReg.registeredAtMs <= includedAtMs && !activeReg.executed) {
+      const authoritativeGraceCutoff = Math.min(
+        effectiveDisputeDeadlineMs,
+        anchor?.agreementExecutionDeadlineMs ?? activeReg.executionDeadlineMs,
+        activeReg.executionDeadlineMs,
+      );
+      if (includedAtMs <= authoritativeGraceCutoff) {
+        tx.inclusion = {
+          status: 'included_reverted',
+          includedAtMs,
+          revertReason: 'pending_agreement_has_priority',
+        };
+        this.latestIncludedAtMs = includedAtMs;
+        return tx.inclusion;
+      }
     }
 
     // Panel or Safe ruling: MUST be included on or before disputeDeadlineMs

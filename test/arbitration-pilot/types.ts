@@ -40,6 +40,8 @@ export type WorkPlaceFrozen =
   | {
       readonly kind: 'onsite';
       readonly jobCountry: CountryCode;
+      /** Explicit agreed case language fixed privately before funding (O4.4 C; never guessed from country). */
+      readonly caseLanguage: LanguageCode;
       /** Coarse rings ordered local -> wider -> country (never published in thread). */
       readonly coarseAreaRings: readonly string[];
     }
@@ -207,7 +209,15 @@ export interface ShortageInvitationAttempt {
   readonly invitedAtMs: number;
   readonly expiresAtMs: number;
   readonly deliveryStatus: 'delivered' | 'notification_failed';
-  readonly response: 'pending' | 'accepted' | 'declined' | 'expired_ignored';
+  readonly seatSlotIndex?: number;
+  readonly remediatedByInviteId?: string;
+  readonly response:
+    | 'pending'
+    | 'accepted'
+    | 'declined'
+    | 'expired_ignored'
+    | 'not_delivered'
+    | 'cancelled_case_closed';
 }
 
 export interface ShortageServiceHealth {
@@ -222,7 +232,7 @@ export interface ShortageRecord {
   readonly policyVersion: string;
   readonly resolverPolicyCommit: string;
   readonly targetCountry: CountryCode;
-  readonly requiredLanguage: LanguageCode | null;
+  readonly requiredLanguage: LanguageCode;
   readonly requiredMinimumCandidates: number;
   readonly stageAggregateCounts: readonly { readonly stageIndex: number; readonly eligibleCount: number }[];
   readonly formationStartedAtMs: number | null;

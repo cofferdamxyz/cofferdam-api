@@ -1127,7 +1127,7 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
       workerId: 'w_br',
       jobStartTimeMs: T0,
       resolverPhase: 'post_launch_panel_with_safe_fallback',
-      workPlace: { kind: 'onsite', jobCountry: 'BR', coarseAreaRings: ['ring0:foz', 'ring1:pr', 'country:BR'] },
+      workPlace: { kind: 'onsite', jobCountry: 'BR', caseLanguage: 'pt', coarseAreaRings: ['ring0:foz', 'ring1:pr', 'country:BR'] },
     });
     const brClock = createFakeClock(T0);
     const brThread = new FakeCaseThreadSink();

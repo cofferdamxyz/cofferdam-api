@@ -527,14 +527,27 @@ export function freezeMarketQuote(
     ),
   );
 
+  const VALID_LANGUAGES = new Set(['en', 'pt', 'es']);
+  if (!request.workPlace.caseLanguage || !VALID_LANGUAGES.has(request.workPlace.caseLanguage)) {
+    throw new Error(`missing_or_invalid_case_language: ${String(request.workPlace.caseLanguage)}`);
+  }
+
   const resolverPolicyCommit = keccak256(
     toBytes(
       JSON.stringify({
         resolverPhase,
         workPlace:
           request.workPlace.kind === 'onsite'
-            ? { kind: 'onsite', jobCountry: request.workPlace.jobCountry }
-            : { kind: 'remote', hirerCountry: request.workPlace.hirerCountry, caseLanguage: request.workPlace.caseLanguage },
+            ? {
+                kind: 'onsite',
+                jobCountry: request.workPlace.jobCountry,
+                caseLanguage: request.workPlace.caseLanguage,
+              }
+            : {
+                kind: 'remote',
+                hirerCountry: request.workPlace.hirerCountry,
+                caseLanguage: request.workPlace.caseLanguage,
+              },
         safeFallbackAuthorized: resolverPhase === 'post_launch_panel_with_safe_fallback',
       }),
     ),
@@ -549,6 +562,7 @@ export function freezeMarketQuote(
       ? Object.freeze({
           kind: 'onsite',
           jobCountry: request.workPlace.jobCountry,
+          caseLanguage: request.workPlace.caseLanguage,
           coarseAreaRings: Object.freeze([...request.workPlace.coarseAreaRings]),
         })
       : Object.freeze({

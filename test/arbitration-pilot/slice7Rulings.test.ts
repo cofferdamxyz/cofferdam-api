@@ -1027,6 +1027,7 @@ describe('Slice 7.2 — Panel qualification, randomized draw, blind conflict, sh
       workPlace: {
         kind: 'onsite',
         jobCountry: 'BR',
+        caseLanguage: 'pt',
         coarseAreaRings: ['muni:curitiba', 'metro:curitiba', 'state:PR', 'country:BR'],
       },
     });
