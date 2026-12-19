@@ -109,6 +109,7 @@ function setupSeatedUsPanel(
     readonly disputeWindowSecOverride?: number;
     readonly syntheticEvidenceWindowSecOverride?: number;
     readonly chain?: FakeEscrowSettlementChain;
+    readonly skipAdvanceToVotingWindow?: boolean;
   },
 ) {
   const registry = new MutableMarketPolicyRegistry();
@@ -144,6 +145,9 @@ function setupSeatedUsPanel(
   expect(machine.openDispute('hirer').ok).toBe(true);
   clock.advanceMs(PILOT_DURATIONS_MS.FORTY_EIGHT_HOURS + 1);
   expect(machine.beginAdjudication().ok).toBe(true);
+  if (!options?.skipAdvanceToVotingWindow && machine.state.rebuttalDeadlineMs !== null) {
+    clock.setMs(machine.state.rebuttalDeadlineMs + 1);
+  }
   return { machine, clock, thread, chain, directory, snap };
 }
 
@@ -218,8 +222,8 @@ function manualEncodeWorkEscrowTermsSingleTuple(t: WorkEscrowTermsStruct): Hex {
   return `0x${words.join('')}` as Hex;
 }
 
-describe('Slice 6.3 Important 4 & 5 — Factory signature derivation & complete 31-field terms commitment', () => {
-  it('independently derives all 43 canonical signatures & diagnostic selectors (including 17-field createAndFund = 0x73775157) and all 26 events with indexed positions <= 3', () => {
+describe('Slice 6.3 Important 4 & 5 (updated Slice 7) — Factory signature derivation & complete 31-field terms commitment', () => {
+  it('independently derives all 49 canonical signatures & diagnostic selectors (including 18-field createAndFund = 0xf1c4a660) and all 31 events with indexed positions <= 3', () => {
     expect(IESCROW_V2_STATES).toEqual({
       Created: 0,
       Funded: 1,
@@ -235,9 +239,9 @@ describe('Slice 6.3 Important 4 & 5 — Factory signature derivation & complete 
     expect(ASSIGNMENT_MODE_ENUM).toEqual({ Contractor: 0, Employment: 1 });
     expect(CLOSEOUT_WINDOW_SENTINEL).toBe(0xffff);
 
-    // Declared struct field counts: 31 WorkEscrowTerms, 17 WorkEscrowQuote (5 consecutive bytes32s before workKind)
+    // Declared struct field counts: 31 WorkEscrowTerms, 18 WorkEscrowQuote (5 consecutive bytes32s before workKind; O4.14-B adds quoteIssuedAt)
     expect(WORK_ESCROW_TERMS_FIELDS).toHaveLength(31);
-    expect(WORK_ESCROW_QUOTE_FIELDS).toHaveLength(17);
+    expect(WORK_ESCROW_QUOTE_FIELDS).toHaveLength(18);
     expect(WORK_ESCROW_QUOTE_FIELDS.slice(5, 10).map((f) => f.type)).toEqual([
       'bytes32',
       'bytes32',
@@ -252,11 +256,15 @@ describe('Slice 6.3 Important 4 & 5 — Factory signature derivation & complete 
       'resolverPolicyCommit',
       'originRef',
     ]);
+    expect(WORK_ESCROW_QUOTE_FIELDS.slice(16, 18).map((f) => f.name)).toEqual([
+      'quoteIssuedAt',
+      'quoteExpiry',
+    ]);
 
-    // Derive all 43 function signatures & selectors independently of pinned literals
-    expect(STRUCTURED_FUNCTION_DECLARATIONS).toHaveLength(43);
-    expect(WORK_ESCROW_SELECTOR_FIXTURES).toHaveLength(43);
-    expect(Object.keys(PINNED_DIAGNOSTIC_SELECTORS)).toHaveLength(43);
+    // Derive all 49 function signatures & selectors independently of pinned literals
+    expect(STRUCTURED_FUNCTION_DECLARATIONS).toHaveLength(49);
+    expect(WORK_ESCROW_SELECTOR_FIXTURES).toHaveLength(49);
+    expect(Object.keys(PINNED_DIAGNOSTIC_SELECTORS)).toHaveLength(49);
 
     const seenSelectors = new Set<string>();
     for (const decl of STRUCTURED_FUNCTION_DECLARATIONS) {
@@ -266,17 +274,17 @@ describe('Slice 6.3 Important 4 & 5 — Factory signature derivation & complete 
       expect(SELECTOR_BY_SIGNATURE[derivedSig]).toBe(derivedSel);
       seenSelectors.add(derivedSel);
     }
-    expect(seenSelectors.size).toBe(43);
+    expect(seenSelectors.size).toBe(49);
 
-    // Reconciled createAndFund diagnostic selector (replaces stale 16-field 0x2a737882)
+    // Reconciled createAndFund diagnostic selector for 18-field quote (delta from 6.3.1 17-field 0x73775157)
     const createAndFundDecl = STRUCTURED_FUNCTION_DECLARATIONS.find((d) => d.name === 'createAndFund')!;
     const createAndFundSig = deriveCanonicalFunctionSignature(createAndFundDecl);
-    expect(deriveSelectorFromSignature(createAndFundSig)).toBe('0x73775157');
-    expect(SELECTOR_BY_SIGNATURE[createAndFundSig]).toBe('0x73775157');
+    expect(deriveSelectorFromSignature(createAndFundSig)).toBe('0xf1c4a660');
+    expect(SELECTOR_BY_SIGNATURE[createAndFundSig]).toBe('0xf1c4a660');
 
-    // Derive all 26 event signatures, topic0 hashes, indexed positions, and <= 3 indexed param limit
-    expect(STRUCTURED_EVENT_DECLARATIONS).toHaveLength(26);
-    expect(WORK_ESCROW_EVENT_FIXTURES).toHaveLength(26);
+    // Derive all 31 event signatures, topic0 hashes, indexed positions, and <= 3 indexed param limit
+    expect(STRUCTURED_EVENT_DECLARATIONS).toHaveLength(31);
+    expect(WORK_ESCROW_EVENT_FIXTURES).toHaveLength(31);
     for (let i = 0; i < STRUCTURED_EVENT_DECLARATIONS.length; i += 1) {
       const decl = STRUCTURED_EVENT_DECLARATIONS[i]!;
       const fixture = WORK_ESCROW_EVENT_FIXTURES[i]!;
@@ -639,11 +647,12 @@ describe('Slice 6.2 Finding 2 — Immediate recusal revocation & replacement_pen
 
 describe('Slice 6.2 Finding 3 — Authoritative evidenceDeadlineMs enforcement', () => {
   it('enforces exact boundaries (-1ms, exact, +1ms) for both parties, caps at disputeDeadlineMs, and preserves across restart & fallback', () => {
-    // 1. Cap check: syntheticEvidenceWindowMs (96h) capped to disputeDeadlineMs when disputeWindow is 72h
+    // 1. Cap check: syntheticEvidenceWindowMs (8d) capped to disputeDeadlineMs when disputeWindow is 7d (O4.14-B min 7d)
     {
       const { machine, thread } = setupSeatedUsPanel('esc_ev_cap', {
-        disputeWindowSecOverride: 72 * 3600,
-        syntheticEvidenceWindowSecOverride: 96 * 3600,
+        disputeWindowSecOverride: 7 * 24 * 3600,
+        syntheticEvidenceWindowSecOverride: 8 * 24 * 3600,
+        skipAdvanceToVotingWindow: true,
       });
       expect(machine.state.evidenceDeadlineMs).toBe(machine.state.disputeDeadlineMs);
       expect(thread.getAllCaseMessages()[0]?.deadlineMs).toBe(machine.state.evidenceDeadlineMs);
@@ -653,6 +662,7 @@ describe('Slice 6.2 Finding 3 — Authoritative evidenceDeadlineMs enforcement',
     {
       const { machine, clock, thread, chain, directory } = setupSeatedUsPanel('esc_ev_bounds', {
         directory: makeStaticDirectory(makeUsPanelPool(0)), // forces Safe fallback on recusal
+        skipAdvanceToVotingWindow: true,
       });
       const evDeadline = machine.state.evidenceDeadlineMs!;
       expect(evDeadline).toBeLessThanOrEqual(machine.state.disputeDeadlineMs!);
@@ -997,6 +1007,7 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
       expect(m.state.panelSeats.map((s) => s.candidateId)).toEqual(['u1', 'u2', 'u3']);
       expect(thread.getAllCaseMessages()[0]?.text).toContain(PANEL_SEATED_SYSTEM_MESSAGE);
       expect(thread.readAsSeat(activeSeatToken(m, 0)).visiblePriorMessages).toHaveLength(0);
+      clock.setMs(m.state.rebuttalDeadlineMs! + 1);
       expect(m.castPanelVote({ caseViewToken: activeSeatToken(m, 0), shareBps: 5000 }).ok).toBe(true);
       expect(m.castPanelVote({ caseViewToken: activeSeatToken(m, 1), shareBps: 5000 }).ok).toBe(true);
       includeAndReconcileLatest(m, clock.nowMs());
@@ -1037,6 +1048,7 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
     expect(brM.beginAdjudication().ok).toBe(true);
     expect(brM.state.selectionRingExpandedTo).toBe(2);
     expect(brM.state.panelSeats.map((s) => s.candidateId)).toEqual(['br_0', 'br_1', 'br_2']);
+    brClock.setMs(brM.state.rebuttalDeadlineMs! + 1);
     expect(brM.castPanelVote({ caseViewToken: activeSeatToken(brM, 0), shareBps: 10000 }).ok).toBe(true);
     expect(brM.castPanelVote({ caseViewToken: activeSeatToken(brM, 1), shareBps: 10000 }).ok).toBe(true);
     includeAndReconcileLatest(brM, brClock.nowMs());
@@ -1328,10 +1340,13 @@ describe('Slice 6.3 Important 2 — Adjudication phase recovery across RPC outag
 
     // Phase 3: panel_voting (preserves prior vote, evidenceDeadlineMs, disputeDeadlineMs, case access)
     {
-      const { machine, clock, chain, thread, directory } = setupSeatedUsPanel('esc_63_imp2_p3_voting');
+      const { machine, clock, chain, thread, directory } = setupSeatedUsPanel('esc_63_imp2_p3_voting', {
+        skipAdvanceToVotingWindow: true,
+      });
       const evDeadline = machine.state.evidenceDeadlineMs!;
       const dispDeadline = machine.state.disputeDeadlineMs!;
       expect(machine.submitEvidence({ party: 'hirer', evidenceRef: 'ev_1', summary: 'before outage' }).ok).toBe(true);
+      clock.setMs(machine.state.rebuttalDeadlineMs! + 1);
       expect(machine.castPanelVote({ caseViewToken: activeSeatToken(machine, 0), shareBps: 7500 }).ok).toBe(true);
 
       chain.setRpcAvailable(false, 'rpc_503');
@@ -1413,6 +1428,7 @@ describe('Slice 6.3 Important 2 — Adjudication phase recovery across RPC outag
       expect(m.openDispute('hirer').ok).toBe(true);
       clock.advanceMs(PILOT_DURATIONS_MS.FORTY_EIGHT_HOURS + 1);
       expect(m.beginAdjudication().ok).toBe(true);
+      clock.setMs(m.state.rebuttalDeadlineMs! + 1);
       expect(m.approveSafeRuling({ signerId: 'safe-signer-1', role: 'safe_signer', workerShareBps: 2500 }).ok).toBe(true);
 
       chain.setRpcAvailable(false, 'rpc_503');
@@ -1647,6 +1663,7 @@ describe('Slice 6.3 Important 3 — Restored 6633fe4 semantic regression coverag
       ).toEqual({ ok: false, reason: 'identifying_text_rejected' });
 
       // Exclude relay, quote_signer, bot, plane as voters/signers
+      clock.setMs(m.state.rebuttalDeadlineMs! + 1);
       for (const badRole of ['relay', 'quote_signer', 'bot', 'plane'] as const) {
         expect(
           m.approveSafeRuling({ signerId: 'safe-signer-1', role: badRole, workerShareBps: 7500 }),

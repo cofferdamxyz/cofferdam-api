@@ -8,12 +8,22 @@
 // - Verified settlement, verified revert, pending/mempool, RPC outage (unknown),
 //   authoritatively unresolved escrow, and permissionless on-chain timeout settlement.
 
+import { keccak256, toBytes } from 'viem';
+
 import type {
+  MutualAgreementRegistrationInput,
   PayoutLedger,
+  RegisteredMutualAgreement,
   SettlementTxKind,
   TerminalDisputeStatus,
   WorkerShareBps,
 } from './types.ts';
+
+export type ChainRevertReason =
+  | 'dispute_window_expired'
+  | 'agreement_grace_expired'
+  | 'already_settled'
+  | 'execution_reverted';
 
 export type ChainTxInclusionState =
   | { readonly status: 'mempool_pending' }
@@ -24,7 +34,7 @@ export type ChainTxInclusionState =
   | {
       readonly status: 'included_reverted';
       readonly includedAtMs: number;
-      readonly revertReason: 'dispute_window_expired' | 'already_settled' | 'execution_reverted';
+      readonly revertReason: ChainRevertReason;
     };
 
 export interface SimulatedChainTx {
@@ -35,6 +45,7 @@ export interface SimulatedChainTx {
   readonly workerShareBps: WorkerShareBps;
   readonly ledger: PayoutLedger;
   readonly disputeDeadlineMs: number;
+  readonly executionDeadlineMs?: number;
   readonly submittedAtMs: number;
   inclusion: ChainTxInclusionState;
 }
@@ -58,7 +69,7 @@ export type ReceiptReadResult =
       readonly escrowId: string;
       readonly includedAtMs: number;
       readonly observedAtMs: number;
-      readonly revertReason: 'dispute_window_expired' | 'already_settled' | 'execution_reverted';
+      readonly revertReason: ChainRevertReason;
     };
 
 export type EscrowChainStateRead =
@@ -81,6 +92,7 @@ interface SerializedChainSnapshot {
   readonly latestIncludedAtMs?: number | null;
   readonly settledByEscrow: readonly [string, string][];
   readonly txs: readonly [string, SimulatedChainTx][];
+  readonly registeredAgreements?: readonly [string, RegisteredMutualAgreement][];
 }
 
 export class FakeEscrowSettlementChain {
@@ -90,10 +102,76 @@ export class FakeEscrowSettlementChain {
   private latestIncludedAtMs: number | null = null;
   private readonly settledByEscrow = new Map<string, string>();
   private readonly txs = new Map<string, SimulatedChainTx>();
+  private readonly registeredAgreements = new Map<string, RegisteredMutualAgreement>();
 
   setRpcAvailable(available: boolean, error: 'rpc_503' | 'timeout' = 'rpc_503'): void {
     this.rpcAvailable = available;
     this.rpcError = error;
+  }
+
+  /**
+   * O7 B2 [DESIGN PROPOSAL]: Independently verifiable on-chain registration of a dual-signed
+   * mutual agreement commitment. Inclusion timestamp `<= settlementDeadlineMs` (`T + 48h` inclusive)
+   * proves timely mutual consent without trusting an off-chain clock; strictly higher
+   * `agreementNonce` supersedes an unexecuted registration before `T + 48h`.
+   */
+  registerAgreementOnChain(input: {
+    readonly agreement: MutualAgreementRegistrationInput;
+    readonly includedAtMs: number;
+    readonly settlementDeadlineMs: number;
+    readonly executionDeadlineMs: number;
+  }): { readonly ok: boolean; readonly reason?: string; readonly record?: RegisteredMutualAgreement } {
+    if (this.settledByEscrow.has(input.agreement.escrowId)) {
+      return { ok: false, reason: 'already_settled' };
+    }
+    if (input.includedAtMs > input.settlementDeadlineMs) {
+      return { ok: false, reason: 'agreement_registration_cutoff_passed' };
+    }
+    if (this.latestIncludedAtMs !== null && input.includedAtMs < this.latestIncludedAtMs) {
+      throw new Error(
+        `CHRONOLOGY_VIOLATION: agreement registration includedAtMs=${input.includedAtMs} < latestIncludedAtMs=${this.latestIncludedAtMs}`,
+      );
+    }
+    const existing = this.registeredAgreements.get(input.agreement.escrowId);
+    if (existing) {
+      if (existing.executed) {
+        return { ok: false, reason: 'agreement_already_executed' };
+      }
+      if (input.agreement.agreementNonce <= existing.agreementNonce) {
+        return { ok: false, reason: 'stale_agreement_nonce' };
+      }
+    }
+    const commitmentHash = keccak256(
+      toBytes(
+        JSON.stringify({
+          domain: 'cofferdam.work.mutual_agreement.v1',
+          escrowId: input.agreement.escrowId,
+          chainId: input.agreement.chainId,
+          disputeId: input.agreement.disputeId,
+          workerShareBps: input.agreement.workerShareBps,
+          agreementNonce: input.agreement.agreementNonce,
+          funderId: input.agreement.funderId,
+          workerId: input.agreement.workerId,
+        }),
+      ),
+    );
+    const record: RegisteredMutualAgreement = {
+      ...input.agreement,
+      commitmentHash,
+      registeredAtMs: input.includedAtMs,
+      executionDeadlineMs: input.executionDeadlineMs,
+      executed: false,
+    };
+    this.registeredAgreements.set(input.agreement.escrowId, record);
+    this.latestIncludedAtMs = input.includedAtMs;
+    return { ok: true, record };
+  }
+
+  readRegisteredAgreement(escrowId: string, observedAtMs: number): RegisteredMutualAgreement | null {
+    if (!this.rpcAvailable) return null;
+    const rec = this.registeredAgreements.get(escrowId);
+    if (!rec || rec.registeredAtMs > observedAtMs) return null;
+    return rec;
   }
 
   /** Submits a settlement tx into the simulated mempool (submission is NOT settlement). */
@@ -104,6 +182,7 @@ export class FakeEscrowSettlementChain {
     readonly workerShareBps: WorkerShareBps;
     readonly ledger: PayoutLedger;
     readonly disputeDeadlineMs: number;
+    readonly executionDeadlineMs?: number;
     readonly submittedAtMs: number;
     readonly customTxId?: string;
   }): string {
@@ -123,6 +202,7 @@ export class FakeEscrowSettlementChain {
       workerShareBps: input.workerShareBps,
       ledger: input.ledger,
       disputeDeadlineMs: input.disputeDeadlineMs,
+      ...(input.executionDeadlineMs !== undefined ? { executionDeadlineMs: input.executionDeadlineMs } : {}),
       submittedAtMs: input.submittedAtMs,
       inclusion: { status: 'mempool_pending' },
     });
@@ -210,6 +290,15 @@ export class FakeEscrowSettlementChain {
       return tx.inclusion;
     }
 
+    // Mutual settlement: MUST be included on or before executionDeadlineMs (T+50h grace) and <= disputeDeadlineMs
+    if (tx.kind === 'mutual_settlement' && tx.executionDeadlineMs !== undefined) {
+      if (includedAtMs > tx.executionDeadlineMs) {
+        tx.inclusion = { status: 'included_reverted', includedAtMs, revertReason: 'agreement_grace_expired' };
+        this.latestIncludedAtMs = includedAtMs;
+        return tx.inclusion;
+      }
+    }
+
     // Ruling or mutual settlement: MUST be included on or before disputeDeadlineMs
     if (includedAtMs > tx.disputeDeadlineMs) {
       tx.inclusion = { status: 'included_reverted', includedAtMs, revertReason: 'dispute_window_expired' };
@@ -218,6 +307,12 @@ export class FakeEscrowSettlementChain {
     }
 
     this.settledByEscrow.set(tx.escrowId, tx.txId);
+    if (tx.kind === 'mutual_settlement') {
+      const reg = this.registeredAgreements.get(tx.escrowId);
+      if (reg) {
+        this.registeredAgreements.set(tx.escrowId, { ...reg, executed: true });
+      }
+    }
     tx.inclusion = { status: 'included_success', includedAtMs };
     this.latestIncludedAtMs = includedAtMs;
     return tx.inclusion;
@@ -317,6 +412,7 @@ export class FakeEscrowSettlementChain {
       latestIncludedAtMs: this.latestIncludedAtMs,
       settledByEscrow: [...this.settledByEscrow.entries()],
       txs: [...this.txs.entries()],
+      registeredAgreements: [...this.registeredAgreements.entries()],
     };
     return JSON.stringify(snap, (_k, v: unknown) => (typeof v === 'bigint' ? `bigint:${v.toString()}` : v));
   }
@@ -375,6 +471,9 @@ export class FakeEscrowSettlementChain {
       throw new Error(
         `CHRONOLOGY_VIOLATION: restored latestIncludedAtMs=${parsed.latestIncludedAtMs} < maxIncluded=${maxIncluded}`,
       );
+    }
+    for (const [escrowId, reg] of parsed.registeredAgreements ?? []) {
+      chain.registeredAgreements.set(escrowId, reg);
     }
     chain.latestIncludedAtMs = parsed.latestIncludedAtMs ?? maxIncluded;
     return chain;

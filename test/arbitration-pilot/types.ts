@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Cofferdam Inc.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Pure deterministic types for the isolated offline arbitration pilot (decisions 0130 & 0142).
+// Pure deterministic types for the isolated offline arbitration pilot (decisions 0130, 0142 & 0147).
 // Test-only; zero runtime imports, bindings, real keys, or real user data.
 
 export type CountryCode = 'US' | 'BR' | 'MX' | 'CA' | 'AR' | 'PY';
@@ -14,6 +14,27 @@ export type ResolverPhase = 'launch_safe_only' | 'post_launch_panel_with_safe_fa
 export type WorkerShareBps = 0 | 2500 | 5000 | 7500 | 10000;
 
 export const ALLOWED_WORKER_SHARES_BPS: readonly WorkerShareBps[] = [0, 2500, 5000, 7500, 10000];
+
+/** O1 C hiring channel classification (all pay 2% hirer-side; direct keeps its classification & exclusions). */
+export type HiringChannel = 'direct' | 'matched' | 'repeat';
+
+/** O4.14-B C immutable consumer OneOff contract bounds (Solidity guardrails, never dollar minima). */
+export const CONSUMER_ONE_OFF_IMMUTABLE_BOUNDS = {
+  maxProtocolFeeBps: 500,
+  maxDisputeDepositBps: 500,
+  maxCombinedBps: 1000,
+  defaultProtocolFeeBps: 200,
+  defaultDisputeDepositBps: 300,
+  minDisputeWindowSec: 7 * 24 * 3600,
+  maxDisputeWindowSec: 21 * 24 * 3600,
+  defaultDisputeWindowSec: 7 * 24 * 3600,
+  minMutualSettlementSec: 48 * 3600,
+  agreementExecutionGraceSec: 2 * 3600,
+  evidenceSubmissionDurationSec: 48 * 3600,
+  rebuttalDurationSec: 24 * 3600,
+  defaultQuoteLifetimeSec: 15 * 60,
+  maxQuoteLifetimeSec: 60 * 60,
+} as const;
 
 export type WorkPlaceFrozen =
   | {
@@ -85,17 +106,26 @@ export interface FrozenEscrowPolicySnapshot {
   readonly mutualSettlementWindowMs: number;
   readonly disputeWindowMs: number;
   /**
-   * [SIMULATION ASSUMPTION — O5]: Synthetic evidence intake duration used by the offline
-   * pilot (always capped at `<= disputeDeadlineMs`). Not a ruled production duration.
+   * O5 C ruled evidence submission duration: `T + 48h` through `T + 96h` inclusive (48h).
+   * Capped at `<= disputeDeadlineMs`; preserved across restarts, replacements, and Safe fallback.
    */
   readonly syntheticEvidenceWindowMs: number;
+  /** O5 C ruled rebuttal duration: after evidence closure through `T + 120h` inclusive (24h). */
+  readonly rebuttalWindowMs: number;
+  /** O7 B2 ruled mutual agreement execution grace: through `T + 50h` inclusive (+2h after 48h cutoff). */
+  readonly agreementExecutionGraceMs: number;
+  readonly hiringChannel: HiringChannel;
+  /** O1 C: direct hires excluded from organic adoption, liquidity, and Labor Index. */
+  readonly excludedFromOrganicMetrics: boolean;
+  /** O1 C: whether the entity's single 30-day first-escrow fee waiver applied to this quote. */
+  readonly waiverApplied: boolean;
+  /** O4.14-B C: authenticated quote issuance & expiry timestamps (lifetime <= 60m, default 15m). */
+  readonly quoteIssuedAtMs: number;
+  readonly quoteExpiryMs: number;
   readonly resolverPhase: ResolverPhase;
   readonly workPlace: WorkPlaceFrozen;
-  /**
-   * [SIMULATION ASSUMPTION — O2]: 0142 leaves negotiated-settlement deposit disposition open.
-   * Preferred proposal for founder confirmation: `'return_to_refund_to'` (zero arbitration fee).
-   */
-  readonly openAssumptionSettlementDepositPolicy: 'return_to_refund_to' | 'resolver_fee';
+  /** Ruled O2 A: successful mutual agreement ALWAYS returns 100% of deposit to `refundTo` with zero resolver fee. */
+  readonly mutualSettlementDepositPolicy: 'return_to_refund_to';
 }
 
 export interface ArbiterCandidate {
@@ -178,6 +208,29 @@ export interface EvidenceSubmissionInput {
   readonly evidenceRef: string;
   readonly summary: string;
   readonly mockMetadata?: Readonly<Record<string, string>>;
+  /** O5 C: `'evidence'` (48h..96h) or `'rebuttal'` (96h..120h, no new substantive exhibits). */
+  readonly phase?: 'evidence' | 'rebuttal';
+  readonly isNewSubstantiveExhibit?: boolean;
+}
+
+/** O7 B2 [DESIGN PROPOSAL]: Dual-signed, chain-registered mutual agreement commitment. */
+export interface MutualAgreementRegistrationInput {
+  readonly escrowId: string;
+  readonly chainId: number;
+  readonly disputeId: string;
+  readonly workerShareBps: WorkerShareBps;
+  readonly agreementNonce: number;
+  readonly funderId: string;
+  readonly workerId: string;
+  readonly funderSig: string;
+  readonly workerSig: string;
+}
+
+export interface RegisteredMutualAgreement extends MutualAgreementRegistrationInput {
+  readonly commitmentHash: string;
+  readonly registeredAtMs: number;
+  readonly executionDeadlineMs: number;
+  readonly executed: boolean;
 }
 
 export interface SafeApprovalInput {

@@ -16,7 +16,7 @@
 import type { FakeCaseThreadSink, SeatLabel } from './caseThreadSink.ts';
 import { floorBps } from './marketQuote.ts';
 import { selectDomesticPanel, selectDomesticReplacement } from './panelSelector.ts';
-import { FakeEscrowSettlementChain } from './settlementChain.ts';
+import { FakeEscrowSettlementChain, type ChainRevertReason } from './settlementChain.ts';
 import {
   ALLOWED_WORKER_SHARES_BPS,
   type CandidateDirectory,
@@ -24,8 +24,10 @@ import {
   type FakeClock,
   type FallbackReason,
   type FrozenEscrowPolicySnapshot,
+  type MutualAgreementRegistrationInput,
   type PayoutLedger,
   type PilotCaseMetrics,
+  type RegisteredMutualAgreement,
   type SafeApprovalInput,
   type SettlementReceipt,
   type SettlementTxKind,
@@ -106,7 +108,7 @@ export interface SubmittedSettlementTxRecord {
   readonly expectedLedger: PayoutLedger;
   readonly submittedAtMs: number;
   reconcileStatus: 'pending' | 'unknown_rpc' | 'reverted' | 'verified';
-  revertReason?: 'dispute_window_expired' | 'already_settled' | 'execution_reverted';
+  revertReason?: ChainRevertReason;
 }
 
 export interface WatchAlert {
@@ -124,8 +126,15 @@ export interface PilotCaseState {
   checkOutScanCommit: string | null;
   disputedAtMs: number | null;
   settlementDeadlineMs: number | null;
+  agreementExecutionDeadlineMs: number | null;
   evidenceDeadlineMs: number | null;
+  rebuttalDeadlineMs: number | null;
   disputeDeadlineMs: number | null;
+  registeredAgreement: RegisteredMutualAgreement | null;
+  evidenceRecordRevision: number;
+  earlyCompletionWaivers: { hirerRevision: number | null; workerRevision: number | null };
+  responseOpportunityDenied: boolean;
+  responseDenialReason: string | null;
   authorityMode: ResolverAuthorityMode;
   fallbackReason: FallbackReason;
   seatedAtMs: number | null;
@@ -188,8 +197,15 @@ export function createPilotCase(snapshot: FrozenEscrowPolicySnapshot): PilotCase
     checkOutScanCommit: null,
     disputedAtMs: null,
     settlementDeadlineMs: null,
+    agreementExecutionDeadlineMs: null,
     evidenceDeadlineMs: null,
+    rebuttalDeadlineMs: null,
     disputeDeadlineMs: null,
+    registeredAgreement: null,
+    evidenceRecordRevision: 0,
+    earlyCompletionWaivers: { hirerRevision: null, workerRevision: null },
+    responseOpportunityDenied: false,
+    responseDenialReason: null,
     authorityMode: 'none',
     fallbackReason: 'none',
     seatedAtMs: null,
@@ -307,10 +323,9 @@ export function computeExpectedDisputeLedger(
   } else if (targetStatus === 'resolved_safe') {
     safeFeeCredit = snapshot.disputeDepositFunded;
   } else if (targetStatus === 'settled_by_agreement') {
-    safeFeeCredit =
-      snapshot.openAssumptionSettlementDepositPolicy === 'resolver_fee'
-        ? snapshot.disputeDepositFunded
-        : 0n;
+    // Ruled O2 A: successful mutual settlement returns full deposit to refundTo; zero resolver fee.
+    panelFeeCredit = 0n;
+    safeFeeCredit = 0n;
   }
 
   const refundToCredit =
@@ -532,7 +547,18 @@ export class ArbitrationPilotMachine {
     this.state.settlementObservation = 'idle';
     this.state.disputedAtMs = now;
     this.state.settlementDeadlineMs = now + s.mutualSettlementWindowMs;
+    this.state.agreementExecutionDeadlineMs =
+      this.state.settlementDeadlineMs + s.agreementExecutionGraceMs;
     this.state.disputeDeadlineMs = now + s.disputeWindowMs; // Original deadline fixed, NEVER extended!
+    // O5 C: Anchor evidence (T+96h) and rebuttal (T+120h) to confirmed dispute time T, bounded by disputeDeadlineMs
+    this.state.evidenceDeadlineMs = Math.min(
+      this.state.disputeDeadlineMs,
+      this.state.settlementDeadlineMs + s.syntheticEvidenceWindowMs,
+    );
+    this.state.rebuttalDeadlineMs = Math.min(
+      this.state.disputeDeadlineMs,
+      this.state.evidenceDeadlineMs + s.rebuttalWindowMs,
+    );
     return { ok: true };
   }
 
@@ -564,15 +590,14 @@ export class ArbitrationPilotMachine {
 
     const workerCredit = floorBps(s.payAmount, prop.shareBps);
     const feePayeeCredit = floorBps(workerCredit, s.protocolFeeBps);
-    const safeFeeCredit =
-      s.openAssumptionSettlementDepositPolicy === 'resolver_fee' ? s.disputeDepositFunded : 0n;
-    const refundToCredit = s.expectedTotalFunded - workerCredit - feePayeeCredit - safeFeeCredit;
+    // Ruled O2 A: zero resolver fee on mutual settlement, full deposit returned to refundTo
+    const refundToCredit = s.expectedTotalFunded - workerCredit - feePayeeCredit;
     const ledger: PayoutLedger = {
       workerCredit,
       refundToCredit,
       feePayeeCredit,
       panelFeeCredit: 0n,
-      safeFeeCredit,
+      safeFeeCredit: 0n,
     };
     assertConservation(s, ledger);
 
@@ -581,9 +606,155 @@ export class ArbitrationPilotMachine {
       targetStatus: 'settled_by_agreement',
       workerShareBps: prop.shareBps,
       expectedLedger: ledger,
+      executionDeadlineMs: this.state.agreementExecutionDeadlineMs ?? this.state.disputeDeadlineMs!,
       now,
     });
     return { ok: true, txId };
+  }
+
+  /**
+   * O7 B2 [DESIGN PROPOSAL]: Registers a dual-signed mutual agreement commitment on chain
+   * through `T + 48h` inclusive (`settlementDeadlineMs`), providing independently verifiable
+   * block-time proof of timely mutual consent. Strictly higher `agreementNonce` supersedes
+   * an unexecuted registration before `T + 48h`.
+   */
+  registerMutualAgreement(input: MutualAgreementRegistrationInput): ActionResult {
+    const now = this.deps.clock.nowMs();
+    const s = this.state.snapshot;
+    if (this.state.settlementDeadlineMs === null || this.state.agreementExecutionDeadlineMs === null) {
+      return { ok: false, reason: 'not_disputed' };
+    }
+    if (isTerminalDisputeStatus(this.state.status)) {
+      return { ok: false, reason: 'already_finalized' };
+    }
+    if (input.escrowId !== s.escrowId) {
+      return { ok: false, reason: 'escrow_mismatch' };
+    }
+    if (input.funderId !== s.funderId || input.workerId !== s.workerId) {
+      return { ok: false, reason: 'party_mismatch' };
+    }
+    if (!VALID_SHARES.has(input.workerShareBps)) {
+      return { ok: false, reason: 'invalid_share_step' };
+    }
+    if (!input.funderSig || !input.workerSig || input.funderSig === input.workerSig) {
+      return { ok: false, reason: 'dual_distinct_party_signatures_required' };
+    }
+    if (now > this.state.settlementDeadlineMs) {
+      return { ok: false, reason: 'agreement_registration_cutoff_passed' };
+    }
+
+    const reg = this.chain.registerAgreementOnChain({
+      agreement: input,
+      includedAtMs: now,
+      settlementDeadlineMs: this.state.settlementDeadlineMs,
+      executionDeadlineMs: this.state.agreementExecutionDeadlineMs,
+    });
+    if (!reg.ok || !reg.record) {
+      return { ok: false, reason: reg.reason ?? 'agreement_registration_rejected' };
+    }
+    this.state.registeredAgreement = reg.record;
+    return { ok: true };
+  }
+
+  /**
+   * O7 B2 [DESIGN PROPOSAL]: Permissionless `settleByAgreement()` execution of a timely
+   * registered mutual agreement through `T + 50h` inclusive (`agreementExecutionDeadlineMs`).
+   * Reconciles authoritative chain state first (preserving Slice 6.3.1 invariants).
+   */
+  executeRegisteredMutualAgreement(): ActionResult {
+    const now = this.deps.clock.nowMs();
+    const s = this.state.snapshot;
+    if (this.state.agreementExecutionDeadlineMs === null || this.state.disputeDeadlineMs === null) {
+      return { ok: false, reason: 'not_disputed' };
+    }
+    if (isTerminalDisputeStatus(this.state.status)) {
+      return { ok: false, reason: 'already_finalized' };
+    }
+    const recon = this.reconcileSettlementInternal();
+    if (recon.kind === 'finalized_from_chain' || isTerminalDisputeStatus(this.state.status)) {
+      return { ok: false, reason: 'already_settled_on_chain', txId: this.state.verifiedReceiptTxId ?? undefined };
+    }
+    if (recon.kind !== 'verified_unresolved') {
+      return recon.result;
+    }
+
+    const reg =
+      this.chain.readRegisteredAgreement(s.escrowId, now) ?? this.state.registeredAgreement;
+    if (!reg) {
+      return { ok: false, reason: 'no_registered_agreement' };
+    }
+    if (now > reg.executionDeadlineMs) {
+      return { ok: false, reason: 'agreement_execution_grace_expired' };
+    }
+    const hasPendingAgreementTx = this.state.submittedSettlementTxs.some(
+      (tx) => tx.kind === 'mutual_settlement' && (tx.reconcileStatus === 'pending' || tx.reconcileStatus === 'unknown_rpc'),
+    );
+    if (hasPendingAgreementTx) {
+      return { ok: false, reason: 'agreement_tx_already_in_flight' };
+    }
+
+    const ledger = computeExpectedDisputeLedger(s, 'settled_by_agreement', reg.workerShareBps);
+    const txId = this.submitCandidateSettlementTx({
+      kind: 'mutual_settlement',
+      targetStatus: 'settled_by_agreement',
+      workerShareBps: reg.workerShareBps,
+      expectedLedger: ledger,
+      executionDeadlineMs: reg.executionDeadlineMs,
+      now,
+    });
+    return { ok: true, txId };
+  }
+
+  /**
+   * O5 C: Explicit early completion waiver by hirer or worker against the identical frozen
+   * evidence record after the 48h mandatory settlement period. Silence never waives; any new
+   * accepted submission voids earlier waivers.
+   */
+  authorizeEarlyCompletion(party: 'hirer' | 'worker', expectedRevision: number): ActionResult {
+    const now = this.deps.clock.nowMs();
+    if (this.state.settlementDeadlineMs === null || this.state.disputeDeadlineMs === null) {
+      return { ok: false, reason: 'not_disputed' };
+    }
+    if (now <= this.state.settlementDeadlineMs) {
+      return { ok: false, reason: 'settlement_window_open' };
+    }
+    if (now > this.state.disputeDeadlineMs) {
+      return { ok: false, reason: 'dispute_window_expired' };
+    }
+    if (expectedRevision !== this.state.evidenceRecordRevision) {
+      return { ok: false, reason: 'stale_evidence_record_revision' };
+    }
+    if (party === 'hirer') {
+      this.state.earlyCompletionWaivers.hirerRevision = expectedRevision;
+    } else {
+      this.state.earlyCompletionWaivers.workerRevision = expectedRevision;
+    }
+    return { ok: true };
+  }
+
+  /** O5 C: Material denial of response opportunity blocks adjudication while preserving worker timeout. */
+  flagResponseOpportunityDenied(reason: string): ActionResult {
+    if (this.state.disputedAtMs === null || isTerminalDisputeStatus(this.state.status)) {
+      return { ok: false, reason: 'not_open_dispute' };
+    }
+    this.state.responseOpportunityDenied = true;
+    this.state.responseDenialReason = reason;
+    return { ok: true };
+  }
+
+  hasValidDualEarlyCompletionWaiver(): boolean {
+    const rev = this.state.evidenceRecordRevision;
+    return (
+      this.state.earlyCompletionWaivers.hirerRevision === rev &&
+      this.state.earlyCompletionWaivers.workerRevision === rev
+    );
+  }
+
+  /** O7 B2: During `(T + 48h, T + 50h]` grace, a timely registered unexecuted agreement blocks adjudication. */
+  hasBlockingPendingAgreement(nowMs: number): boolean {
+    const reg = this.state.registeredAgreement;
+    if (!reg || reg.executed) return false;
+    return nowMs <= reg.executionDeadlineMs;
   }
 
   tickMinuteWatch(): ActionResult {
@@ -692,8 +863,9 @@ export class ArbitrationPilotMachine {
   }
 
   /**
-   * Enforces the persisted authoritative `evidenceDeadlineMs` identically for both parties
-   * (inclusive through `now <= evidenceDeadlineMs`; rejected strictly afterward).
+   * O5 C: Enforces authoritative `evidenceDeadlineMs` (`T + 96h`) and `rebuttalDeadlineMs` (`T + 120h`)
+   * identically for both parties. Rebuttal rejects new substantive exhibits. Any accepted submission
+   * increments `evidenceRecordRevision` and voids prior early-completion waivers.
    */
   submitEvidence(input: EvidenceSubmissionInput): ActionResult {
     const now = this.deps.clock.nowMs();
@@ -703,8 +875,21 @@ export class ArbitrationPilotMachine {
     if (this.state.evidenceDeadlineMs === null) {
       return { ok: false, reason: 'evidence_intake_not_open' };
     }
-    if (now > this.state.evidenceDeadlineMs) {
-      return { ok: false, reason: 'evidence_deadline_passed' };
+    const phase = input.phase ?? 'evidence';
+    if (phase === 'evidence') {
+      if (now > this.state.evidenceDeadlineMs) {
+        return { ok: false, reason: 'evidence_deadline_passed' };
+      }
+    } else {
+      if (now <= this.state.evidenceDeadlineMs) {
+        return { ok: false, reason: 'rebuttal_window_not_open_yet' };
+      }
+      if (this.state.rebuttalDeadlineMs === null || now > this.state.rebuttalDeadlineMs) {
+        return { ok: false, reason: 'rebuttal_deadline_passed' };
+      }
+      if (input.isNewSubstantiveExhibit) {
+        return { ok: false, reason: 'rebuttal_no_new_substantive_exhibits' };
+      }
     }
     if (
       this.state.status !== 'disputed_panel_voting' &&
@@ -714,7 +899,13 @@ export class ArbitrationPilotMachine {
       return { ok: false, reason: 'case_not_accepting_evidence' };
     }
     const res = this.deps.thread.submitEvidence(input, now);
-    return res.accepted ? { ok: true } : { ok: false, reason: res.reason ?? 'evidence_rejected' };
+    if (!res.accepted) {
+      return { ok: false, reason: res.reason ?? 'evidence_rejected' };
+    }
+    // O5 C: Any new accepted submission voids earlier early-completion readiness
+    this.state.evidenceRecordRevision += 1;
+    this.state.earlyCompletionWaivers = { hirerRevision: null, workerRevision: null };
+    return { ok: true };
   }
 
   /**
@@ -812,6 +1003,19 @@ export class ArbitrationPilotMachine {
     if (this.state.disputeDeadlineMs === null || now > this.state.disputeDeadlineMs) {
       return { ok: false, reason: 'dispute_window_expired' };
     }
+    if (this.state.responseOpportunityDenied) {
+      return { ok: false, reason: 'response_opportunity_denied_blocks_adjudication' };
+    }
+    if (this.hasBlockingPendingAgreement(now)) {
+      return { ok: false, reason: 'pending_mutual_agreement_blocks_adjudication' };
+    }
+    if (
+      this.state.rebuttalDeadlineMs !== null &&
+      now <= this.state.rebuttalDeadlineMs &&
+      !this.hasValidDualEarlyCompletionWaiver()
+    ) {
+      return { ok: false, reason: 'rebuttal_window_still_open' };
+    }
     if (!VALID_SHARES.has(input.shareBps)) return { ok: false, reason: 'invalid_share_step' };
 
     const idx = this.state.panelSeats.findIndex(
@@ -884,6 +1088,19 @@ export class ArbitrationPilotMachine {
     }
     if (this.state.disputeDeadlineMs === null || now > this.state.disputeDeadlineMs) {
       return { ok: false, reason: 'dispute_window_expired' };
+    }
+    if (this.state.responseOpportunityDenied) {
+      return { ok: false, reason: 'response_opportunity_denied_blocks_adjudication' };
+    }
+    if (this.hasBlockingPendingAgreement(now)) {
+      return { ok: false, reason: 'pending_mutual_agreement_blocks_adjudication' };
+    }
+    if (
+      this.state.rebuttalDeadlineMs !== null &&
+      now <= this.state.rebuttalDeadlineMs &&
+      !this.hasValidDualEarlyCompletionWaiver()
+    ) {
+      return { ok: false, reason: 'rebuttal_window_still_open' };
     }
     if (!VALID_SHARES.has(input.workerShareBps)) return { ok: false, reason: 'invalid_share_step' };
 
@@ -1395,6 +1612,7 @@ export class ArbitrationPilotMachine {
     readonly targetStatus: 'settled_by_agreement' | 'resolved_panel' | 'resolved_safe';
     readonly workerShareBps: WorkerShareBps;
     readonly expectedLedger: PayoutLedger;
+    readonly executionDeadlineMs?: number;
     readonly now: number;
   }): string {
     this.state.pendingReceiptTarget = {
@@ -1411,6 +1629,7 @@ export class ArbitrationPilotMachine {
       workerShareBps: input.workerShareBps,
       ledger: input.expectedLedger,
       disputeDeadlineMs: this.state.disputeDeadlineMs!,
+      ...(input.executionDeadlineMs !== undefined ? { executionDeadlineMs: input.executionDeadlineMs } : {}),
       submittedAtMs: input.now,
     });
     this.state.submittedSettlementTxs.push({

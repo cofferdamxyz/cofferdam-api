@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Cofferdam Inc.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Test-only proposed interface fixtures for Slice 6.3 (`CofferdamWorkEscrow` &
-// `CofferdamWorkEscrowFactory`). Diagnostic values only — NOT an approved or frozen ABI.
-// Zero runtime imports, zero private workspace imports, VERDICT: BLOCK DEPLOY.
+// Test-only proposed interface fixtures for Slice 7 (`CofferdamWorkEscrow`,
+// `CofferdamWorkEscrowFactory`, and `CofferdamDisputeResolver`). Diagnostic values only —
+// NOT an approved or frozen ABI. Zero runtime imports, zero private workspace imports, VERDICT: BLOCK DEPLOY.
 
 import { encodeAbiParameters, keccak256, toBytes, toEventSelector, toFunctionSelector, type Hex } from 'viem';
 
@@ -72,7 +72,7 @@ export const WORK_ESCROW_TERMS_FIELDS = [
   { name: 'contestWindow', type: 'uint32' },
 ] as const;
 
-/** Complete 17-field `WorkEscrowQuote` struct in exact declared Solidity order (5 consecutive `bytes32`s before `workKind`). */
+/** Complete 18-field `WorkEscrowQuote` struct in exact declared Solidity order (5 consecutive `bytes32`s before `workKind`; O4.14-B adds `quoteIssuedAt`). */
 export const WORK_ESCROW_QUOTE_FIELDS = [
   { name: 'funder', type: 'address' },
   { name: 'refundTo', type: 'address' },
@@ -90,6 +90,7 @@ export const WORK_ESCROW_QUOTE_FIELDS = [
   { name: 'disputeDeposit', type: 'uint128' },
   { name: 'expectedTotal', type: 'uint256' },
   { name: 'quoteNonce', type: 'bytes32' },
+  { name: 'quoteIssuedAt', type: 'uint64' },
   { name: 'quoteExpiry', type: 'uint64' },
 ] as const;
 
@@ -126,7 +127,8 @@ export type FunctionGroup =
   | 'Shared mutator'
   | 'OneOff mutator'
   | 'Recurring mutator'
-  | 'Factory';
+  | 'Factory'
+  | 'Resolver';
 
 export interface StructuredFunctionDecl {
   readonly group: FunctionGroup;
@@ -178,6 +180,23 @@ export const STRUCTURED_FUNCTION_DECLARATIONS: readonly StructuredFunctionDecl[]
   { group: 'OneOff mutator', name: 'reclaimNoShow', params: [], authorizedCaller: 'Permissionless (> jobStartTime + checkInTimeout, pre-checkIn)' },
   { group: 'OneOff mutator', name: 'claimAfterCheckoutTimeout', params: [], authorizedCaller: 'Permissionless (> checkedInAt + checkOutTimeout, post-checkIn)' },
   { group: 'OneOff mutator', name: 'raiseDispute', params: [{ name: 'reasonHash', type: 'bytes32' }], authorizedCaller: 'funder or worker (disputeDeposit > 0, post-checkIn, <= checkedInAt + checkOutTimeout)' },
+  {
+    group: 'OneOff mutator',
+    name: 'registerAgreement',
+    params: [
+      { name: 'workerShareBps', type: 'uint16' },
+      { name: 'agreementNonce', type: 'uint64' },
+      { name: 'funderSig', type: 'bytes' },
+      { name: 'workerSig', type: 'bytes' },
+    ],
+    authorizedCaller: 'Permissionless relay ([DESIGN PROPOSAL O7 B2]: dual-signed agreement <= T + 48h inclusive)',
+  },
+  {
+    group: 'OneOff mutator',
+    name: 'settleByAgreement',
+    params: [],
+    authorizedCaller: 'Permissionless ([DESIGN PROPOSAL O7 B2]: executes timely registered agreement <= T + 50h inclusive; 0 resolver fee)',
+  },
   { group: 'OneOff mutator', name: 'resolveDispute', params: [{ name: 'workerShareBps', type: 'uint16' }], authorizedCaller: 'arbiter (<= disputeDeadline; Safe at launch or fixed resolver post-launch)' },
   { group: 'OneOff mutator', name: 'claimAfterDisputeTimeout', params: [], authorizedCaller: 'Permissionless (> disputeDeadline; 100% worker-protective)' },
   // Recurring mutators (10)
@@ -207,6 +226,40 @@ export const STRUCTURED_FUNCTION_DECLARATIONS: readonly StructuredFunctionDecl[]
   { group: 'Factory', name: 'implementationOf', params: [{ name: 'token', type: 'address' }], authorizedCaller: 'Public view' },
   { group: 'Factory', name: 'REGISTRY', params: [], authorizedCaller: 'Public view' },
   { group: 'Factory', name: 'CLEARANCE_VERIFIER', params: [], authorizedCaller: 'Public view' },
+  {
+    group: 'Factory',
+    name: 'approvePolicy',
+    params: [
+      { name: 'policyCommit', type: 'bytes32' },
+      { name: 'resolverPolicyCommit', type: 'bytes32' },
+    ],
+    authorizedCaller: 'Cofferdam 2-of-3 Safe (O4.14-C on-chain policy approval)',
+  },
+  {
+    group: 'Factory',
+    name: 'retirePolicy',
+    params: [
+      { name: 'policyCommit', type: 'bytes32' },
+      { name: 'resolverPolicyCommit', type: 'bytes32' },
+    ],
+    authorizedCaller: 'Cofferdam 2-of-3 Safe (O4.14-C on-chain policy retirement; never affects funded escrows)',
+  },
+  {
+    group: 'Factory',
+    name: 'isPolicyActive',
+    params: [
+      { name: 'policyCommit', type: 'bytes32' },
+      { name: 'resolverPolicyCommit', type: 'bytes32' },
+    ],
+    authorizedCaller: 'Public view (O4.14-C)',
+  },
+  // Resolver (1) — post-launch versioned immutable CofferdamDisputeResolver [DESIGN PROPOSAL O4.9 C]
+  {
+    group: 'Resolver',
+    name: 'finalizeSeatRewards',
+    params: [{ name: 'escrow', type: 'address' }],
+    authorizedCaller: 'Permissionless ([DESIGN PROPOSAL O4.9 C]: settles reserved 3rd-seat share and returns unearned shares + dust to refundTo)',
+  },
 ];
 
 export interface SelectorFixtureEntry {
@@ -263,6 +316,8 @@ export const PINNED_DIAGNOSTIC_SELECTORS: Readonly<Record<string, Hex>> = {
   'reclaimNoShow()': '0xa8059c7e',
   'claimAfterCheckoutTimeout()': '0x16cdfbd0',
   'raiseDispute(bytes32)': '0xe14f5b7d',
+  'registerAgreement(uint16,uint64,bytes,bytes)': '0xfed69c27',
+  'settleByAgreement()': '0x1d93d137',
   'resolveDispute(uint16)': '0xb80d9a1d',
   'claimAfterDisputeTimeout()': '0x974e09bb',
   'deduct(uint16,uint256,bytes32)': '0xe657d2c5',
@@ -275,12 +330,16 @@ export const PINNED_DIAGNOSTIC_SELECTORS: Readonly<Record<string, Hex>> = {
   'terminate(bool,bytes32)': '0x70b73861',
   'endByWorker()': '0xc0135cb9',
   'close()': '0x43d726d6',
-  'createAndFund((address,address,address,address,address,address,uint16,bytes32,bytes32,bytes32,bytes32,uint8,uint8,uint64,uint64,uint32,uint32,uint32,uint128,uint128,uint16,uint16,bool,uint32,uint32[],uint128,uint128,uint16,uint16,uint32,uint32),(address,address,address,address,address,bytes32,bytes32,bytes32,bytes32,bytes32,uint8,uint8,uint16,uint128,uint256,bytes32,uint64),bytes,bytes32)':
-    '0x73775157',
+  'createAndFund((address,address,address,address,address,address,uint16,bytes32,bytes32,bytes32,bytes32,uint8,uint8,uint64,uint64,uint32,uint32,uint32,uint128,uint128,uint16,uint16,bool,uint32,uint32[],uint128,uint128,uint16,uint16,uint32,uint32),(address,address,address,address,address,bytes32,bytes32,bytes32,bytes32,bytes32,uint8,uint8,uint16,uint128,uint256,bytes32,uint64,uint64),bytes,bytes32)':
+    '0xf1c4a660',
   'predictEscrowAddress(address,bytes32)': '0x94920fd8',
   'implementationOf(address)': '0x8b4872b8',
   'REGISTRY()': '0x06433b1b',
   'CLEARANCE_VERIFIER()': '0x38481629',
+  'approvePolicy(bytes32,bytes32)': '0xc88090af',
+  'retirePolicy(bytes32,bytes32)': '0xc5f49b3f',
+  'isPolicyActive(bytes32,bytes32)': '0x0d1aa521',
+  'finalizeSeatRewards(address)': '0x00f7b90c',
 };
 
 export interface StructuredEventParamDecl {
@@ -435,6 +494,29 @@ export const STRUCTURED_EVENT_DECLARATIONS: readonly StructuredEventDecl[] = [
     ],
   },
   {
+    name: 'AgreementRegistered',
+    tokenAware: false,
+    params: [
+      { name: 'caller', type: 'address', indexed: true },
+      { name: 'workerShareBps', type: 'uint16', indexed: false },
+      { name: 'agreementNonce', type: 'uint64', indexed: false },
+      { name: 'registeredAt', type: 'uint64', indexed: false },
+    ],
+  },
+  {
+    name: 'DisputeSettledByAgreement',
+    tokenAware: true,
+    params: [
+      { name: 'caller', type: 'address', indexed: true },
+      { name: 'token', type: 'address', indexed: true },
+      { name: 'workerShareBps', type: 'uint16', indexed: false },
+      { name: 'workerAmount', type: 'uint256', indexed: false },
+      { name: 'feeAmount', type: 'uint256', indexed: false },
+      { name: 'depositReturned', type: 'uint256', indexed: false },
+      { name: 'refundAmount', type: 'uint256', indexed: false },
+    ],
+  },
+  {
     name: 'DisputeResolved',
     tokenAware: true,
     params: [
@@ -574,6 +656,36 @@ export const STRUCTURED_EVENT_DECLARATIONS: readonly StructuredEventDecl[] = [
       { name: 'recipient', type: 'address', indexed: true },
       { name: 'token', type: 'address', indexed: true },
       { name: 'amount', type: 'uint256', indexed: false },
+    ],
+  },
+  {
+    name: 'PolicyApproved',
+    tokenAware: false,
+    params: [
+      { name: 'policyCommit', type: 'bytes32', indexed: true },
+      { name: 'resolverPolicyCommit', type: 'bytes32', indexed: true },
+      { name: 'approvedBy', type: 'address', indexed: true },
+    ],
+  },
+  {
+    name: 'PolicyRetired',
+    tokenAware: false,
+    params: [
+      { name: 'policyCommit', type: 'bytes32', indexed: true },
+      { name: 'resolverPolicyCommit', type: 'bytes32', indexed: true },
+      { name: 'retiredBy', type: 'address', indexed: true },
+    ],
+  },
+  {
+    name: 'PanelSeatRewardsFinalized',
+    tokenAware: true,
+    params: [
+      { name: 'escrow', type: 'address', indexed: true },
+      { name: 'token', type: 'address', indexed: true },
+      { name: 'paidSeats', type: 'uint256', indexed: false },
+      { name: 'paidAmount', type: 'uint256', indexed: false },
+      { name: 'unearnedReturned', type: 'uint256', indexed: false },
+      { name: 'dustReturned', type: 'uint256', indexed: false },
     ],
   },
 ];
