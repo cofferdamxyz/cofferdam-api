@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { FakeCaseThreadSink } from './caseThreadSink.ts';
+import { ArbiterConductLedger, ROLLING_STRIKE_WINDOW_MS } from './conductLedger.ts';
 import { CLOSEOUT_WINDOW_SENTINEL } from './interfaceFixtures.ts';
 import {
   HiringEntityWaiverTracker,
@@ -23,6 +24,14 @@ import {
   validateQuoteLifetime,
   validateRecurringEscrowBounds,
 } from './marketQuote.ts';
+import {
+  MIN_INITIAL_DRAW_CANDIDATES,
+  PANEL_TIMING_MS,
+  buildInvitePreview,
+  buildPrivacyPreservingAggregateReport,
+  createSeededSimulationRng,
+  selectDomesticPanel,
+} from './panelSelector.ts';
 import {
   OfferLifecycleSimulator,
   RecurringEscrowSimulator,
@@ -843,5 +852,278 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
       expect(machine.state.rebuttalDeadlineMs).toBe(T0 + 120 * 3_600_000);
       expect(machine.beginAdjudication().ok).toBe(true);
     }
+  });
+});
+
+describe('Slice 7.2 — Panel qualification, randomized draw, blind conflict, shortage & conduct (O4.1–O4.8, O4.10, O6)', () => {
+  it('O4.1 B, O4.2 C & O4.5 C: filters unqualified roles, enforces 11 vs 12 candidate boundary, draws 3 seats + 3 reserves uniformly, and prefers ESCO/COBRA specialist with disclosed generalist fallback', () => {
+    const registry = new MutableMarketPolicyRegistry();
+    const snap = freezeMarketQuote(registry, {
+      escrowId: 'esc_o4_qual',
+      marketCountry: 'US',
+      payAmount: 500_000_000n,
+      funderId: 'hirer_1',
+      workerId: 'worker_1',
+      jobStartTimeMs: T0,
+      resolverPhase: 'post_launch_panel_with_safe_fallback',
+      workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
+      technicalSpecialtyCode: 'esco:2512',
+    });
+
+    const unqualified: ArbiterCandidate[] = [
+      { ...makeCandidate('bad_co'), role: 'company' },
+      { ...makeCandidate('bad_managed'), role: 'managed_only' },
+      { ...makeCandidate('bad_ops'), role: 'cofferdam_dispute_ops' },
+      { ...makeCandidate('bad_minor'), ageYears: 17 },
+      { ...makeCandidate('bad_passkey'), hasActiveHighPasskey: false },
+      { ...makeCandidate('bad_passport'), passportBoundHuman: false },
+      { ...makeCandidate('bad_assess'), trainingAssessmentPassed: false },
+      { ...makeCandidate('bad_conduct'), acceptedConductAndConfidentiality: false },
+    ];
+
+    // 11 eligible + 8 unqualified -> confirmed_shortage with verifiable ShortageRecord
+    const pool11 = [...unqualified, ...Array.from({ length: 11 }, (_, i) => makeCandidate(`g_${i + 1}`))];
+    const res11 = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: pool11 }) },
+      snapshot: snap,
+      nowMs: T0,
+      rng: createSeededSimulationRng(101),
+    });
+    expect(res11.outcome).toBe('confirmed_shortage');
+    if (res11.outcome !== 'confirmed_shortage') throw new Error('expected shortage');
+    expect(res11.eligibleCount).toBe(11);
+    expect(res11.shortageRecord.requiredMinimumCandidates).toBe(MIN_INITIAL_DRAW_CANDIDATES);
+    expect(res11.shortageRecord.infrastructureHealthy).toBe(true);
+    expect(res11.shortageRecord.reason).toBe('confirmed_nationwide_below_12');
+
+    // 12 eligible generalists (0 domestic specialists) -> seated with 3 primary + 3 distinct reserves + specialistUnavailableDisclosed
+    const pool12NoSpec = [...unqualified, ...Array.from({ length: 12 }, (_, i) => makeCandidate(`g_${i + 1}`))];
+    const res12NoSpec = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: pool12NoSpec }) },
+      snapshot: snap,
+      nowMs: T0,
+      rng: createSeededSimulationRng(202),
+    });
+    expect(res12NoSpec.outcome).toBe('seated');
+    if (res12NoSpec.outcome !== 'seated') throw new Error('expected seated');
+    expect(res12NoSpec.specialistSeated).toBe(false);
+    expect(res12NoSpec.specialistUnavailableDisclosed).toBe(true);
+    const allSix = [...res12NoSpec.selected, ...res12NoSpec.reserves].map((c) => c.personId);
+    expect(new Set(allSix).size).toBe(6);
+
+    // 12 eligible including 2 verified ESCO/COBRA specialists -> 1 specialist seated + 2 others + 3 distinct reserves; different seeds change draw
+    const pool12WithSpec = pool12NoSpec.map((c, idx) =>
+      idx === 10 || idx === 11 ? { ...c, verifiedSpecialties: ['esco:2512'] } : c,
+    );
+    const drawA = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: pool12WithSpec }) },
+      snapshot: snap,
+      nowMs: T0,
+      rng: createSeededSimulationRng(303),
+    });
+    const drawB = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: pool12WithSpec }) },
+      snapshot: snap,
+      nowMs: T0,
+      rng: createSeededSimulationRng(99991),
+    });
+    expect(drawA.outcome).toBe('seated');
+    expect(drawB.outcome).toBe('seated');
+    if (drawA.outcome !== 'seated' || drawB.outcome !== 'seated') throw new Error('expected seated');
+    expect(drawA.specialistSeated).toBe(true);
+    expect(drawA.specialistUnavailableDisclosed).toBe(false);
+    expect(drawA.selected.some((c) => c.verifiedSpecialties?.includes('esco:2512'))).toBe(true);
+    expect(drawA.selected.map((c) => c.candidateId)).not.toEqual(drawB.selected.map((c) => c.candidateId));
+  });
+
+  it('O4.5 C, O4.6 C1, O4.7 C & O4.8 C: enforces 4-stage on-site expansion, blind selection (no commercial sweep), availability expiry, invite preview privacy, outage vs shortage, and aggregate area suppression', () => {
+    const registry = new MutableMarketPolicyRegistry();
+    const onsiteSnap = freezeMarketQuote(registry, {
+      escrowId: 'esc_o4_4stage',
+      marketCountry: 'BR',
+      payAmount: 1_000_000_000n,
+      funderId: 'hirer_br',
+      workerId: 'worker_br',
+      companyAnchor: 'co_anchor_br',
+      jobStartTimeMs: T0,
+      resolverPhase: 'post_launch_panel_with_safe_fallback',
+      workPlace: {
+        kind: 'onsite',
+        jobCountry: 'BR',
+        coarseAreaRings: ['muni:curitiba', 'metro:curitiba', 'state:PR', 'country:BR'],
+      },
+    });
+
+    // 3 per stage (municipality, metro, state, country) = 12 total -> expands to stage 3 (country:BR)
+    // Include historical priorCounterpartyIds/companyAnchor to verify O4.6 C1 blind selection does NOT exclude them!
+    const brCandidates: ArbiterCandidate[] = [
+      ...Array.from({ length: 3 }, (_, i) => ({
+        ...makeCandidate(`m_${i}`),
+        country: 'BR' as const,
+        verifiedLanguages: ['pt' as const],
+        coarseAreaRings: ['muni:curitiba', 'metro:curitiba', 'state:PR', 'country:BR'],
+        priorCounterpartyIds: ['hirer_br'], // O4.6 C1: blind selection must NOT sweep historical counterparties
+        companyAnchor: 'co_anchor_br',
+        availableUntilMs: T0 + PANEL_TIMING_MS.MAX_AVAILABILITY_MS,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        ...makeCandidate(`mt_${i}`),
+        country: 'BR' as const,
+        verifiedLanguages: ['pt' as const],
+        coarseAreaRings: ['metro:curitiba', 'state:PR', 'country:BR'],
+        availableUntilMs: T0 + PANEL_TIMING_MS.MAX_AVAILABILITY_MS,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        ...makeCandidate(`st_${i}`),
+        country: 'BR' as const,
+        verifiedLanguages: ['pt' as const],
+        coarseAreaRings: ['state:PR', 'country:BR'],
+        availableUntilMs: T0 + PANEL_TIMING_MS.MAX_AVAILABILITY_MS,
+      })),
+      ...Array.from({ length: 3 }, (_, i) => ({
+        ...makeCandidate(`co_${i}`),
+        country: 'BR' as const,
+        verifiedLanguages: ['pt' as const],
+        coarseAreaRings: ['country:BR'],
+        availableUntilMs: T0 + PANEL_TIMING_MS.MAX_AVAILABILITY_MS,
+      })),
+      // Direct participant must STILL be excluded
+      {
+        ...makeCandidate('hirer_br'),
+        personId: 'hirer_br',
+        country: 'BR' as const,
+        verifiedLanguages: ['pt' as const],
+        coarseAreaRings: ['muni:curitiba'],
+      },
+    ];
+
+    // Exact 8h availability boundary: accepted at T0 + 8h, unavailable at T0 + 8h + 1ms
+    const atLimit = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: brCandidates }) },
+      snapshot: onsiteSnap,
+      nowMs: T0 + PANEL_TIMING_MS.MAX_AVAILABILITY_MS,
+      rng: createSeededSimulationRng(42),
+    });
+    expect(atLimit.outcome).toBe('seated');
+    if (atLimit.outcome !== 'seated') throw new Error('expected seated');
+    expect(atLimit.expandedToRingIndex).toBe(3);
+    expect(atLimit.selected.some((c) => c.personId === 'hirer_br')).toBe(false);
+
+    const pastLimit = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: brCandidates }) },
+      snapshot: onsiteSnap,
+      nowMs: T0 + PANEL_TIMING_MS.MAX_AVAILABILITY_MS + 1,
+      rng: createSeededSimulationRng(42),
+    });
+    expect(pastLimit.outcome).toBe('confirmed_shortage');
+
+    // Unavailable randomness -> retryable_outage, NEVER confirmed_shortage
+    const noRng = selectDomesticPanel({
+      directory: { lookup: () => ({ ok: true, candidates: brCandidates }) },
+      snapshot: onsiteSnap,
+      nowMs: T0,
+      randomnessUnavailable: true,
+    });
+    expect(noRng).toEqual({ outcome: 'retryable_outage', reason: 'randomness_unavailable' });
+
+    // InvitePreview contains zero party identities or evidence
+    const preview = buildInvitePreview(onsiteSnap, T0 + 7 * 24 * 3_600_000);
+    expect(preview.language).toBe('pt');
+    expect(preview.compensationPerSeat).toBe(10_000_000n);
+    const previewJson = JSON.stringify(preview, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v));
+    expect(previewJson).not.toContain('hirer_br');
+    expect(previewJson).not.toContain('worker_br');
+
+    // Privacy-preserving aggregate report suppresses small area buckets (< 12)
+    const report = buildPrivacyPreservingAggregateReport([
+      { areaBucket: 'muni:small', formedWithin2h: true, usedSafeFallback: false, timedOut: false },
+      { areaBucket: 'muni:small', formedWithin2h: false, usedSafeFallback: true, timedOut: false, shortageReason: 'confirmed_nationwide_below_12' },
+    ]);
+    expect(report.totalCases).toBe(2);
+    expect(report.areaBucketsSuppressed).toBe(1);
+    expect(report.shortageReasons.confirmed_nationwide_below_12).toBe(1);
+  });
+
+  it('O4.10 C: enforces rolling 90d strike ladder, exemptions, serious misconduct permanent exclusion, and ordinary work independence', () => {
+    const ledger = new ArbiterConductLedger();
+    const p = 'person_arb_1';
+
+    // Exempt events add zero strikes
+    for (const exemptKind of [
+      'verified_outage',
+      'qualifying_emergency',
+      'invite_decline',
+      'good_faith_recusal',
+      'denied_ability_to_vote',
+    ] as const) {
+      const r = ledger.recordReliabilityEvent({ personId: p, kind: exemptKind, atMs: T0 });
+      expect(r.exempt).toBe(true);
+      expect(r.action).toBe('none');
+      expect(r.strikeCountIn90d).toBe(0);
+    }
+
+    // Strike 1 -> private warning (still eligible)
+    expect(ledger.recordReliabilityEvent({ personId: p, kind: 'missed_vote_deadline', atMs: T0 }).action).toBe(
+      'private_warning',
+    );
+    expect(ledger.checkPanelEligibility(p, T0).eligible).toBe(true);
+
+    // Strike 2 -> 7-day suspension
+    expect(ledger.recordReliabilityEvent({ personId: p, kind: 'unexcused_abandonment', atMs: T0 + 1000 }).action).toBe(
+      'suspended_7d',
+    );
+    expect(ledger.checkPanelEligibility(p, T0 + 2000)).toEqual({
+      eligible: false,
+      reason: 'conduct_suspension_active',
+      ordinaryWorkAccessUnaffected: true,
+    });
+    expect(ledger.checkPanelEligibility(p, T0 + 1000 + 7 * 24 * 3_600_000).eligible).toBe(true);
+
+    // Strike 3 -> 30-day suspension + reassessment required
+    const s3At = T0 + 10 * 24 * 3_600_000;
+    expect(ledger.recordReliabilityEvent({ personId: p, kind: 'missed_vote_deadline', atMs: s3At }).action).toBe(
+      'suspended_30d_reassessment_required',
+    );
+    expect(ledger.checkPanelEligibility(p, s3At + 31 * 24 * 3_600_000)).toEqual({
+      eligible: false,
+      reason: 'reassessment_required',
+      ordinaryWorkAccessUnaffected: true,
+    });
+    ledger.completeReassessment(p);
+    expect(ledger.checkPanelEligibility(p, s3At + 31 * 24 * 3_600_000).eligible).toBe(true);
+
+    // Strike 4 within 90d -> removal + 90d requalification cooldown
+    const s4At = s3At + 32 * 24 * 3_600_000;
+    expect(ledger.recordReliabilityEvent({ personId: p, kind: 'unexcused_abandonment', atMs: s4At }).action).toBe(
+      'removed_requalify_after_90d',
+    );
+    expect(ledger.checkPanelEligibility(p, s4At + 1000).eligible).toBe(false);
+    ledger.completeReassessment(p);
+    expect(ledger.checkPanelEligibility(p, s4At + ROLLING_STRIKE_WINDOW_MS).eligible).toBe(true);
+
+    // Serious misconduct: temporary suspension -> response -> permanent exclusion + challenge
+    const pBad = 'person_bribe';
+    ledger.openInvestigation({
+      investigationId: 'inv_1',
+      personId: pBad,
+      kind: 'bribery_or_collusion',
+      openedAtMs: T0,
+      temporarySuspend: true,
+    });
+    expect(ledger.checkPanelEligibility(pBad, T0 + 1).eligible).toBe(false);
+    expect(ledger.submitInvestigationResponse('inv_1', 'Denied')).toBe(true);
+    const concluded = ledger.concludeInvestigation({
+      investigationId: 'inv_1',
+      findingsSummary: 'Confirmed off-band collusion attempt',
+      confirmed: true,
+      atMs: T0 + 5_000,
+    });
+    expect(concluded.outcome).toBe('permanent_exclusion');
+    expect(ledger.fileDisciplinaryChallenge('inv_1')).toBe(true);
+    expect(ledger.checkPanelEligibility(pBad, T0 + 10 * ROLLING_STRIKE_WINDOW_MS)).toEqual({
+      eligible: false,
+      reason: 'permanently_excluded:bribery_or_collusion',
+      ordinaryWorkAccessUnaffected: true,
+    });
   });
 });

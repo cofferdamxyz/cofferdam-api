@@ -124,24 +124,57 @@ export interface FrozenEscrowPolicySnapshot {
   readonly quoteExpiryMs: number;
   readonly resolverPhase: ResolverPhase;
   readonly workPlace: WorkPlaceFrozen;
+  /** O4.2 C: optional ESCO/COBRA occupational specialty code for technical cases. */
+  readonly technicalSpecialtyCode?: string;
   /** Ruled O2 A: successful mutual agreement ALWAYS returns 100% of deposit to `refundTo` with zero resolver fee. */
   readonly mutualSettlementDepositPolicy: 'return_to_refund_to';
 }
+
+export type ArbiterCandidateRole =
+  | 'user'
+  | 'company'
+  | 'managed_only'
+  | 'cofferdam_dispute_ops'
+  | 'relay'
+  | 'quote_signer'
+  | 'bot'
+  | 'plane';
 
 export interface ArbiterCandidate {
   readonly candidateId: string;
   readonly personId: string;
   readonly accountRootId: string;
-  readonly role: 'user' | 'relay' | 'quote_signer' | 'bot' | 'plane';
+  readonly role: ArbiterCandidateRole;
   readonly optedIn: boolean;
+  /** O4.1 B: unique passport-bound human, age 18+, active High passkey, good standing, conduct accepted. */
+  readonly passportBoundHuman?: boolean;
+  readonly ageYears?: number;
+  readonly hasActiveHighPasskey?: boolean;
+  readonly goodStanding?: boolean;
+  readonly acceptedConductAndConfidentiality?: boolean;
+  /** O4.2 C: free multilingual training & practical assessment passed; optional verified ESCO/COBRA specialties. */
+  readonly trainingAssessmentPassed?: boolean;
+  readonly verifiedSpecialties?: readonly string[];
+  /** O4.3 C: one verified residence country per arbiter. */
   readonly country: CountryCode;
   readonly countryVerified: boolean;
   readonly verifiedLanguages: readonly LanguageCode[];
-  /** Coarse area ring membership inside `country`, e.g. ['ring0:sp-centro', 'ring1:sp-metro', 'country:BR']. */
+  /**
+   * O4.5 C: Coarse domestic expansion stages inside `country`:
+   * municipality -> metro -> state_province -> country.
+   */
   readonly coarseAreaRings: readonly string[];
-  /** Simulated geometric distance in km (used to prove closer foreign candidates are excluded). */
+  /** Simulated geometric distance in km (used only to prove closer foreign candidates are excluded; NEVER a selection weight). */
   readonly distanceKm: number;
+  /** O4.7 C: renewable availability up to 8h; max 1 active accepted case; ignored invite disables availability. */
+  readonly availableUntilMs?: number;
+  readonly availabilityDisabledByIgnoredInvite?: boolean;
+  readonly activeCaseCount?: number;
   readonly companyAnchor?: string;
+  /**
+   * Historical Slice 6.1 fields retained ONLY to verify O4.6 C1 blind selection does NOT
+   * run broad commercial/social-graph sweeps over them.
+   */
   readonly priorCounterpartyIds: readonly string[];
   readonly blockedPartyIds: readonly string[];
   /** Sensitive fields that must NEVER appear in thread messages or party-visible records. */
@@ -150,9 +183,43 @@ export interface ArbiterCandidate {
   readonly privateAddress: string;
 }
 
+/** O4.5 C: Injected reproducible simulation randomness (replaces closest/ID-first selection). */
+export interface SimulationRng {
+  /** Returns a deterministic float in `[0, 1)`. */
+  next(): number;
+}
+
+/** O4.7 C: Pre-acceptance invitation preview (strictly zero party identities or case evidence). */
+export interface InvitePreview {
+  readonly category: string;
+  readonly language: LanguageCode;
+  readonly workload: string;
+  readonly compensationPerSeat: bigint;
+  readonly deadlineMs: number;
+  readonly expertiseRequirement: string | null;
+}
+
+/** O4.8 C: Privacy-preserving independently verifiable shortage record (zero arbiter identities or small-area leaks). */
+export interface ShortageRecord {
+  readonly policyVersion: string;
+  readonly resolverPolicyCommit: string;
+  readonly targetCountry: CountryCode;
+  readonly requiredLanguage: LanguageCode | null;
+  readonly requiredMinimumCandidates: number;
+  readonly stageAggregateCounts: readonly { readonly stageIndex: number; readonly eligibleCount: number }[];
+  readonly formationAttempts: number;
+  readonly recordedAtMs: number;
+  readonly infrastructureHealthy: true;
+  readonly reason:
+    | 'confirmed_nationwide_below_12'
+    | 'confirmed_domestic_language_shortage'
+    | 'documented_2h_formation_unsuccessful'
+    | 'exhausted_eligible_replacements';
+}
+
 export type DirectoryLookupResult =
   | { readonly ok: true; readonly candidates: readonly ArbiterCandidate[] }
-  | { readonly ok: false; readonly reason: 'directory_unavailable' | 'timeout' };
+  | { readonly ok: false; readonly reason: 'directory_unavailable' | 'timeout' | 'notification_failure' | 'randomness_unavailable' };
 
 export interface CandidateDirectory {
   lookup(query: { readonly country: CountryCode }): DirectoryLookupResult;
@@ -162,16 +229,22 @@ export type PanelSelectionResult =
   | {
       readonly outcome: 'seated';
       readonly selected: readonly [ArbiterCandidate, ArbiterCandidate, ArbiterCandidate];
+      readonly reserves: readonly [ArbiterCandidate, ArbiterCandidate, ArbiterCandidate];
+      readonly eligiblePoolCount: number;
+      readonly specialistSeated: boolean;
+      readonly specialistUnavailableDisclosed: boolean;
       readonly expandedToRingIndex: number;
       readonly expandedRingLabel: string;
       readonly excludedCrossBorderCount: number;
       readonly excludedConflictCount: number;
       readonly excludedDuplicatePersonCount: number;
       readonly excludedLanguageCount: number;
+      readonly excludedQualificationCount: number;
+      readonly excludedAvailabilityCount: number;
     }
   | {
       readonly outcome: 'retryable_outage';
-      readonly reason: 'directory_unavailable' | 'timeout';
+      readonly reason: 'directory_unavailable' | 'timeout' | 'notification_failure' | 'randomness_unavailable';
     }
   | {
       readonly outcome: 'confirmed_shortage';
@@ -181,6 +254,7 @@ export type PanelSelectionResult =
         | 'insufficient_language_matches'
         | 'insufficient_after_conflicts_and_dedup';
       readonly expandedToRingIndex: number;
+      readonly shortageRecord: ShortageRecord;
     };
 
 export interface FakeClock {

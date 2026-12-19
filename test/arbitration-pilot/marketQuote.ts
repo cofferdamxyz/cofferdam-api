@@ -179,6 +179,7 @@ export interface QuoteFreezeRequest {
   readonly jobStartTimeMs: number;
   readonly resolverPhase?: ResolverPhase;
   readonly workPlace: WorkPlaceFrozen;
+  readonly technicalSpecialtyCode?: string;
   readonly protocolFeeBpsOverride?: number;
   readonly disputeDepositBpsOverride?: number;
   readonly mutualSettlementWindowSecOverride?: number;
@@ -599,6 +600,7 @@ export function freezeMarketQuote(
     quoteExpiryMs,
     resolverPhase,
     workPlace: frozenWorkPlace,
+    ...(request.technicalSpecialtyCode !== undefined ? { technicalSpecialtyCode: request.technicalSpecialtyCode } : {}),
     mutualSettlementDepositPolicy: 'return_to_refund_to',
   });
 }

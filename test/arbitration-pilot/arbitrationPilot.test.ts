@@ -84,7 +84,7 @@ function makeStaticDirectory(candidates: readonly ArbiterCandidate[]): Candidate
   };
 }
 
-function makeUsPanelPool(extraCount = 0): ArbiterCandidate[] {
+function makeUsPanelPool(extraCount = 9): ArbiterCandidate[] {
   const pool: ArbiterCandidate[] = [
     makeCandidate({ candidateId: 'u1', country: 'US', verifiedLanguages: ['en'], distanceKm: 10 }),
     makeCandidate({ candidateId: 'u2', country: 'US', verifiedLanguages: ['en'], distanceKm: 20 }),
@@ -94,6 +94,18 @@ function makeUsPanelPool(extraCount = 0): ArbiterCandidate[] {
     pool.push(makeCandidate({ candidateId: `u_extra_${i}`, country: 'US', verifiedLanguages: ['en'], distanceKm: 30 + i * 10 }));
   }
   return pool;
+}
+
+/** Returns 12 US candidates on initial draw, then marks pool exhausted on subsequent replacement lookups. */
+function makeExhaustingAfterSeatingDirectory(): CandidateDirectory {
+  const fullPool = makeUsPanelPool(9);
+  let calls = 0;
+  return {
+    lookup: () => {
+      calls += 1;
+      return { ok: true, candidates: calls === 1 ? fullPool : [] };
+    },
+  };
 }
 
 function activeSeatToken(machine: ArbitrationPilotMachine, index: 0 | 1 | 2): string {
@@ -133,7 +145,7 @@ function setupSeatedUsPanel(
   const clock = createFakeClock(T0);
   const thread = new FakeCaseThreadSink();
   const chain = options?.chain ?? new FakeEscrowSettlementChain();
-  const directory = options?.directory ?? makeStaticDirectory(makeUsPanelPool(2));
+  const directory = options?.directory ?? makeStaticDirectory(makeUsPanelPool());
   const machine = new ArbitrationPilotMachine(createPilotCase(snap), {
     clock,
     directory,
@@ -503,7 +515,7 @@ describe('Slice 6.2 Finding 1 — Panel voting rule (0142 §5 & 0130 rule 4)', (
 describe('Slice 6.2 Finding 2 — Immediate recusal revocation & replacement_pending', () => {
   it('immediately revokes access & invalidates departing vote during outage, survives restart, preserves unaffected votes, and completes replacement', () => {
     let failReplacement = true;
-    const pool = makeUsPanelPool(1); // u1, u2, u3 + u_extra_1
+    const pool = makeUsPanelPool(10); // 13 US candidates (>= 12 for O4.5 C initial draw + replacement)
     const directory: CandidateDirectory = {
       lookup: () => (failReplacement ? { ok: false, reason: 'directory_unavailable' } : { ok: true, candidates: pool }),
     };
@@ -565,14 +577,17 @@ describe('Slice 6.2 Finding 2 — Immediate recusal revocation & replacement_pen
     expect(restored.state.excludedPersonIds).toContain(seat2PersonId);
     expect(restored.retryPanelReplacement().ok).toBe(false); // still outage
 
-    // Directory recovers -> replacement seats u_extra_1 (never recused u2!)
+    // Directory recovers -> replacement seats a fresh domestic candidate (never recused seat 2!)
+    const originalSeatedIds = new Set(machine.state.panelSeats.map((s) => s.candidateId).filter(Boolean));
     failReplacement = false;
     const repRes = restored.retryPanelReplacement();
     expect(repRes.ok).toBe(true);
     expect(repRes.replacementOutcome).toBe('replaced');
     expect(restored.state.status).toBe('disputed_panel_voting');
     expect(restored.state.panelSeats[1]!.seatStatus).toBe('active');
-    expect(restored.state.panelSeats[1]!.candidateId).toBe('u_extra_1');
+    expect(restored.state.panelSeats[1]!.candidateId).not.toBeNull();
+    expect(originalSeatedIds.has(restored.state.panelSeats[1]!.candidateId!)).toBe(false);
+    expect(restored.state.panelSeats[1]!.personId).not.toBe(seat2PersonId);
     expect(restored.state.panelSeats[0]!.voteBps).toBe(7500); // Still preserved!
 
     // Seat 3 votes 75% -> matches preserved Seat 1 (75 / 75) -> immediate 75% ruling!
@@ -585,10 +600,10 @@ describe('Slice 6.2 Finding 2 — Immediate recusal revocation & replacement_pen
   });
 
   it('revokes all remaining panel authority on confirmed replacement shortage, handles deadline expiry while waiting, and rejects recusal after ruling', () => {
-    // 1. Confirmed replacement shortage (only 3 total US candidates) -> Safe fallback
+    // 1. Confirmed replacement shortage (12 at initial draw, 0 available on replacement) -> Safe fallback
     {
       const { machine, clock, thread } = setupSeatedUsPanel('esc_recusal_shortage', {
-        directory: makeStaticDirectory(makeUsPanelPool(0)),
+        directory: makeExhaustingAfterSeatingDirectory(),
       });
       const seat1Token = activeSeatToken(machine, 0);
       const seat3Token = activeSeatToken(machine, 2);
@@ -619,7 +634,7 @@ describe('Slice 6.2 Finding 2 — Immediate recusal revocation & replacement_pen
     // 2. Deadline expires while waiting in replacement_pending -> worker-protective timeout
     {
       let outage = false;
-      const pool = makeUsPanelPool(1);
+      const pool = makeUsPanelPool();
       const dir: CandidateDirectory = {
         lookup: () => (outage ? { ok: false, reason: 'timeout' } : { ok: true, candidates: pool }),
       };
@@ -661,7 +676,7 @@ describe('Slice 6.2 Finding 3 — Authoritative evidenceDeadlineMs enforcement',
     // 2. Boundary checks at deadline - 1ms, deadline, deadline + 1ms + restart & fallback preservation
     {
       const { machine, clock, thread, chain, directory } = setupSeatedUsPanel('esc_ev_bounds', {
-        directory: makeStaticDirectory(makeUsPanelPool(0)), // forces Safe fallback on recusal
+        directory: makeExhaustingAfterSeatingDirectory(), // forces Safe fallback on recusal
         skipAdvanceToVotingWindow: true,
       });
       const evDeadline = machine.state.evidenceDeadlineMs!;
@@ -974,11 +989,13 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
     expect(ownM.openDispute('hirer')).toEqual({ ok: false, reason: 'own_job_excluded' });
 
     // 3. US remote hiring workers in BR & MX -> English US panel, blind-operator thread, 0 prior history
+    const usEnEligible = makeUsPanelPool(9);
+    const usEnEligibleIds = new Set(usEnEligible.map((c) => c.candidateId));
     const remotePool: ArbiterCandidate[] = [
       makeCandidate({ candidateId: 'br_1', country: 'BR', verifiedLanguages: ['pt', 'en'], distanceKm: 1 }),
       makeCandidate({ candidateId: 'mx_1', country: 'MX', verifiedLanguages: ['es', 'en'], distanceKm: 2 }),
       makeCandidate({ candidateId: 'us_es', country: 'US', verifiedLanguages: ['es'], distanceKm: 3 }),
-      ...makeUsPanelPool(0),
+      ...usEnEligible,
     ];
     for (const wc of ['BR', 'MX'] as const satisfies readonly CountryCode[]) {
       const snap = freezeMarketQuote(registry, {
@@ -1004,7 +1021,11 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
       expect(m.openDispute('worker').ok).toBe(true);
       clock.advanceMs(PILOT_DURATIONS_MS.FORTY_EIGHT_HOURS + 1);
       expect(m.beginAdjudication().ok).toBe(true);
-      expect(m.state.panelSeats.map((s) => s.candidateId)).toEqual(['u1', 'u2', 'u3']);
+      const seatedRemoteIds = m.state.panelSeats.map((s) => s.candidateId);
+      expect(new Set(seatedRemoteIds).size).toBe(3);
+      for (const id of seatedRemoteIds) {
+        expect(usEnEligibleIds.has(id!)).toBe(true);
+      }
       expect(thread.getAllCaseMessages()[0]?.text).toContain(PANEL_SEATED_SYSTEM_MESSAGE);
       expect(thread.readAsSeat(activeSeatToken(m, 0)).visiblePriorMessages).toHaveLength(0);
       clock.setMs(m.state.rebuttalDeadlineMs! + 1);
@@ -1016,13 +1037,41 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
       metrics.push(m.getMetrics());
     }
 
-    // 4. On-site BR local -> country expansion excluding closer AR/PY candidates
+    // 4. On-site BR local -> country expansion excluding closer AR/PY candidates (12 domestic BR across 3 rings)
+    const brEligible: ArbiterCandidate[] = [
+      ...Array.from({ length: 4 }, (_, i) =>
+        makeCandidate({
+          candidateId: `br_r0_${i}`,
+          country: 'BR',
+          verifiedLanguages: ['pt'],
+          coarseAreaRings: ['ring0:foz', 'ring1:pr', 'country:BR'],
+          distanceKm: 5 + i,
+        }),
+      ),
+      ...Array.from({ length: 4 }, (_, i) =>
+        makeCandidate({
+          candidateId: `br_r1_${i}`,
+          country: 'BR',
+          verifiedLanguages: ['pt'],
+          coarseAreaRings: ['ring1:pr', 'country:BR'],
+          distanceKm: 40 + i,
+        }),
+      ),
+      ...Array.from({ length: 4 }, (_, i) =>
+        makeCandidate({
+          candidateId: `br_r2_${i}`,
+          country: 'BR',
+          verifiedLanguages: ['pt'],
+          coarseAreaRings: ['country:BR'],
+          distanceKm: 300 + i,
+        }),
+      ),
+    ];
+    const brEligibleIds = new Set(brEligible.map((c) => c.candidateId));
     const brPool: ArbiterCandidate[] = [
       makeCandidate({ candidateId: 'ar_near', country: 'AR', coarseAreaRings: ['ring0:foz'], distanceKm: 1 }),
       makeCandidate({ candidateId: 'py_near', country: 'PY', coarseAreaRings: ['ring0:foz'], distanceKm: 2 }),
-      makeCandidate({ candidateId: 'br_0', country: 'BR', verifiedLanguages: ['pt'], coarseAreaRings: ['ring0:foz', 'ring1:pr', 'country:BR'], distanceKm: 5 }),
-      makeCandidate({ candidateId: 'br_1', country: 'BR', verifiedLanguages: ['pt'], coarseAreaRings: ['ring1:pr', 'country:BR'], distanceKm: 40 }),
-      makeCandidate({ candidateId: 'br_2', country: 'BR', verifiedLanguages: ['pt'], coarseAreaRings: ['country:BR'], distanceKm: 300 }),
+      ...brEligible,
     ];
     const brSnap = freezeMarketQuote(registry, {
       escrowId: 'esc_br_onsite',
@@ -1047,7 +1096,11 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
     brClock.advanceMs(PILOT_DURATIONS_MS.FORTY_EIGHT_HOURS + 1);
     expect(brM.beginAdjudication().ok).toBe(true);
     expect(brM.state.selectionRingExpandedTo).toBe(2);
-    expect(brM.state.panelSeats.map((s) => s.candidateId)).toEqual(['br_0', 'br_1', 'br_2']);
+    const seatedBrIds = brM.state.panelSeats.map((s) => s.candidateId);
+    expect(new Set(seatedBrIds).size).toBe(3);
+    for (const id of seatedBrIds) {
+      expect(brEligibleIds.has(id!)).toBe(true);
+    }
     brClock.setMs(brM.state.rebuttalDeadlineMs! + 1);
     expect(brM.castPanelVote({ caseViewToken: activeSeatToken(brM, 0), shareBps: 10000 }).ok).toBe(true);
     expect(brM.castPanelVote({ caseViewToken: activeSeatToken(brM, 1), shareBps: 10000 }).ok).toBe(true);
@@ -1263,7 +1316,7 @@ describe('Slice 6.3 Important 2 — Adjudication phase recovery across RPC outag
       const clock = createFakeClock(T0);
       const chain = new FakeEscrowSettlementChain();
       const thread = new FakeCaseThreadSink();
-      const dir = makeStaticDirectory(makeUsPanelPool(0));
+      const dir = makeStaticDirectory(makeUsPanelPool());
       const m = new ArbitrationPilotMachine(createPilotCase(snap), {
         clock,
         directory: dir,
@@ -1294,7 +1347,7 @@ describe('Slice 6.3 Important 2 — Adjudication phase recovery across RPC outag
     // Phase 2: seating_retry
     {
       let dirOutage = true;
-      const pool = makeUsPanelPool(0);
+      const pool = makeUsPanelPool();
       const dir: CandidateDirectory = {
         lookup: () => (dirOutage ? { ok: false, reason: 'directory_unavailable' } : { ok: true, candidates: pool }),
       };
@@ -1373,7 +1426,7 @@ describe('Slice 6.3 Important 2 — Adjudication phase recovery across RPC outag
     // Phase 4: panel_replacement_pending (preserves revoked token & exclusion, never restores departing seat)
     {
       let dirOutage = false;
-      const pool = makeUsPanelPool(1);
+      const pool = makeUsPanelPool();
       const dir: CandidateDirectory = {
         lookup: () => (dirOutage ? { ok: false, reason: 'directory_unavailable' } : { ok: true, candidates: pool }),
       };
@@ -1718,17 +1771,23 @@ describe('Slice 6.3 Important 3 — Restored 6633fe4 semantic regression coverag
 
     // 8. Domestic panel pool excludes relay, quote_signer, bot, and plane roles
     {
+      const goodPool = makeUsPanelPool(9);
+      const goodIds = new Set(goodPool.map((c) => c.candidateId));
       const mixedPool: ArbiterCandidate[] = [
         makeCandidate({ candidateId: 'bad_relay', role: 'relay', distanceKm: 1 }),
         makeCandidate({ candidateId: 'bad_quote', role: 'quote_signer', distanceKm: 1 }),
         makeCandidate({ candidateId: 'bad_bot', role: 'bot', distanceKm: 1 }),
         makeCandidate({ candidateId: 'bad_plane', role: 'plane', distanceKm: 1 }),
-        ...makeUsPanelPool(0),
+        ...goodPool,
       ];
       const { machine } = setupSeatedUsPanel('esc_panel_role_exclusions', {
         directory: makeStaticDirectory(mixedPool),
       });
-      expect(machine.state.panelSeats.map((s) => s.candidateId)).toEqual(['u1', 'u2', 'u3']);
+      const seatedIds = machine.state.panelSeats.map((s) => s.candidateId);
+      expect(new Set(seatedIds).size).toBe(3);
+      for (const id of seatedIds) {
+        expect(goodIds.has(id!)).toBe(true);
+      }
     }
   });
 });
@@ -2063,7 +2122,7 @@ describe('Slice 6.3.1 — Settlement reconciliation & competing-tx chronology co
       const clock = createFakeClock(T0);
       const chain = new FakeEscrowSettlementChain();
       const thread = new FakeCaseThreadSink();
-      const dir = makeStaticDirectory(makeUsPanelPool(0));
+      const dir = makeStaticDirectory(makeUsPanelPool());
       const m = new ArbitrationPilotMachine(createPilotCase(snap), {
         clock,
         directory: dir,

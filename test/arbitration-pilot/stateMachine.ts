@@ -14,8 +14,9 @@
 //    and ruling-vs-timeout settlement races.
 
 import type { FakeCaseThreadSink, SeatLabel } from './caseThreadSink.ts';
+import type { ArbiterConductLedger } from './conductLedger.ts';
 import { floorBps } from './marketQuote.ts';
-import { selectDomesticPanel, selectDomesticReplacement } from './panelSelector.ts';
+import { PANEL_TIMING_MS, selectDomesticPanel, selectDomesticReplacement } from './panelSelector.ts';
 import { FakeEscrowSettlementChain, type ChainRevertReason } from './settlementChain.ts';
 import {
   ALLOWED_WORKER_SHARES_BPS,
@@ -31,6 +32,8 @@ import {
   type SafeApprovalInput,
   type SettlementReceipt,
   type SettlementTxKind,
+  type ShortageRecord,
+  type SimulationRng,
   type TerminalDisputeStatus,
   type WorkerShareBps,
 } from './types.ts';
@@ -90,6 +93,8 @@ export type PanelSeatRecord =
       readonly personId: string;
       readonly caseViewToken: string;
       readonly voteBps: WorkerShareBps | null;
+      /** O4.7 C: per-seat 24h vote deadline from later of seating & rebuttal closure, bounded by disputeDeadlineMs. */
+      readonly voteDeadlineMs: number;
     }
   | {
       readonly seatLabel: SeatLabel;
@@ -98,6 +103,7 @@ export type PanelSeatRecord =
       readonly personId: null;
       readonly caseViewToken: null;
       readonly voteBps: null;
+      readonly voteDeadlineMs: null;
     };
 
 export interface SubmittedSettlementTxRecord {
@@ -143,6 +149,10 @@ export interface PilotCaseState {
   replacementRetryCount: number;
   excludedPersonIds: string[];
   panelSeats: PanelSeatRecord[];
+  panelReserveIds: string[];
+  specialistSeated: boolean;
+  specialistUnavailableDisclosed: boolean;
+  shortageRecord: ShortageRecord | null;
   panelDecisionKind: 'none' | 'unanimous' | 'majority' | 'middle_vote';
   pendingSettlementProposal: { readonly proposer: 'hirer' | 'worker'; readonly shareBps: WorkerShareBps } | null;
   safeApprovals: { readonly signerId: string; readonly shareBps: WorkerShareBps }[];
@@ -182,6 +192,9 @@ export interface PilotDeps {
   readonly thread: FakeCaseThreadSink;
   readonly authorizedSafeSigners: readonly string[]; // 2-of-3 Safe signer IDs
   readonly chain?: FakeEscrowSettlementChain;
+  readonly conductLedger?: ArbiterConductLedger;
+  readonly rng?: SimulationRng;
+  readonly randomnessUnavailable?: () => boolean;
 }
 
 const VALID_SHARES = new Set<number>(ALLOWED_WORKER_SHARES_BPS);
@@ -214,6 +227,10 @@ export function createPilotCase(snapshot: FrozenEscrowPolicySnapshot): PilotCase
     replacementRetryCount: 0,
     excludedPersonIds: [],
     panelSeats: [],
+    panelReserveIds: [],
+    specialistSeated: false,
+    specialistUnavailableDisclosed: false,
+    shortageRecord: null,
     panelDecisionKind: 'none',
     pendingSettlementProposal: null,
     safeApprovals: [],
@@ -818,6 +835,11 @@ export class ArbitrationPilotMachine {
       directory: this.deps.directory,
       snapshot: s,
       excludedPersonIds: new Set(this.state.excludedPersonIds),
+      nowMs: now,
+      conductLedger: this.deps.conductLedger,
+      rng: this.deps.rng,
+      randomnessUnavailable: this.deps.randomnessUnavailable?.() ?? false,
+      formationAttempts: this.state.seatingRetryCount + 1,
     });
 
     if (selection.outcome === 'retryable_outage') {
@@ -832,6 +854,7 @@ export class ArbitrationPilotMachine {
     if (selection.outcome === 'confirmed_shortage') {
       this.state.authorityMode = 'safe_fallback_locked';
       this.state.selectionRingExpandedTo = selection.expandedToRingIndex;
+      this.state.shortageRecord = selection.shortageRecord;
       this.state.fallbackReason =
         selection.reason === 'insufficient_language_matches'
           ? 'confirmed_language_shortage'
@@ -846,9 +869,16 @@ export class ArbitrationPilotMachine {
       selection.selected.flatMap((c) => [c.privateHandle, c.privateInboxId, c.privateAddress]),
     );
     const tokens = this.deps.thread.seatAnonymousPanel(now, evidenceDeadlineMs);
+    const seatVoteDeadlineMs = Math.min(
+      this.state.disputeDeadlineMs,
+      Math.max(now, this.state.rebuttalDeadlineMs ?? evidenceDeadlineMs) + PANEL_TIMING_MS.SEAT_VOTE_DEADLINE_MS,
+    );
     this.state.authorityMode = 'panel_active';
     this.state.seatedAtMs = now;
     this.state.selectionRingExpandedTo = selection.expandedToRingIndex;
+    this.state.specialistSeated = selection.specialistSeated;
+    this.state.specialistUnavailableDisclosed = selection.specialistUnavailableDisclosed;
+    this.state.panelReserveIds = selection.reserves.map((r) => r.candidateId);
     this.state.panelSeats = selection.selected.map((candidate, idx) => ({
       seatLabel: tokens[idx]!.seatLabel,
       seatStatus: 'active',
@@ -856,6 +886,7 @@ export class ArbitrationPilotMachine {
       personId: candidate.personId,
       caseViewToken: tokens[idx]!.caseViewToken,
       voteBps: null,
+      voteDeadlineMs: seatVoteDeadlineMs,
     }));
     this.state.adjudicationPhase = 'panel_voting';
     this.state.status = 'disputed_panel_voting';
@@ -949,6 +980,7 @@ export class ArbitrationPilotMachine {
       personId: null,
       caseViewToken: null,
       voteBps: null,
+      voteDeadlineMs: null,
     };
     this.state.adjudicationPhase = 'panel_replacement_pending';
     this.state.status = 'disputed_panel_replacement_pending';
@@ -1560,6 +1592,11 @@ export class ArbitrationPilotMachine {
         directory: this.deps.directory,
         snapshot: this.state.snapshot,
         excludedPersonIds: excluded,
+        nowMs: now,
+        conductLedger: this.deps.conductLedger,
+        rng: this.deps.rng,
+        randomnessUnavailable: this.deps.randomnessUnavailable?.() ?? false,
+        formationAttempts: this.state.replacementRetryCount + 1,
       });
 
       if (rep.outcome === 'retryable_outage') {
@@ -1574,9 +1611,10 @@ export class ArbitrationPilotMachine {
       }
 
       if (rep.outcome === 'confirmed_shortage') {
-        // [SIMULATION ASSUMPTION — O4]: Revoke ALL remaining panel authority before locking Safe fallback
+        // O4.8 C / O6 B: Revoke ALL remaining panel authority before locking Safe fallback
         this.deps.thread.revokeAllSeats(now);
         this.state.panelSeats = [];
+        this.state.shortageRecord = rep.shortageRecord;
         this.state.authorityMode = 'safe_fallback_locked';
         this.state.fallbackReason = 'post_seating_dropout_shortage';
         this.state.adjudicationPhase = 'safe_review';
@@ -1592,6 +1630,12 @@ export class ArbitrationPilotMachine {
         rep.replacement.privateAddress,
       ]);
       const newToken = this.deps.thread.grantReplacementSeat(seatLabel, now);
+      // O4.7 C: Replacement gets 24h bounded by original disputeDeadlineMs; unaffected seats' deadlines stay untouched!
+      const repVoteDeadlineMs = Math.min(
+        this.state.disputeDeadlineMs!,
+        Math.max(now, this.state.rebuttalDeadlineMs ?? this.ensureEvidenceDeadline(now)) +
+          PANEL_TIMING_MS.SEAT_VOTE_DEADLINE_MS,
+      );
       this.state.panelSeats[idx] = {
         seatLabel,
         seatStatus: 'active',
@@ -1599,6 +1643,7 @@ export class ArbitrationPilotMachine {
         personId: rep.replacement.personId,
         caseViewToken: newToken.caseViewToken,
         voteBps: null,
+        voteDeadlineMs: repVoteDeadlineMs,
       };
     }
 
