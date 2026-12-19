@@ -277,6 +277,12 @@ export function createFakeClock(initialMs: number): FakeClock {
   };
 }
 
+export type EvidenceAuthLabel =
+  | 'verified_escrow_fact'
+  | 'corroborated_excerpt'
+  | 'disputed_excerpt'
+  | 'unverified_submission';
+
 export interface EvidenceSubmissionInput {
   readonly party: 'hirer' | 'worker';
   readonly evidenceRef: string;
@@ -285,6 +291,43 @@ export interface EvidenceSubmissionInput {
   /** O5 C: `'evidence'` (48h..96h) or `'rebuttal'` (96h..120h, no new substantive exhibits). */
   readonly phase?: 'evidence' | 'rebuttal';
   readonly isNewSubstantiveExhibit?: boolean;
+  /** O4.11 C1: explicit party selection, preview, redaction & confirmation (false rejected). */
+  readonly previewedAndConfirmed?: boolean;
+  /** O4.11 C1: distinguishes verified facts, corroborated excerpts, disputed excerpts & unverified submissions. */
+  readonly authLabel?: EvidenceAuthLabel;
+  /** O4.4 C: optional translation metadata; originals must remain available and challengeable. */
+  readonly translatedFromLanguage?: LanguageCode;
+  readonly originalRef?: string;
+}
+
+/** O4.12 C: Simulated private vote eligibility proof (fail-closed when invalid/missing under proof enforcement). */
+export interface VoteEligibilityProof {
+  readonly escrowId: string;
+  readonly seatLabel: string;
+  readonly commitmentHash: string;
+  readonly simulatedProofValid: boolean;
+}
+
+/** O4.13 C: Qualifying grounds for free 30-day exceptional post-settlement review. */
+export type ExceptionalReviewGround =
+  | 'concealed_conflict'
+  | 'collusion'
+  | 'withheld_evidence'
+  | 'execution_error'
+  | 'denial_of_response'
+  | 'unauthorized_participation'
+  | 'ordinary_disagreement';
+
+export interface ExceptionalReviewRecord {
+  readonly complaintId: string;
+  readonly filer: 'hirer' | 'worker' | 'third_party';
+  readonly ground: Exclude<ExceptionalReviewGround, 'ordinary_disagreement'>;
+  readonly summary: string;
+  readonly independentReviewerId: string;
+  readonly filedAtMs: number;
+  readonly ackDeadlineMs: number;
+  readonly targetResolutionMs: number;
+  readonly autoReversed: false;
 }
 
 /** O7 B2 [DESIGN PROPOSAL]: Dual-signed, chain-registered mutual agreement commitment. */

@@ -13,6 +13,8 @@
 //    observation (`observedAtMs`), verified revert, RPC outage (`disputed_settlement_uncertain`),
 //    and ruling-vs-timeout settlement races.
 
+import { keccak256, toBytes } from 'viem';
+
 import type { FakeCaseThreadSink, SeatLabel } from './caseThreadSink.ts';
 import type { ArbiterConductLedger } from './conductLedger.ts';
 import { floorBps } from './marketQuote.ts';
@@ -22,6 +24,8 @@ import {
   ALLOWED_WORKER_SHARES_BPS,
   type CandidateDirectory,
   type EvidenceSubmissionInput,
+  type ExceptionalReviewGround,
+  type ExceptionalReviewRecord,
   type FakeClock,
   type FallbackReason,
   type FrozenEscrowPolicySnapshot,
@@ -35,6 +39,7 @@ import {
   type ShortageRecord,
   type SimulationRng,
   type TerminalDisputeStatus,
+  type VoteEligibilityProof,
   type WorkerShareBps,
 } from './types.ts';
 
@@ -117,6 +122,48 @@ export interface SubmittedSettlementTxRecord {
   revertReason?: ChainRevertReason;
 }
 
+/**
+ * O4.9 C [DESIGN PROPOSAL]: Two-ledger reward reconciliation held by `CofferdamDisputeResolver`
+ * after `CofferdamWorkEscrow` settles once.
+ * - `perSeatAllocation = floor(totalDepositHeld / 3)`.
+ * - Conservative `roundingDust = totalDepositHeld - 3 * perSeatAllocation` returned to `refundTo`.
+ * - On an early 2-of-3 majority, `2 * perSeatAllocation` accrues immediately and `1 * perSeatAllocation`
+ *   stays in `reservedPendingLiability` through the unvoted 3rd seat's original `voteDeadlineMs`.
+ * - Unearned shares + dust return to `refundTo` (never redistributed).
+ */
+export interface ResolverSeatRewardLedger {
+  readonly totalDepositHeld: bigint;
+  readonly perSeatAllocation: bigint;
+  readonly roundingDust: bigint;
+  earnedSeatLabels: SeatLabel[];
+  reservedSeat: {
+    readonly seatLabel: SeatLabel;
+    readonly caseViewToken: string;
+    readonly voteDeadlineMs: number;
+    compensationVoteBps: WorkerShareBps | null;
+  } | null;
+  reservedPendingLiability: bigint;
+  paidToArbiters: bigint;
+  unearnedReturnedToRefundTo: bigint;
+  dustReturnedToRefundTo: bigint;
+  finalized: boolean;
+  finalizedAtMs: number | null;
+}
+
+/** O4.12 C: Helper to build a valid simulated vote eligibility proof. */
+export function createSimulatedVoteProof(
+  escrowId: string,
+  seatLabel: SeatLabel,
+  caseViewToken: string,
+): VoteEligibilityProof {
+  return {
+    escrowId,
+    seatLabel,
+    commitmentHash: keccak256(toBytes(`${escrowId}:${seatLabel}:${caseViewToken}`)),
+    simulatedProofValid: true,
+  };
+}
+
 export interface WatchAlert {
   readonly kind: 'dispute_flagged' | 'deadline_escalation' | 'timeout_ready';
   readonly atMs: number;
@@ -167,6 +214,10 @@ export interface PilotCaseState {
     | null;
   submittedSettlementTxs: SubmittedSettlementTxRecord[];
   finalLedger: PayoutLedger | null;
+  /** O4.9 C [DESIGN PROPOSAL]: separate resolver-side seat reward ledger (populated on `resolved_panel`). */
+  resolverRewardLedger: ResolverSeatRewardLedger | null;
+  /** O4.13 C: free 30-day exceptional post-settlement review records. */
+  exceptionalReviews: ExceptionalReviewRecord[];
   verifiedReceiptTxId: string | null;
   verifiedWorkerShareBps: WorkerShareBps | null;
   verifiedIncludedAtMs: number | null;
@@ -195,6 +246,8 @@ export interface PilotDeps {
   readonly conductLedger?: ArbiterConductLedger;
   readonly rng?: SimulationRng;
   readonly randomnessUnavailable?: () => boolean;
+  /** O4.12 C: when true, every panel & compensation-only vote must supply a valid VoteEligibilityProof. */
+  readonly requireVoteProof?: boolean;
 }
 
 const VALID_SHARES = new Set<number>(ALLOWED_WORKER_SHARES_BPS);
@@ -237,6 +290,8 @@ export function createPilotCase(snapshot: FrozenEscrowPolicySnapshot): PilotCase
     pendingReceiptTarget: null,
     submittedSettlementTxs: [],
     finalLedger: null,
+    resolverRewardLedger: null,
+    exceptionalReviews: [],
     verifiedReceiptTxId: null,
     verifiedWorkerShareBps: null,
     verifiedIncludedAtMs: null,
@@ -1014,7 +1069,11 @@ export class ArbitrationPilotMachine {
    * two different votes require the 3rd vote; three different votes use the middle vote.
    * Subsequent late votes cannot alter an established ruling.
    */
-  castPanelVote(input: { readonly caseViewToken: string; readonly shareBps: WorkerShareBps }): ActionResult {
+  castPanelVote(input: {
+    readonly caseViewToken: string;
+    readonly shareBps: WorkerShareBps;
+    readonly proof?: VoteEligibilityProof;
+  }): ActionResult {
     const now = this.deps.clock.nowMs();
     const s = this.state.snapshot;
     if (this.state.pendingReceiptTarget !== null || isTerminalDisputeStatus(this.state.status)) {
@@ -1056,6 +1115,20 @@ export class ArbitrationPilotMachine {
     if (idx < 0) return { ok: false, reason: 'invalid_or_revoked_seat_token' };
     const seat = this.state.panelSeats[idx]!;
     if (seat.seatStatus !== 'active') return { ok: false, reason: 'invalid_or_revoked_seat_token' };
+
+    // O4.12 C: Fail closed on missing or invalid simulated private vote proof
+    if (this.deps.requireVoteProof || input.proof !== undefined) {
+      const expected = createSimulatedVoteProof(s.escrowId, seat.seatLabel, seat.caseViewToken);
+      if (
+        !input.proof ||
+        !input.proof.simulatedProofValid ||
+        input.proof.escrowId !== expected.escrowId ||
+        input.proof.seatLabel !== expected.seatLabel ||
+        input.proof.commitmentHash !== expected.commitmentHash
+      ) {
+        return { ok: false, reason: 'missing_or_invalid_vote_proof' };
+      }
+    }
     if (seat.voteBps !== null) {
       return seat.voteBps === input.shareBps ? { ok: true } : { ok: false, reason: 'vote_already_cast' };
     }
@@ -1483,6 +1556,153 @@ export class ArbitrationPilotMachine {
     return post.result.ok ? { ok: true, txId } : post.result;
   }
 
+  /**
+   * O4.9 C [DESIGN PROPOSAL]: Allows the unvoted eligible 3rd seat on an early 2-of-3 panel ruling
+   * to cast a private compensation-only vote against the frozen pre-ruling record through its
+   * original `voteDeadlineMs`. NEVER mutates settlement or reopens the case.
+   */
+  castCompensationOnlyVote(input: {
+    readonly caseViewToken: string;
+    readonly shareBps: WorkerShareBps;
+    readonly proof?: VoteEligibilityProof;
+  }): ActionResult {
+    const now = this.deps.clock.nowMs();
+    const reward = this.state.resolverRewardLedger;
+    if (this.state.status !== 'resolved_panel' || !reward || !reward.reservedSeat) {
+      return { ok: false, reason: 'no_reserved_third_seat' };
+    }
+    if (reward.finalized) {
+      return { ok: false, reason: 'seat_rewards_already_finalized' };
+    }
+    if (reward.reservedSeat.caseViewToken !== input.caseViewToken) {
+      return { ok: false, reason: 'invalid_or_revoked_seat_token' };
+    }
+    if (now > reward.reservedSeat.voteDeadlineMs) {
+      return { ok: false, reason: 'third_seat_vote_deadline_expired' };
+    }
+    if (!VALID_SHARES.has(input.shareBps)) {
+      return { ok: false, reason: 'invalid_share_step' };
+    }
+    if (this.deps.requireVoteProof || input.proof !== undefined) {
+      const expected = createSimulatedVoteProof(
+        this.state.snapshot.escrowId,
+        reward.reservedSeat.seatLabel,
+        reward.reservedSeat.caseViewToken,
+      );
+      if (
+        !input.proof ||
+        !input.proof.simulatedProofValid ||
+        input.proof.escrowId !== expected.escrowId ||
+        input.proof.seatLabel !== expected.seatLabel ||
+        input.proof.commitmentHash !== expected.commitmentHash
+      ) {
+        return { ok: false, reason: 'missing_or_invalid_vote_proof' };
+      }
+    }
+    if (reward.reservedSeat.compensationVoteBps !== null) {
+      return reward.reservedSeat.compensationVoteBps === input.shareBps
+        ? { ok: true }
+        : { ok: false, reason: 'vote_already_cast' };
+    }
+
+    reward.reservedSeat.compensationVoteBps = input.shareBps;
+    if (!reward.earnedSeatLabels.includes(reward.reservedSeat.seatLabel)) {
+      reward.earnedSeatLabels.push(reward.reservedSeat.seatLabel);
+    }
+    reward.reservedPendingLiability = 0n;
+    // Immediately revoke narrow O4.9 thread read access once compensation-only vote is cast
+    this.deps.thread.revokeCompensationException(now);
+    return { ok: true };
+  }
+
+  /**
+   * O4.9 C [DESIGN PROPOSAL]: Permissionless, idempotent resolver-side reward finalization.
+   * Pays `earnedSeatLabels.length * perSeatAllocation` to arbiters and returns unearned shares
+   * plus conservative `roundingDust` to `refundTo`. Survives retries & restarts without double payout.
+   */
+  finalizePanelSeatRewards(): ActionResult {
+    const now = this.deps.clock.nowMs();
+    const reward = this.state.resolverRewardLedger;
+    if (this.state.status !== 'resolved_panel' || !reward) {
+      return { ok: false, reason: 'no_panel_reward_ledger' };
+    }
+    if (reward.finalized) {
+      return { ok: true }; // Idempotent across retries & restarts
+    }
+    if (
+      reward.reservedPendingLiability > 0n &&
+      reward.reservedSeat !== null &&
+      now <= reward.reservedSeat.voteDeadlineMs
+    ) {
+      return { ok: false, reason: 'third_seat_vote_deadline_still_open' };
+    }
+
+    const earnedCount = BigInt(reward.earnedSeatLabels.length);
+    const unearnedCount = 3n - earnedCount;
+    reward.paidToArbiters = earnedCount * reward.perSeatAllocation;
+    reward.unearnedReturnedToRefundTo = unearnedCount * reward.perSeatAllocation;
+    reward.dustReturnedToRefundTo = reward.roundingDust;
+    reward.reservedPendingLiability = 0n;
+    reward.finalized = true;
+    reward.finalizedAtMs = now;
+    this.deps.thread.revokeCompensationException(now);
+
+    const sum = reward.paidToArbiters + reward.unearnedReturnedToRefundTo + reward.dustReturnedToRefundTo;
+    if (sum !== reward.totalDepositHeld) {
+      throw new Error(`REWARD_LEDGER_CONSERVATION_VIOLATION: sum=${sum} !== deposit=${reward.totalDepositHeld}`);
+    }
+    return { ok: true };
+  }
+
+  /**
+   * O4.13 C: Free exceptional post-settlement review within 30 days inclusive.
+   * - Ordinary disagreement does NOT qualify.
+   * - Requires independent reviewer (including for founder complaints).
+   * - Places retention hold on encrypted case thread; NEVER auto-reverses executed settlement.
+   */
+  fileExceptionalReview(input: {
+    readonly complaintId: string;
+    readonly filer: 'hirer' | 'worker' | 'third_party';
+    readonly ground: ExceptionalReviewGround;
+    readonly summary: string;
+    readonly independentReviewerId: string;
+  }): ActionResult {
+    const now = this.deps.clock.nowMs();
+    if (!isTerminalDisputeStatus(this.state.status) || this.state.verifiedIncludedAtMs === null) {
+      return { ok: false, reason: 'settlement_not_executed' };
+    }
+    const reviewDeadlineMs = this.state.verifiedIncludedAtMs + 30 * 24 * 3_600_000;
+    if (now > reviewDeadlineMs) {
+      return { ok: false, reason: 'exceptional_review_window_expired' };
+    }
+    if (input.ground === 'ordinary_disagreement') {
+      return { ok: false, reason: 'ordinary_disagreement_not_qualifying' };
+    }
+    if (
+      !input.independentReviewerId ||
+      input.independentReviewerId === 'founder' ||
+      input.independentReviewerId === this.state.snapshot.funderId ||
+      input.independentReviewerId === this.state.snapshot.workerId
+    ) {
+      return { ok: false, reason: 'independent_reviewer_required' };
+    }
+
+    const record: ExceptionalReviewRecord = {
+      complaintId: input.complaintId,
+      filer: input.filer,
+      ground: input.ground,
+      summary: input.summary,
+      independentReviewerId: input.independentReviewerId,
+      filedAtMs: now,
+      ackDeadlineMs: now + 48 * 3_600_000,
+      targetResolutionMs: now + 14 * 24 * 3_600_000,
+      autoReversed: false,
+    };
+    this.state.exceptionalReviews.push(record);
+    this.deps.thread.placeRetentionHold(input.complaintId, `O4.13:${input.ground}`);
+    return { ok: true };
+  }
+
   getMetrics(): PilotCaseMetrics {
     return {
       escrowId: this.state.snapshot.escrowId,
@@ -1806,7 +2026,52 @@ export class ArbitrationPilotMachine {
       this.state.adverseRecordForHirer = input.workerShareBps > 5000;
     }
 
-    this.deps.thread.closeCaseAccess(input.observedAtMs, input.targetStatus);
+    // O4.9 C [DESIGN PROPOSAL]: Initialize resolver-side two-ledger seat reward state on resolved_panel
+    let compensationException:
+      | { readonly seatLabel: SeatLabel; readonly caseViewToken: string; readonly expiresAtMs: number }
+      | undefined;
+    if (input.targetStatus === 'resolved_panel') {
+      const totalDepositHeld = input.ledger.panelFeeCredit;
+      const perSeatAllocation = totalDepositHeld / 3n;
+      const roundingDust = totalDepositHeld - 3n * perSeatAllocation;
+      const activeSeats = this.state.panelSeats.filter(
+        (seat): seat is Extract<PanelSeatRecord, { seatStatus: 'active' }> => seat.seatStatus === 'active',
+      );
+      const earnedSeatLabels = activeSeats.filter((seat) => seat.voteBps !== null).map((seat) => seat.seatLabel);
+      const unvotedSeats = activeSeats.filter((seat) => seat.voteBps === null);
+      const unvotedThird = unvotedSeats.length === 1 ? unvotedSeats[0]! : null;
+
+      if (unvotedThird && input.observedAtMs <= unvotedThird.voteDeadlineMs) {
+        compensationException = {
+          seatLabel: unvotedThird.seatLabel,
+          caseViewToken: unvotedThird.caseViewToken,
+          expiresAtMs: unvotedThird.voteDeadlineMs,
+        };
+      }
+
+      this.state.resolverRewardLedger = {
+        totalDepositHeld,
+        perSeatAllocation,
+        roundingDust,
+        earnedSeatLabels,
+        reservedSeat: unvotedThird
+          ? {
+              seatLabel: unvotedThird.seatLabel,
+              caseViewToken: unvotedThird.caseViewToken,
+              voteDeadlineMs: unvotedThird.voteDeadlineMs,
+              compensationVoteBps: null,
+            }
+          : null,
+        reservedPendingLiability: unvotedThird ? perSeatAllocation : 0n,
+        paidToArbiters: 0n,
+        unearnedReturnedToRefundTo: 0n,
+        dustReturnedToRefundTo: 0n,
+        finalized: false,
+        finalizedAtMs: null,
+      };
+    }
+
+    this.deps.thread.closeCaseAccess(input.observedAtMs, input.targetStatus, compensationException);
     return { ok: true, txId: input.txId };
   }
 }

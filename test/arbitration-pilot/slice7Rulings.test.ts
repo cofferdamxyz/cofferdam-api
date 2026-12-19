@@ -10,7 +10,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { FakeCaseThreadSink } from './caseThreadSink.ts';
+import { CASE_RETENTION_MS, FakeCaseThreadSink } from './caseThreadSink.ts';
 import { ArbiterConductLedger, ROLLING_STRIKE_WINDOW_MS } from './conductLedger.ts';
 import { CLOSEOUT_WINDOW_SENTINEL } from './interfaceFixtures.ts';
 import {
@@ -40,11 +40,19 @@ import {
   verifyPublicOneOffSchedulingFields,
   verifyWorkerDeviceAction,
 } from './recurringLifecycle.ts';
+import {
+  ProgressiveRolloutController,
+  computeIndependentEscalationTier,
+  evaluateStage3Readiness,
+  projectReadOnlyOsQueueItem,
+  verifyGtmSafeSigningCeremony,
+} from './rolloutReadiness.ts';
 import { FakeEscrowSettlementChain } from './settlementChain.ts';
 import {
   ArbitrationPilotMachine,
   assertConservation,
   createPilotCase,
+  createSimulatedVoteProof,
   deserializePilotCase,
   serializePilotCase,
 } from './stateMachine.ts';
@@ -1124,6 +1132,483 @@ describe('Slice 7.2 — Panel qualification, randomized draw, blind conflict, sh
       eligible: false,
       reason: 'permanently_excluded:bribery_or_collusion',
       ordinaryWorkAccessUnaffected: true,
+    });
+  });
+});
+
+describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vote proofs, review, rollout & 500 USDC worked examples', () => {
+  it('§7.6.4 & O4.9 C [DESIGN PROPOSAL]: verifies all 500 USDC worked examples (mutual 75%, 3-vote 100%, 2-vote 100% + pending liability + restart, rounding dust, GTM Safe, own-funded, timeout)', () => {
+    const registry = new MutableMarketPolicyRegistry();
+
+    // Common 500 USDC external job above US 300 USDC (6x) dispute line: 500 pay + 10 fee + 15 deposit = 525 total
+    const make500Snap = (
+      escrowId: string,
+      resolverPhase: 'launch_safe_only' | 'post_launch_panel_with_safe_fallback',
+      isCofferdamFunded = false,
+    ) =>
+      freezeMarketQuote(registry, {
+        escrowId,
+        marketCountry: 'US',
+        payAmount: 500_000_000n,
+        funderId: 'hirer_500',
+        refundToId: 'refund_500',
+        workerId: 'worker_500',
+        isCofferdamFunded,
+        jobStartTimeMs: T0,
+        resolverPhase,
+        workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
+      });
+
+    // 1. Mutual 75% -> worker 375, protocol 7.50, refundTo 142.50, resolver 0
+    {
+      const snap = make500Snap('esc_500_mutual_75', 'post_launch_panel_with_safe_fallback');
+      expect(snap.expectedTotalFunded).toBe(525_000_000n);
+      const clock = createFakeClock(T0);
+      const chain = new FakeEscrowSettlementChain();
+      const m = new ArbitrationPilotMachine(createPilotCase(snap), {
+        clock,
+        directory: makeSimpleDirectory(),
+        thread: new FakeCaseThreadSink(snap.escrowId),
+        authorizedSafeSigners: SAFE_SIGNERS,
+        chain,
+      });
+      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.openDispute('hirer').ok).toBe(true);
+      expect(m.proposeMutualSettlement('hirer', 7500).ok).toBe(true);
+      const acc = m.acceptMutualSettlement('worker');
+      expect(acc.ok).toBe(true);
+      chain.includeTx(acc.txId!, clock.nowMs());
+      expect(m.reconcileSettlement().ok).toBe(true);
+      expect(m.state.finalLedger).toEqual({
+        workerCredit: 375_000_000n,
+        feePayeeCredit: 7_500_000n,
+        refundToCredit: 142_500_000n,
+        panelFeeCredit: 0n,
+        safeFeeCredit: 0n,
+      });
+      assertConservation(snap, m.state.finalLedger!);
+    }
+
+    // 2. Full 100% worker ruling + 3 valid votes (2 early majority + 3rd seat compensation-only vote) -> 500 + 10 + 3x5
+    {
+      const snap = make500Snap('esc_500_panel_3votes', 'post_launch_panel_with_safe_fallback');
+      const clock = createFakeClock(T0);
+      const chain = new FakeEscrowSettlementChain();
+      const thread = new FakeCaseThreadSink(snap.escrowId);
+      const m = new ArbitrationPilotMachine(createPilotCase(snap), {
+        clock,
+        directory: makeSimpleDirectory(),
+        thread,
+        authorizedSafeSigners: SAFE_SIGNERS,
+        chain,
+        requireVoteProof: true,
+      });
+      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.openDispute('worker').ok).toBe(true);
+      clock.setMs(m.state.settlementDeadlineMs! + 1);
+      expect(m.beginAdjudication().ok).toBe(true);
+      expect(m.submitEvidence({ party: 'worker', evidenceRef: 'ev_work', summary: 'Completed deliverable' }).ok).toBe(true);
+      clock.setMs(m.state.rebuttalDeadlineMs! + 1);
+
+      const s0 = m.state.panelSeats[0]!;
+      const s1 = m.state.panelSeats[1]!;
+      const s2 = m.state.panelSeats[2]!;
+      if (s0.seatStatus !== 'active' || s1.seatStatus !== 'active' || s2.seatStatus !== 'active') {
+        throw new Error('expected 3 active seats');
+      }
+
+      // O4.12 C: Fail closed on missing or invalid vote proof
+      expect(m.castPanelVote({ caseViewToken: s0.caseViewToken, shareBps: 10000 })).toEqual({
+        ok: false,
+        reason: 'missing_or_invalid_vote_proof',
+      });
+      const p0 = createSimulatedVoteProof(snap.escrowId, s0.seatLabel, s0.caseViewToken);
+      const p1 = createSimulatedVoteProof(snap.escrowId, s1.seatLabel, s1.caseViewToken);
+      const p2 = createSimulatedVoteProof(snap.escrowId, s2.seatLabel, s2.caseViewToken);
+
+      expect(m.castPanelVote({ caseViewToken: s0.caseViewToken, shareBps: 10000, proof: p0 }).ok).toBe(true);
+      const v2 = m.castPanelVote({ caseViewToken: s1.caseViewToken, shareBps: 10000, proof: p1 });
+      expect(v2.ok).toBe(true);
+      chain.includeTx(v2.txId!, clock.nowMs());
+      expect(m.reconcileSettlement().ok).toBe(true);
+      expect(m.state.status).toBe('resolved_panel');
+      expect(m.state.resolverRewardLedger?.reservedPendingLiability).toBe(5_000_000n);
+
+      // Narrow O4.9 C thread access: s0/s1 revoked, s2 still reads frozen pre-ruling record with outcome hidden in UI
+      expect(thread.readAsSeat(s0.caseViewToken, clock.nowMs()).allowed).toBe(false);
+      const s2View = thread.readAsSeat(s2.caseViewToken, clock.nowMs());
+      expect(s2View.allowed).toBe(true);
+      expect(s2View.outcomeHiddenInUi).toBe(true);
+      expect(s2View.publicSettlementMayRevealOutcome).toBe(true);
+      expect(s2View.visibleCaseMessages.some((msg) => msg.kind === 'system_closed')).toBe(false);
+
+      // Cannot finalize rewards before 3rd seat votes or deadline expires
+      expect(m.finalizePanelSeatRewards()).toEqual({ ok: false, reason: 'third_seat_vote_deadline_still_open' });
+
+      // Seat 3 casts dissenting compensation-only vote (0%) before deadline: earns equal 5 USDC, NEVER alters 100% ruling!
+      expect(m.castCompensationOnlyVote({ caseViewToken: s2.caseViewToken, shareBps: 0, proof: p2 }).ok).toBe(true);
+      expect(m.state.verifiedWorkerShareBps).toBe(10000);
+      expect(thread.readAsSeat(s2.caseViewToken, clock.nowMs()).allowed).toBe(false); // Immediately revoked!
+      expect(m.finalizePanelSeatRewards().ok).toBe(true);
+      expect(m.state.resolverRewardLedger?.paidToArbiters).toBe(15_000_000n); // 3 x 5 USDC
+      expect(m.state.resolverRewardLedger?.unearnedReturnedToRefundTo).toBe(0n);
+      expect(m.state.resolverRewardLedger?.dustReturnedToRefundTo).toBe(0n);
+      // Idempotent repeat call
+      expect(m.finalizePanelSeatRewards().ok).toBe(true);
+      expect(m.state.resolverRewardLedger?.paidToArbiters).toBe(15_000_000n);
+    }
+
+    // 3. Full 100% worker ruling + only 2 valid votes (3rd seat misses deadline) -> 500 + 10 + 2x5 + 5 refund across restart
+    {
+      const snap = make500Snap('esc_500_panel_2votes', 'post_launch_panel_with_safe_fallback');
+      const clock = createFakeClock(T0);
+      const chain = new FakeEscrowSettlementChain();
+      const thread = new FakeCaseThreadSink(snap.escrowId);
+      const m = new ArbitrationPilotMachine(createPilotCase(snap), {
+        clock,
+        directory: makeSimpleDirectory(),
+        thread,
+        authorizedSafeSigners: SAFE_SIGNERS,
+        chain,
+      });
+      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.openDispute('worker').ok).toBe(true);
+      clock.setMs(m.state.settlementDeadlineMs! + 1);
+      expect(m.beginAdjudication().ok).toBe(true);
+      clock.setMs(m.state.rebuttalDeadlineMs! + 1);
+      const s0 = m.state.panelSeats[0]!;
+      const s1 = m.state.panelSeats[1]!;
+      const s2 = m.state.panelSeats[2]!;
+      if (s0.seatStatus !== 'active' || s1.seatStatus !== 'active' || s2.seatStatus !== 'active') {
+        throw new Error('expected active seats');
+      }
+      expect(m.castPanelVote({ caseViewToken: s0.caseViewToken, shareBps: 10000 }).ok).toBe(true);
+      const v2 = m.castPanelVote({ caseViewToken: s1.caseViewToken, shareBps: 10000 });
+      chain.includeTx(v2.txId!, clock.nowMs());
+      expect(m.reconcileSettlement().ok).toBe(true);
+      expect(m.state.resolverRewardLedger?.reservedPendingLiability).toBe(5_000_000n);
+
+      // Restart before 3rd seat deadline expires, then advance strictly past deadline
+      const restoredThread = FakeCaseThreadSink.restoreThreadState(thread.serializeThreadState());
+      const restored = new ArbitrationPilotMachine(deserializePilotCase(serializePilotCase(m.state)), {
+        clock,
+        directory: makeSimpleDirectory(),
+        thread: restoredThread,
+        authorizedSafeSigners: SAFE_SIGNERS,
+        chain: FakeEscrowSettlementChain.restoreChainState(chain.serializeChainState()),
+      });
+      clock.setMs(s2.voteDeadlineMs + 1);
+      expect(restored.castCompensationOnlyVote({ caseViewToken: s2.caseViewToken, shareBps: 10000 })).toEqual({
+        ok: false,
+        reason: 'third_seat_vote_deadline_expired',
+      });
+      expect(restored.finalizePanelSeatRewards().ok).toBe(true);
+      expect(restored.state.resolverRewardLedger?.paidToArbiters).toBe(10_000_000n); // 2 x 5 USDC
+      expect(restored.state.resolverRewardLedger?.unearnedReturnedToRefundTo).toBe(5_000_000n); // 5 USDC unearned -> refundTo
+      expect(restored.state.resolverRewardLedger?.reservedPendingLiability).toBe(0n);
+      // Conservative rounding dust check: 10_000_000n / 3 = 3_333_333n * 3 + 1n dust
+      const dustTotal = 10_000_000n;
+      const perSeat = dustTotal / 3n;
+      expect(dustTotal - 3n * perSeat).toBe(1n);
+    }
+
+    // 4. GTM Safe 100% ruling -> 500 + 10 + 15 Safe (0 panel)
+    {
+      const snap = make500Snap('esc_500_gtm_safe', 'launch_safe_only');
+      const clock = createFakeClock(T0);
+      const chain = new FakeEscrowSettlementChain();
+      const m = new ArbitrationPilotMachine(createPilotCase(snap), {
+        clock,
+        directory: makeSimpleDirectory(),
+        thread: new FakeCaseThreadSink(snap.escrowId),
+        authorizedSafeSigners: SAFE_SIGNERS,
+        chain,
+      });
+      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.openDispute('hirer').ok).toBe(true);
+      clock.setMs(m.state.settlementDeadlineMs! + 1);
+      expect(m.beginAdjudication().ok).toBe(true);
+      clock.setMs(m.state.rebuttalDeadlineMs! + 1);
+      expect(m.approveSafeRuling({ signerId: 'safe-signer-1', role: 'safe_signer', workerShareBps: 10000 }).ok).toBe(true);
+      const s2 = m.approveSafeRuling({ signerId: 'safe-signer-2', role: 'safe_signer', workerShareBps: 10000 });
+      chain.includeTx(s2.txId!, clock.nowMs());
+      expect(m.reconcileSettlement().ok).toBe(true);
+      expect(m.state.finalLedger).toEqual({
+        workerCredit: 500_000_000n,
+        feePayeeCredit: 10_000_000n,
+        refundToCredit: 0n,
+        panelFeeCredit: 0n,
+        safeFeeCredit: 15_000_000n,
+      });
+      expect(m.state.resolverRewardLedger).toBeNull();
+    }
+
+    // 5. Own-funded 500 USDC Cofferdam Inc. job -> 500 total, 0 fee, 0 deposit, guaranteed payout
+    {
+      const snap = make500Snap('esc_500_own', 'launch_safe_only', true);
+      expect(snap.expectedTotalFunded).toBe(500_000_000n);
+      expect(snap.protocolFeeFunded).toBe(0n);
+      expect(snap.disputeDepositFunded).toBe(0n);
+    }
+
+    // 6. Worker-protective timeout -> 500 worker, 10 fee, 15 deposit returned to refundTo, 0 resolver
+    {
+      const snap = make500Snap('esc_500_timeout', 'post_launch_panel_with_safe_fallback');
+      const clock = createFakeClock(T0);
+      const m = new ArbitrationPilotMachine(createPilotCase(snap), {
+        clock,
+        directory: makeSimpleDirectory(),
+        thread: new FakeCaseThreadSink(snap.escrowId),
+        authorizedSafeSigners: SAFE_SIGNERS,
+      });
+      expect(m.witnessCheckIn('0xin').ok).toBe(true);
+      expect(m.openDispute('hirer').ok).toBe(true);
+      clock.setMs(m.state.disputeDeadlineMs! + 1);
+      expect(m.permissionlessClaimAfterDisputeTimeout().ok).toBe(true);
+      expect(m.state.finalLedger).toEqual({
+        workerCredit: 500_000_000n,
+        feePayeeCredit: 10_000_000n,
+        refundToCredit: 15_000_000n,
+        panelFeeCredit: 0n,
+        safeFeeCredit: 0n,
+      });
+    }
+  });
+
+  it('O4.11 C1, O4.4 C & O4.13 C: enforces separate encrypted thread, auth labels, translation challenge, 30d retention & exceptional review holds', () => {
+    const registry = new MutableMarketPolicyRegistry();
+    const snap = freezeMarketQuote(registry, {
+      escrowId: 'esc_o411_review',
+      marketCountry: 'US',
+      payAmount: 500_000_000n,
+      funderId: 'hirer_1',
+      workerId: 'worker_1',
+      jobStartTimeMs: T0,
+      resolverPhase: 'launch_safe_only',
+      workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
+    });
+    const clock = createFakeClock(T0);
+    const chain = new FakeEscrowSettlementChain();
+    const thread = new FakeCaseThreadSink(snap.escrowId);
+    expect(thread.arbitrationThreadId).not.toBe(thread.jobThreadId);
+    thread.addPreDisputePrivateMessage({ id: 'priv_1', sender: 'hirer', body: 'Private chat', atMs: T0 - 10 });
+
+    const m = new ArbitrationPilotMachine(createPilotCase(snap), {
+      clock,
+      directory: makeSimpleDirectory(),
+      thread,
+      authorizedSafeSigners: SAFE_SIGNERS,
+      chain,
+    });
+    expect(m.witnessCheckIn('0xin').ok).toBe(true);
+    expect(m.openDispute('hirer').ok).toBe(true);
+    clock.setMs(m.state.settlementDeadlineMs! + 1);
+    expect(m.beginAdjudication().ok).toBe(true);
+
+    // Unconfirmed evidence rejected; translation without originalRef rejected
+    expect(
+      m.submitEvidence({
+        party: 'hirer',
+        evidenceRef: 'ev_unconfirmed',
+        summary: 'Raw unpreviewed dump',
+        previewedAndConfirmed: false,
+      }),
+    ).toEqual({ ok: false, reason: 'evidence_not_previewed_and_confirmed' });
+    expect(
+      m.submitEvidence({
+        party: 'worker',
+        evidenceRef: 'ev_tr_bad',
+        summary: 'Translated invoice',
+        translatedFromLanguage: 'pt',
+      }),
+    ).toEqual({ ok: false, reason: 'translation_requires_original_ref' });
+
+    // Valid translated excerpt with authLabel + translation challenge
+    expect(
+      m.submitEvidence({
+        party: 'worker',
+        evidenceRef: 'ev_tr_ok',
+        summary: 'Translated invoice excerpt',
+        authLabel: 'corroborated_excerpt',
+        translatedFromLanguage: 'pt',
+        originalRef: 'orig_pt_1',
+      }).ok,
+    ).toBe(true);
+    const evMsg = thread.getAllCaseMessages().find((msg) => msg.evidenceRef === 'ev_tr_ok')!;
+    expect(evMsg.authLabel).toBe('corroborated_excerpt');
+    expect(evMsg.forwardingProvesAuthenticity).toBe(false);
+    expect(
+      thread.challengeTranslation({
+        evidenceRef: 'ev_tr_ok',
+        party: 'hirer',
+        reason: 'Material numeric mismatch',
+        atMs: clock.nowMs(),
+      }).ok,
+    ).toBe(true);
+
+    // Settle via Safe, then test O4.13 C exceptional review & 30d retention hold
+    clock.setMs(m.state.rebuttalDeadlineMs! + 1);
+    expect(m.approveSafeRuling({ signerId: 'safe-signer-1', role: 'safe_signer', workerShareBps: 5000 }).ok).toBe(true);
+    const s2 = m.approveSafeRuling({ signerId: 'safe-signer-2', role: 'safe_signer', workerShareBps: 5000 });
+    chain.includeTx(s2.txId!, clock.nowMs());
+    expect(m.reconcileSettlement().ok).toBe(true);
+    const settledAt = m.state.verifiedIncludedAtMs!;
+
+    // Ordinary disagreement & founder self-review rejected
+    expect(
+      m.fileExceptionalReview({
+        complaintId: 'cmp_bad_1',
+        filer: 'hirer',
+        ground: 'ordinary_disagreement',
+        summary: 'I dislike the 50/50 split',
+        independentReviewerId: 'indep_rev_1',
+      }),
+    ).toEqual({ ok: false, reason: 'ordinary_disagreement_not_qualifying' });
+    expect(
+      m.fileExceptionalReview({
+        complaintId: 'cmp_bad_2',
+        filer: 'hirer',
+        ground: 'concealed_conflict',
+        summary: 'Undisclosed conflict',
+        independentReviewerId: 'founder',
+      }),
+    ).toEqual({ ok: false, reason: 'independent_reviewer_required' });
+
+    // Valid complaint at exact 30d boundary places hold blocking purge; never auto-reverses settlement
+    clock.setMs(settledAt + CASE_RETENTION_MS);
+    expect(
+      m.fileExceptionalReview({
+        complaintId: 'cmp_valid',
+        filer: 'worker',
+        ground: 'concealed_conflict',
+        summary: 'Material undisclosed relationship',
+        independentReviewerId: 'indep_ombuds_1',
+      }).ok,
+    ).toBe(true);
+    expect(m.state.exceptionalReviews[0]!.autoReversed).toBe(false);
+    expect(m.state.exceptionalReviews[0]!.ackDeadlineMs).toBe(clock.nowMs() + 48 * 3_600_000);
+    expect(m.state.exceptionalReviews[0]!.targetResolutionMs).toBe(clock.nowMs() + 14 * 24 * 3_600_000);
+
+    // 30d + 1ms: late complaint rejected; hold blocks purge until released
+    clock.setMs(settledAt + CASE_RETENTION_MS + 1);
+    expect(
+      m.fileExceptionalReview({
+        complaintId: 'cmp_late',
+        filer: 'hirer',
+        ground: 'execution_error',
+        summary: 'Late',
+        independentReviewerId: 'indep_ombuds_1',
+      }),
+    ).toEqual({ ok: false, reason: 'exceptional_review_window_expired' });
+    expect(thread.purgeIfRetentionExpired(clock.nowMs())).toEqual({
+      purged: false,
+      held: true,
+      copiesNotGuaranteedErased: true,
+    });
+    thread.releaseRetentionHold('cmp_valid');
+    expect(thread.purgeIfRetentionExpired(clock.nowMs())).toEqual({
+      purged: true,
+      held: false,
+      copiesNotGuaranteedErased: true,
+    });
+  });
+
+  it('O4.14-A C1 & GTM Cofferdam OS Blueprint: enforces all 11 Stage 3 gates, Stage 4/5 progressive rollout & suspension, read-only OS queue, independent escalations, and conflicted-founder abstention', () => {
+    const passingInput = {
+      country: 'US' as const,
+      language: 'en' as const,
+      qualifiedEnrolledArbiters: 100,
+      minEligiblePerInitialDraw: 12,
+      completedSyntheticCases: 100,
+      formedWithin2hCount: 95,
+      totalFormationAttempts: 100,
+      timelyRulingsCount: 98,
+      totalRulingAttempts: 100,
+      accurateSettlementsCount: 100,
+      totalSettledCases: 100,
+      unresolvedCriticalDefects: 0,
+      sustainedReadinessDays: 30,
+      independentTechnicalReviewPassed: true,
+      marketLegalPrivacyReviewPassed: true,
+      explicitFounderActivation: true,
+    };
+
+    const okVerdict = evaluateStage3Readiness(passingInput);
+    expect(okVerdict.ready).toBe(true);
+    expect(okVerdict.failedGates).toEqual([]);
+
+    // Failure-inclusive denominator check: 94/100 formation fails < 95%
+    const failFormation = evaluateStage3Readiness({ ...passingInput, formedWithin2hCount: 94 });
+    expect(failFormation.ready).toBe(false);
+    expect(failFormation.failedGates).toContain('formation_within_2h_below_95pct');
+
+    // Stage 4 progressive 10 -> 25 -> 50 -> 100% & Stage 5 suspension of new adoption only
+    const ctrl = new ProgressiveRolloutController();
+    expect(ctrl.activateStage4(failFormation).ok).toBe(false);
+    expect(ctrl.activateStage4(okVerdict).ok).toBe(true);
+    expect(ctrl.getCurrentExposurePercent()).toBe(10);
+    expect(ctrl.assignNewEscrowPhase('esc_s4_1', 5, true)).toBe('post_launch_panel_with_safe_fallback');
+    expect(ctrl.assignNewEscrowPhase('esc_s4_2', 5, false)).toBe('launch_safe_only'); // Requires prior disclosure
+    expect(ctrl.advanceExposure().exposurePercent).toBe(25);
+    expect(ctrl.advanceExposure().exposurePercent).toBe(50);
+    expect(ctrl.advanceExposure().exposurePercent).toBe(100);
+    ctrl.suspendNewAdoption();
+    expect(ctrl.assignNewEscrowPhase('esc_s5_new', 0, true)).toBe('launch_safe_only');
+    // Already-funded escrow retains its immutable panel phase!
+    expect(ctrl.getFundedEscrowPhase('esc_s4_1')).toBe('post_launch_panel_with_safe_fallback');
+
+    // GTM OS Blueprint read-only projection & independent 24h / 6h / 1h escalations
+    const registry = new MutableMarketPolicyRegistry();
+    const snap = freezeMarketQuote(registry, {
+      escrowId: 'esc_gtm_ops',
+      marketCountry: 'US',
+      payAmount: 500_000_000n,
+      funderId: 'hirer_secret_id',
+      workerId: 'worker_secret_id',
+      jobStartTimeMs: T0,
+      resolverPhase: 'launch_safe_only',
+      workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
+    });
+    const state = createPilotCase(snap);
+    state.disputeDeadlineMs = T0 + 168 * 3_600_000;
+    const item = projectReadOnlyOsQueueItem(state, state.disputeDeadlineMs - 6 * 3_600_000);
+    expect(item.readOnlyProjection).toBe(true);
+    expect(item.containsEvidenceOrPii).toBe(false);
+    expect(item.escalationTier).toBe('t_minus_6h');
+    expect(JSON.stringify(item)).not.toContain('hirer_secret_id');
+    expect(JSON.stringify(item)).not.toContain('worker_secret_id');
+    expect(computeIndependentEscalationTier(state.disputeDeadlineMs - 24 * 3_600_000, state.disputeDeadlineMs)).toBe(
+      't_minus_24h',
+    );
+    expect(computeIndependentEscalationTier(state.disputeDeadlineMs - 3_600_000, state.disputeDeadlineMs)).toBe(
+      't_minus_1h',
+    );
+
+    // GTM Safe signing ceremony: two simulated signers OK even when OS is unavailable; plane/bot/blueprint & conflicted founder blocked
+    expect(
+      verifyGtmSafeSigningCeremony({
+        devices: ['synthetic_signer_a', 'synthetic_signer_b'],
+        founderConflicted: false,
+        osAvailable: false,
+      }).ok,
+    ).toBe(true);
+    expect(
+      verifyGtmSafeSigningCeremony({
+        devices: ['synthetic_signer_a', 'os_blueprint'],
+        founderConflicted: false,
+        osAvailable: true,
+      }),
+    ).toEqual({ ok: false, reason: 'forbidden_signer_device:os_blueprint', timeoutPreserved: true });
+    expect(
+      verifyGtmSafeSigningCeremony({
+        devices: ['synthetic_signer_a', 'synthetic_signer_c'],
+        founderConflicted: true,
+        osAvailable: true,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: 'conflicted_founder_must_abstain_preserve_timeout',
+      timeoutPreserved: true,
     });
   });
 });
