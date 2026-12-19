@@ -17,7 +17,7 @@ type Message = { role: 'user' | 'assistant'; text: string };
 type Language = NonNullable<catalogue.DraftJobInput['language']>;
 type Revision = Awaited<ReturnType<ReturnType<typeof createHiringHost>['revise']>>;
 
-/** Namespace lookup keeps the current package pin usable. Local B1 exposes both functions. */
+/** Require both planner exports before enabling the hiring host. */
 export function installedHiringPlanner(): HiringPlanner | null {
   const exports = catalogue as unknown as Partial<HiringPlanner>;
   return typeof exports.hiringDraftFingerprint === 'function' && typeof exports.nextHiringStepForDraft === 'function'

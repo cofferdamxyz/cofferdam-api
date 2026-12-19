@@ -36,6 +36,10 @@ function draft(input: DraftJobInput) {
 }
 
 describe('hiring conversation assembly', () => {
+  it('loads the draft planner from the pinned tools package', () => {
+    expect(planner).not.toBeNull();
+  });
+
   it('uses user replies in the current job chain only', () => {
     const messages = [user('Unrelated question'), assistant('Unrelated reply'), user(plumber), assistant(question), user('right now'), assistant(later), user('tomorrow at 9am')];
     expect(typedHiringWords(messages, 'same')).toEqual([plumber, 'right now', 'tomorrow at 9am']);
