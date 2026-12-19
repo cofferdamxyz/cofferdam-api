@@ -239,6 +239,25 @@ function meter(env: Env, deps: ToolDeps, outcome: ToolOutcome<unknown>, owner: T
   );
 }
 
+/** A plane-owned hiring read shares the draft tool's grant, spend brakes and meter. */
+export async function meteredHiringRead<T>(
+  env: Env, deps: ToolDeps, session: ToolSession,
+  read: () => Promise<{ value: T; calls?: ToolOutcome<unknown>['calls'] }>,
+): Promise<T | null> {
+  const owner = ownerOf(session);
+  const budget = session.budget;
+  if (session.via !== 'chat' || session.background || session.grant.kind !== 'person' ||
+      !owner || !session.grant.scopes.includes('read') || session.grant.expiresAt <= deps.now() || !budget || budget.calls >= budget.maxCalls ||
+      budget.modelCalls >= budget.maxModelCalls || !env.AI_GATEWAY_ID?.trim()) return null;
+  budget.calls++;
+  budget.modelCalls++;
+  if (await overLimit(env.WORK_RL, rateKeyOf(session)) || await overLimit(env.WORK_RL, 'tools:global') ||
+      await modelRefusal(env, deps)) return null;
+  const result = await read();
+  meter(env, deps, { ok: true, value: null, text: '', calls: result.calls }, owner);
+  return result.value;
+}
+
 /** The size of what a result hands its caller, for the run budget: its text and its structured content. */
 const resultChars = (r: ToolResult) => r.content.reduce((n, c) => n + c.text.length, 0) + (r.structuredContent ? JSON.stringify(r.structuredContent).length : 0);
 

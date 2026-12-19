@@ -21,6 +21,7 @@ import type { ChatUsageDO } from './services/chatUsageDO.js';
 import type { KeyBudgetDO } from './services/keyBudgetDO.js';
 import type { KycDO } from './services/kycDO.js';
 import type { OnrampDO } from './services/onrampDO.js';
+import type { HiringAreaDO } from './services/work/hiringAreaDO.js';
 import type { PopReplayDO } from './services/popReplayDO.js';
 import type { VaultHandoffDO } from './services/vaultHandoffDO.js';
 import type { VaultQuotaDO } from './services/vaultQuotaDO.js';
@@ -484,6 +485,8 @@ export interface Env {
   JOBS_LISTINGS?: Vectorize;
   /** Countries whose remote namespaces a remote intent queries, comma-separated ISO codes; unset, `us,br,mx`. */
   WORK_REMOTE_COUNTRIES?: string;
+  /** Optional reviewed, non-binding B2 price guide JSON for the development preview. */
+  HIRING_PRICE_GUIDE?: string;
   /**
    * `"true"` lets an Instant job's wave reach unbound workers (personhood tier 0), for testing hiring on phones that
    * hold no bound passport (the founder, 2026-12-11). Honoured only under `ENVIRONMENT` `development` or `staging`
@@ -619,6 +622,7 @@ export interface Env {
    * workspace decision 0055). Unbound outside development: every v2 request
    * answers 503 `replay_store_unavailable`, never an unchecked proof.
    */
+  HIRING_AREA_DO?: DurableObjectNamespace<HiringAreaDO>;
   POP_REPLAY_DO?: DurableObjectNamespace<PopReplayDO>;
   /**
    * The hot keys' daily budgets (workspace decision 0090 item 11; E5):

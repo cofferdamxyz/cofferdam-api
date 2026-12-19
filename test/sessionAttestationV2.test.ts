@@ -9,6 +9,8 @@
  * node:sqlite; and the chat route end to end.
  */
 
+import { matchesArea, type HiringArea } from '../src/services/work/hiringArea.js';
+
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
@@ -300,5 +302,67 @@ describe('POST /v1/session/verify-attestation with csa1 v2', () => {
     // The fixture is from 2025: the verifier's clock says it has expired, which proves the expiry check runs.
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ ok: false, error: 'attestation_expired' });
+  });
+});
+
+
+describe('local job area issuance', () => {
+  const token = v2.tokens.p256.fast;
+  const path = '/v1/chat/job-area';
+
+  it('requires device proof, approves only catalog IDs, and rotates only a matching typed reference', async () => {
+    const objects = new Map<string, HiringArea>();
+    const env = {
+      ENVIRONMENT: 'development',
+      HIRING_AREA_DO: {
+        idFromName: (id: string) => id,
+        get: (id: string) => ({
+          issue: (record: HiringArea, previous: string | null) => {
+            const current = objects.get(id);
+            if (previous !== null && !matchesArea(current, record.owner, previous, NOW)) return Promise.resolve(false);
+            objects.set(id, record);
+            return Promise.resolve(true);
+          },
+        }),
+      },
+    };
+    const replay = memoryReplay();
+    const app = new Hono().route('/v1/chat', createChatRoutes({
+      attestationMaxAgeMs: 3_600_000, now: () => NOW, inference: () => null,
+      authorityMemo: createAuthorityMemo({ edge: null }),
+      authorityCheck: () => Promise.resolve({ status: 'active', authorityId: 0, module: ACCOUNT, tier: 3 }),
+      replayStore: () => replay,
+    }));
+    const request = (extra: Record<string, unknown> = {}, reference?: string, signed = true, environment = 'development') =>
+      app.request(path, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          ...(signed ? { authorization: `DPoP ${token}`, dpop: signProof({ htm: 'POST', htu: ORIGIN + path, token }) } : {}),
+          ...(reference ? { 'x-cofferdam-hiring': reference } : {}),
+        },
+        body: JSON.stringify({ account: ACCOUNT, agentId: null, areaId: 'austin', host: 'typed', ...extra }),
+      }, { ...env, ENVIRONMENT: environment });
+    expect((await request({}, undefined, false)).status).toBe(401);
+    expect((await request({}, undefined, true, 'staging')).status).toBe(404);
+    expect((await request({ areaId: 'us-tx', zone: 'UTC' })).status).toBe(400);
+    expect((await request({ areaId: 'unknown' })).status).toBe(400);
+    expect(objects.size).toBe(0);
+    const first = await request();
+    expect(first.status).toBe(200);
+    expect(first.headers.get('cache-control')).toBe('no-store');
+    const ref = await first.json<{ conversation: string; selection: string }>();
+    expect(ref).not.toHaveProperty('area');
+    const header = `v1.${ref.conversation}.${ref.selection}`;
+    expect(objects.get(ref.conversation)?.area).toMatchObject({ region: 'us-tx', zone: 'America/Chicago' });
+    expect((await request({ host: 'live' }, header)).status).toBe(400);
+    expect((await request({ areaId: 'sao-paulo' }, header)).status).toBe(200);
+    expect((await request({}, header)).status).toBe(409);
+    expect(objects.get(ref.conversation)?.area).toMatchObject({ region: 'br-sp', zone: 'America/Sao_Paulo' });
+    const live = await request({ host: 'live' });
+    const liveRef = await live.json<{ conversation: string; host: string }>();
+    expect(live.status).toBe(200);
+    expect(liveRef.host).toBe('live');
+    expect(liveRef.conversation).not.toBe(ref.conversation);
   });
 });

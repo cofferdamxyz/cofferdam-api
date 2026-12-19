@@ -13,6 +13,7 @@
  * (decision 0134 rule 4), authorizes nothing.
  */
 
+import type { HirePlan } from '../services/work/hire.js';
 import type { AnyToolSpec, CallOrigin, CardType, Grant, ToolErrorCode } from '@cofferdam/tools';
 
 import type { Env } from '../env.js';
@@ -67,6 +68,8 @@ export interface ToolCall {
 }
 
 export interface ToolDeps {
+  /** Internal handoff to the authenticated hiring host. Never serialized. */
+  observeHiringPlan?: (plan: HirePlan) => void;
   now(): number;
   /** The inference seam, or null when Workers AI is not bound. */
   inference(env: Env): Inference | null;

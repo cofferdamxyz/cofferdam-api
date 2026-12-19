@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Cofferdam Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { JOB_AREAS, matchesArea, type HiringArea } from '../src/services/work/hiringArea.js';
+import { installedHiringPlanner } from '../src/services/work/hiringHost.js';
+
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vitest';
 
@@ -34,6 +37,11 @@ import {
   type ChatInference,
 } from '../src/services/chat/run.js';
 import { InferenceTimeout, OPS, type InferenceCall, type InferenceOp } from '../src/services/inference/index.js';
+import type { Env } from '../src/env.js';
+import { hiringSession, meteredHiringDraft } from '../src/services/work/hiringSession.js';
+import { chatSession } from '../src/tools/sessions.js';
+import { clefSays, intentAnswer, workWorld } from './fixtures/work/world.js';
+import device from './fixtures/sdk-attestations-v2.json';
 import fixtures from './fixtures/sdk-attestations.json';
 
 const ACCOUNT = '0x' + 'ab'.repeat(20);
@@ -427,6 +435,25 @@ describe('runChat', () => {
     const events = await collect(runChat({ inference, messages: user('how do I upload my CV?') }));
     expect(events).toContainEqual({ type: 'action', request: { id: 'import_cv' } });
     expect(texts(events)).toMatch(/Import your CV is ready/);
+  });
+
+  it('delivers one host-prepared draft question through SSE instead of a second Find workers action', async () => {
+    const w = await workWorld({ 'work-intent': intentAnswer({ when: null, budget: null }), 'work-classify': clefSays(/plumber|leak/) }, []);
+    const now = () => Date.UTC(2026, 10, 28, 12);
+    const session = chatSession({ personId: 'chat:one', now: now(), owner: { root: ACCOUNT, zone: null, locale: 'pt-BR' } });
+    const draft = meteredHiringDraft({ ENVIRONMENT: 'staging', AI_GATEWAY_ID: 'cofferdam-strict' } as unknown as Env, {
+      now, inference: () => w.inference, stores: () => w.stores, ledger: () => null,
+      usageStore: () => null, waitUntil: () => {}, log: () => {},
+    }, session);
+    const hiring = hiringSession('typed', { hiringDraftFingerprint: () => 'test', nextHiringStepForDraft: () => 'ask_start' });
+    const words = 'I need a plumber for a leaking sink';
+    expect(await hiring.revise(words, { region: 'us-tx', today: '2026-11-28', now: '12:00' }, draft)).toBe(true);
+    const answers = { ...clef('none', 0.8).answers, hire: { type: 'noul', noul: 0.94 } };
+    const inference = fakeInference({ 'chat-router': { answers }, 'chat-answer': () => sse(['x']) });
+    const events = await collect(runChat({ inference, messages: user(words), hireFloor: 0.5, hiring: hiring.reader }));
+    expect(events.some(e => e.type === 'action')).toBe(false);
+    expect(texts(events)).toBe('What time should the work start?');
+    expect(events.filter(e => e.type === 'card')).toMatchObject([{ doc: { card: 'job_draft', v: 1, place: { region: 'us-tx' } } }]);
   });
 
   it('opens the hirer’s flow when the hiring check is on, says Find workers is ready, and asks nothing when it is off', async () => {
@@ -859,6 +886,73 @@ describe('POST /v1/chat gate', () => {
     return (body: unknown, headers: Record<string, string> = {}) =>
       h.request('/v1/chat', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, env as never);
   }
+
+  it('resolves the hiring header only after a device proof and High authority', async () => {
+    const conversation = crypto.randomUUID();
+    const header = { 'x-cofferdam-hiring': 'v1.' + conversation + '.' + crypto.randomUUID() };
+    const lookups: string[] = [];
+    const deps = {
+      hiring: (id: string) => { lookups.push(id); return undefined; },
+      authorityCheck: () => Promise.resolve(HIGH),
+    };
+    const messages = user('I need a plumber');
+    await app({ ENVIRONMENT: 'development' }, deps)({ account: fxAccount, messages }, header);
+    await app({ ENVIRONMENT: 'staging' }, deps)({ account: fxAccount, messages }, { ...bearer, ...header });
+    expect(lookups).toEqual([]);
+    const fx = device.tokens.p256;
+    const send = app({ ENVIRONMENT: 'staging' }, {
+      ...deps, now: () => device.issuedAt + 1000, replayStore: () => ({ claim: () => Promise.resolve(true) }),
+    });
+    const proof = { authorization: `DPoP ${fx.fast}`, dpop: fx.proofs.chat };
+    const body = { account: device.account, messages, locale: 'pt-BR', zone: 'UTC', hiring: header };
+    expect((await send(body, proof)).status).toBe(200);
+    expect(lookups).toEqual([]);
+    expect((await send(body, { ...proof, ...header })).status).toBe(200);
+    expect(lookups).toEqual([conversation]);
+  });
+
+  it.runIf(installedHiringPlanner() !== null)('uses the issued area for a same-job revision on the authenticated typed route', async () => {
+    const now = device.issuedAt + 1000;
+    const record: HiringArea = {
+      owner: { account: device.account, agentId: null, host: 'typed' },
+      conversation: crypto.randomUUID(), selection: crypto.randomUUID(), expiresAt: now + 60_000,
+      area: JOB_AREAS[0],
+    };
+    const w = await workWorld({ 'work-intent': intentAnswer({ when: 'tomorrow at 9am', budget: null }), 'work-classify': clefSays(/plumber|leak/) }, []);
+    const calls: Call[] = [];
+    const send = app({
+      ENVIRONMENT: 'development', CHAT_HIRE_FLOOR: '0.5', AI_GATEWAY_ID: 'cofferdam-strict',
+      HIRING_AREA_DO: {
+        idFromName: (id: string) => id,
+        get: (id: string) => ({
+          read: (owner: HiringArea['owner'], ref: string) =>
+            Promise.resolve(id === record.conversation && matchesArea(record, owner, ref, now) ? record : null),
+        }),
+      },
+    }, {
+      now: () => now, authorityCheck: () => Promise.resolve(HIGH),
+      replayStore: () => ({ claim: () => Promise.resolve(true) }),
+      inference: () => fakeInference({
+        'chat-router': { answers: { ...clef('none', 0.8).answers, hire: { type: 'noul', noul: 0.94 }, job: { type: 'choice', choice: 'same', probabilities: { same: 0.91 } } } },
+        'chat-answer': () => sse(['unused']),
+      }, calls),
+      toolDeps: () => ({
+        now: () => now, inference: () => w.inference, stores: () => w.stores, ledger: () => null,
+        usageStore: () => null, waitUntil: () => {}, log: () => {},
+      }),
+    });
+    const response = await send({
+      account: device.account, zone: 'Asia/Tokyo', locale: 'pt-BR',
+      messages: [user('I need a plumber')[0], { role: 'assistant', text: 'What time should the work start?' }, user('tomorrow at 9am')[0]],
+    }, {
+      authorization: `DPoP ${device.tokens.p256.fast}`, dpop: device.tokens.p256.proofs.chat,
+      'x-cofferdam-hiring': `v1.${record.conversation}.${record.selection}`,
+    });
+    expect(response.status).toBe(200);
+    const events = await collect(response.body!);
+    expect(events.filter(e => e.type === 'card')).toMatchObject([{ doc: { job: { text: 'I need a plumber\ntomorrow at 9am' }, place: { region: 'us-tx' }, settings: { start: { time: '09:00' } } } }]);
+    expect(events.filter(e => e.type === 'action')).toEqual([]);
+  });
 
   it('requires a session attestation outside development', async () => {
     const res = await app({ ENVIRONMENT: 'staging' })({ account: ACCOUNT, messages: user('hi') });

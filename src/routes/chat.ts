@@ -59,6 +59,10 @@
  * person's own reads. Neither allowed: the plan's line.
  */
 
+import { JOB_AREAS, HIRING_AREA_TTL, hiringAreaObject, hiringAreasOn, parseAreaReference, readHiringArea, type HiringArea } from '../services/work/hiringArea.js';
+import { installedHiringPlanner, issuedHiringHost, typedHiringWords } from '../services/work/hiringHost.js';
+import type { HiringReader } from '../services/work/hiringSession.js';
+import { hiringReader, type HiringLookup } from '../services/work/hiringContext.js';
 import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
 import { accountCapMicro, planFor, primeDevPro } from '../services/agents/plans.js';
@@ -96,6 +100,9 @@ import { type PasskeySession } from '../services/sessionAttestation.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
 
 export interface ChatRouteDeps {
+  /** Absent until the phone can bind a verified conversation and job area to this authenticated request. */
+  hiring?: HiringLookup;
+  hiringFromArea?: (area: HiringArea) => HiringReader | undefined;
   /**
    * Max age of a `csa1:` v1 bearer token: one Face ID covers an hour of
    * chatting. A v2 fast token carries its own expiry (up to 24 hours,
@@ -292,9 +299,9 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
   /**
    * The gate both routes share: the token pinned to the account and fresh,
    * then an active High on the account (remembered for five minutes). Answers
-   * the refusal, or null when the caller may go on.
+   * the refusal, or whether a successful request used a device proof.
    */
-  async function gate(c: Context<{ Bindings: Env }>, account: `0x${string}`): Promise<Response | null> {
+  async function gate(c: Context<{ Bindings: Env }>, account: `0x${string}`): Promise<Response | { deviceBound: boolean }> {
     // A fast route (workspace decision 0055): a device-bound v2 token of
     // either tier with its proof, or a v1 bearer token while those last.
     const result = await checkSession(
@@ -314,7 +321,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       },
     );
     if (isRefusal(result)) {
-      if (result.body.error === 'attestation_required' && c.env.ENVIRONMENT === 'development') return null;
+      if (result.body.error === 'attestation_required' && c.env.ENVIRONMENT === 'development') return { deviceBound: false };
       return c.json(result.body, result.status);
     }
     const att = result.session;
@@ -334,13 +341,55 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     // The meter keys on the account's root (workspace decision 0114): a moved account, or a store that cannot be read, stops here.
     const moved = await rootRefusal(c.env, account);
     if (moved) return c.json(moved.body, moved.status);
-    return null;
+    return { deviceBound: result.tier !== 'legacy' };
   }
 
   async function overIpCeiling(c: Context<{ Bindings: Env }>): Promise<boolean> {
     const ip = c.req.header('cf-connecting-ip');
     return Boolean(ip && (await overLimit(c.env.CHAT_IP_RL, `chat-ip:${ip}`)));
   }
+
+  routes.get('/job-areas', (c) => hiringAreasOn(c.env)
+    ? c.json({ areas: JOB_AREAS.map(({ id, label }) => ({ id, label })) })
+    : c.json({ error: 'not_found' }, 404));
+
+  routes.post('/job-area', async (c) => {
+    if (!hiringAreasOn(c.env)) return c.json({ error: 'not_found' }, 404);
+    if (await overLimit(c.env.CHAT_RL, GLOBAL_KEY) || await overIpCeiling(c)) return c.json({ error: 'rate_limited' }, 429);
+    const raw: unknown = await c.req.json().catch(() => null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return c.json({ error: 'bad_request' }, 400);
+    const body = raw as Record<string, unknown>;
+    const { account: address, agentId, host, areaId } = body;
+    const area = JOB_AREAS.find(item => item.id === areaId);
+    if (Object.keys(body).some(key => !['account', 'agentId', 'host', 'areaId'].includes(key)) ||
+        typeof address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address) ||
+        (agentId !== null && (typeof agentId !== 'string' || !/^[0-9a-f]{20}$/.test(agentId))) ||
+        (host !== 'typed' && host !== 'live') || !area) return c.json({ error: 'bad_request' }, 400);
+    const account = getAddress(address.toLowerCase());
+    const access = await gate(c, account);
+    if (!('deviceBound' in access)) return access;
+    if (!access.deviceBound) return c.json({ error: 'device_proof_required' }, 401);
+    if (await overLimit(c.env.CHAT_RL, `job-area:${account.toLowerCase()}`)) return c.json({ error: 'rate_limited' }, 429);
+    if (agentId !== null) {
+      const brief = await loadAgentBrief(c.env, (deps.agentPorts ?? envAgentPorts)(c.env), account, agentId);
+      if (typeof brief === 'string') return c.json({ error: 'bot_unavailable' }, 404);
+    }
+    const header = c.req.header('x-cofferdam-hiring');
+    const previous = parseAreaReference(header);
+    if (header !== undefined && (!previous || host === 'live')) return c.json({ error: 'bad_reference' }, 400);
+    const conversation = previous?.conversation ?? crypto.randomUUID();
+    const selection = crypto.randomUUID();
+    const expiresAt = deps.now() + HIRING_AREA_TTL;
+    const record: HiringArea = { owner: { account, agentId, host }, conversation, selection, area, expiresAt };
+    try {
+      const saved = await hiringAreaObject(c.env, conversation)?.issue(record, previous?.selection ?? null);
+      if (!saved) return c.json({ error: 'stale_selection' }, 409);
+    } catch {
+      return c.json({ error: 'selection_unavailable' }, 503);
+    }
+    c.header('Cache-Control', 'no-store');
+    return c.json({ conversation, selection, agentId, host, expiresAt });
+  });
 
   routes.get('/usage', async (c) => {
     const raw = c.req.query('account') ?? '';
@@ -351,8 +400,8 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       return c.json({ ok: false, error: 'rate_limited', message: 'too many requests from this network; retry shortly' }, 429);
     }
     const account = getAddress(raw);
-    const refused = await gate(c, account);
-    if (refused) return refused;
+    const access = await gate(c, account);
+    if (!('deviceBound' in access)) return access;
     // Its own key on the chat bucket, so reading the meter never spends a turn.
     if (await overLimit(c.env.CHAT_RL, `chat-usage:${account.toLowerCase()}`)) {
       return c.json({ ok: false, error: 'rate_limited', message: 'slow down a little; retry shortly' }, 429);
@@ -398,8 +447,8 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     }
     const account = getAddress(parsed.account);
 
-    const refused = await gate(c, account);
-    if (refused) return refused;
+    const access = await gate(c, account);
+    if (!('deviceBound' in access)) return access;
     if (await overLimit(c.env.CHAT_RL, `chat:${account.toLowerCase()}`)) {
       return c.json({ ok: false, error: 'rate_limited', message: 'slow down a little; retry shortly' }, 429);
     }
@@ -474,7 +523,24 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       }
     }
 
+    const hiringHeader = c.req.header('x-cofferdam-hiring');
+    const hiringOwner = { account, agentId: parsed.agentId, host: 'typed' as const };
+    const area = access.deviceBound ? await readHiringArea(c.env, hiringOwner, hiringHeader) : null;
     const stream = runChat({
+      prepareHiring: area && installedHiringPlanner() ? async ({ job, language }) => {
+        try {
+          const root = (await accountRootOf(c.env, account)).toLowerCase();
+          const waitUntil = (p: Promise<unknown>) => background(c, p);
+          const toolDeps = deps.toolDeps ? deps.toolDeps(c.env, waitUntil) : defaultToolDeps(waitUntil);
+          const host = issuedHiringHost(c.env, area, root, toolDeps, () => deps.now());
+          return await host?.revise(typedHiringWords(parsed.messages, job), language) ?? null;
+        } catch {
+          return null;
+        }
+      } : undefined,
+      hiring: access.deviceBound
+        ? (area ? deps.hiringFromArea?.(area) : hiringReader(deps.hiring, hiringHeader, hiringOwner))
+        : undefined,
       inference,
       messages: parsed.messages,
       early: c.env.CHAT_EARLY_ANSWER !== 'off',

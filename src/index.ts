@@ -21,6 +21,7 @@ export { ActivityDO } from './services/activityDO.js';
 export { ChatUsageDO } from './services/chatUsageDO.js';
 export { AttachmentIssuerDO } from './services/attachmentIssuerDO.js';
 export { AttachmentQuotaDO } from './services/attachmentQuotaDO.js';
+export { HiringAreaDO } from './services/work/hiringAreaDO.js';
 export { PopReplayDO } from './services/popReplayDO.js';
 export { KeyBudgetDO } from './services/keyBudgetDO.js';
 export { KycDO } from './services/kycDO.js';
@@ -95,7 +96,7 @@ export function allowOrigin(origin: string, c: Context<{ Bindings: Env }>): stri
 app.use('*', cors({
   origin: allowOrigin,
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowHeaders: ['Content-Type', 'Authorization'],
+  allowHeaders: ['Content-Type', 'Authorization', 'DPoP', 'X-Cofferdam-Hiring'],
   maxAge: 86400,
 }));
 

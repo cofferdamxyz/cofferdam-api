@@ -51,6 +51,10 @@ import {
   textMessage,
   toolResponseMessage,
 } from '../services/live/session.js';
+import { issuedHiringHost, liveHiringHost } from '../services/work/hiringHost.js';
+import { readHiringArea } from '../services/work/hiringArea.js';
+import { hiringReader } from '../services/work/hiringContext.js';
+import { hiringRead, liveHiringQuestion } from '../services/live/hiring.js';
 import { envReplayStore } from '../services/popReplayStore.js';
 import { checkSession, isRefusal } from '../services/sessionGate.js';
 import { defaultToolDeps } from '../tools/gateway.js';
@@ -187,7 +191,18 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
       return refuse('live_failed');
     }
     const search = c.env.LIVE_SEARCH === 'on';
-    upstream.send(liveSetup({ voice, brief, tools: tools.list(), browse, search, nowLine: nowLine(zone, Date.now()) }));
+    const hiringOwner = { account, agentId, host: 'live' as const };
+    const hiringHeader = c.req.header('x-cofferdam-hiring');
+    const eligible = result.tier !== 'legacy' && (agentId === null || brief !== null);
+    const area = eligible ? await readHiringArea(c.env, hiringOwner, hiringHeader) : null;
+    const hiring = eligible
+      ? (area ? deps.hiringFromArea?.(area) : hiringReader(deps.hiring, hiringHeader, hiringOwner))
+      : undefined;
+    const host = area ? issuedHiringHost(c.env, area, root, toolDeps, () => deps.now()) : null;
+    const lang = locale?.slice(0, 2);
+    const liveHiring = host ? liveHiringHost(host, lang === 'pt' || lang === 'es' ? lang : 'en') : null;
+    const declarations = hiring || liveHiring ? [...tools.list(), hiringRead] : tools.list();
+    upstream.send(liveSetup({ voice, brief, tools: declarations, browse, search, nowLine: nowLine(zone, Date.now()) }));
 
     let inBytes = 0;
     let outBytes = 0;
@@ -196,6 +211,7 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
     const end = (reason: string, detail?: { code?: number; why?: string }) => {
       if (ended) return;
       ended = true;
+      liveHiring?.interrupt();
       clearInterval(watch);
       send({ type: 'ended', reason });
       try {
@@ -241,7 +257,11 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
           return;
         }
         if (m.type === 'end') end('hung_up');
-        else if (m.type === 'text' && typeof m.text === 'string' && m.text.trim()) upstream.send(textMessage(m.text.slice(0, 2_000)));
+        else if (m.type === 'text' && typeof m.text === 'string' && m.text.trim()) {
+          liveHiring?.interrupt();
+          liveHiring?.hear(m.text);
+          upstream.send(textMessage(m.text.slice(0, 2_000)));
+        }
         return;
       }
       // The mic's audio arrives as bytes or, in a Worker, a Blob; one chain keeps the blocks in order.
@@ -291,12 +311,15 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
             }
             break;
           case 'transcript':
+            if (ev.role === 'user') liveHiring?.hear(ev.text);
             send({ type: 'transcript', role: ev.role, text: ev.text });
             break;
           case 'turn_complete':
+            liveHiring?.complete();
             send({ type: 'turn_complete' });
             break;
           case 'interrupted':
+            liveHiring?.interrupt();
             send({ type: 'interrupted' });
             break;
           case 'go_away':
@@ -308,7 +331,13 @@ export function createLiveRoutes(deps = defaultChatRouteDeps) {
                 ev.calls.map(async (call) => {
                   send({ type: 'tool', name: call.name, done: false });
                   let output: string;
-                  if (call.name === 'browse') {
+                  if ((hiring || liveHiring) && call.name === hiringRead.name) {
+                    if (liveHiring && !Object.keys(call.args).length) {
+                      const turn = await liveHiring.read();
+                      if (turn && !ended) for (const doc of chatCards([turn.card])) send({ type: 'card', doc });
+                      output = turn?.question ?? 'No pending question.';
+                    } else output = liveHiringQuestion(hiring, call.args);
+                  } else if (call.name === 'browse') {
                     const task = typeof call.args.task === 'string' ? call.args.task : '';
                     const out = await startChatBrowse(c.env, ports, root, agentId, task, log);
                     if (out.ok) send({ type: 'run_started', agentId: out.agentId });

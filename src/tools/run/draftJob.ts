@@ -146,5 +146,6 @@ export const runDraftJob: ToolRunner<DraftJobInput, JobDraftCard> = async (ctx, 
     }
   }
   const card = jobDraftCard(input, text, planned.plan, ctx.grant.kind !== 'anonymous');
+  ctx.deps.observeHiringPlan?.(planned.plan);
   return { ok: true, value: card, text: jobDraftText(card), calls };
 };

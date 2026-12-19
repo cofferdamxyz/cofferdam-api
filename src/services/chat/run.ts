@@ -30,10 +30,9 @@
  * sends nothing in time. Actions, refusals and the fields run the same in
  * both tiers.
  *
- * Cards (workspace decision 0133 rule 2): the chat runs no plane tool of its
- * own today, so a card reaches the stream only through `RunChatOptions.cards`,
- * the seam a tool step answers through with the tool results'
- * `structuredContent`. Each is kept only when it is a card document (a `card`
+ * Cards (workspace decision 0133 rule 2): reads, a host-prepared hiring
+ * draft and the optional `RunChatOptions.cards` seam share the same checks.
+ * Each is kept only when it is a card document (a `card`
  * name and a version), at most `CHAT_CARD_LIMITS.chars` of JSON and free of
  * any address or nullifier (`tools/identifiers.ts`), and at most
  * `CHAT_CARD_LIMITS.perReply` reach one reply, as `card` events after the
@@ -49,6 +48,7 @@
  * turn's, metered to the account.
  */
 
+import type { HiringReader } from '../work/hiringSession.js';
 import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
 import { findIdentifier } from '../../tools/identifiers.js';
 import { runAgent, type AgentRunUsage, type AgentTools } from '../agents/run.js';
@@ -795,6 +795,8 @@ export interface ChatTurnUsage {
 }
 
 export interface RunChatOptions {
+  hiring?: HiringReader;
+  prepareHiring?: (turn: { job: 'same' | 'new' | undefined; language: ChatLanguage }) => Promise<ReturnType<HiringReader['take']>>;
   inference: ChatInference;
   messages: ChatMessage[];
   /** Start the everyday answer with the router (default); `CHAT_EARLY_ANSWER=off` turns it off. */
@@ -1238,6 +1240,14 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
         case 'action': {
           dropEarly();
           const id = decision.action!;
+          const hiring = id === 'post_job'
+            ? (await opts.prepareHiring?.({ job: decision.job, language: replyLanguage })) ?? opts.hiring?.take('typed')
+            : null;
+          if (hiring) {
+            await emit({ type: 'text', delta: hiring.question });
+            lookupDocs.push({ ...hiring.card });
+            break;
+          }
           const fields = await actionFields(id, decision.language);
           await emit({ type: 'action', request: { id, ...fields } });
           await emit({ type: 'text', delta: readyText(id, replyLanguage) });
