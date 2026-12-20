@@ -366,6 +366,55 @@ export function verifyShortageRecord(
       return { valid: false, reason: 'non_monotonic_stage_counts' };
     }
   }
+  // Slice 7.3.1 Finding 4: Independently validate finite timestamps and window bounds.
+  if (typeof record.recordedAtMs !== 'number' || !Number.isFinite(record.recordedAtMs)) {
+    return { valid: false, reason: 'invalid_or_nonfinite_timestamps' };
+  }
+  if (record.formationStartedAtMs !== null || record.formationDeadlineMs !== null) {
+    if (
+      typeof record.formationStartedAtMs !== 'number' ||
+      !Number.isFinite(record.formationStartedAtMs) ||
+      typeof record.formationDeadlineMs !== 'number' ||
+      !Number.isFinite(record.formationDeadlineMs) ||
+      record.formationStartedAtMs > record.formationDeadlineMs ||
+      record.formationStartedAtMs > record.recordedAtMs
+    ) {
+      return { valid: false, reason: 'invalid_formation_window_chronology' };
+    }
+  }
+  const hasDisputeBounds =
+    record.disputeOpenedAtMs !== undefined ||
+    record.disputeDeadlineMs !== undefined ||
+    record.invitationAttempts.length > 0;
+  if (hasDisputeBounds) {
+    if (
+      typeof record.disputeOpenedAtMs !== 'number' ||
+      !Number.isFinite(record.disputeOpenedAtMs) ||
+      typeof record.disputeDeadlineMs !== 'number' ||
+      !Number.isFinite(record.disputeDeadlineMs)
+    ) {
+      return { valid: false, reason: 'missing_or_nonfinite_dispute_deadline_bounds' };
+    }
+    if (record.disputeDeadlineMs !== record.disputeOpenedAtMs + snapshot.disputeWindowMs) {
+      return { valid: false, reason: 'inconsistent_dispute_deadline_bound' };
+    }
+    if (record.recordedAtMs > record.disputeDeadlineMs || record.recordedAtMs < record.disputeOpenedAtMs) {
+      return { valid: false, reason: 'shortage_recorded_outside_dispute_window' };
+    }
+    if (record.formationStartedAtMs !== null && record.formationDeadlineMs !== null) {
+      if (record.formationStartedAtMs <= record.disputeOpenedAtMs + snapshot.mutualSettlementWindowMs) {
+        return { valid: false, reason: 'formation_started_before_settlement_window_closed' };
+      }
+      const expectedFormationDeadline = Math.min(
+        record.disputeDeadlineMs,
+        record.formationStartedAtMs + PANEL_TIMING_MS.MAX_FORMATION_WINDOW_MS,
+      );
+      if (record.formationDeadlineMs !== expectedFormationDeadline) {
+        return { valid: false, reason: 'unlawful_formation_deadline_bound' };
+      }
+    }
+  }
+
   // Slice 7.3 Invariant 3: Independently validate recorded infrastructure incidents (never trust health booleans alone).
   if (record.infrastructureIncidents !== undefined) {
     const seenIncidentIds = new Set<string>();
@@ -377,11 +426,17 @@ export function verifyShortageRecord(
       if (incident.escrowId !== snapshot.escrowId) {
         return { valid: false, reason: 'cross_case_infrastructure_incident' };
       }
-      if (incident.occurredAtMs > record.recordedAtMs) {
+      if (
+        typeof incident.occurredAtMs !== 'number' ||
+        !Number.isFinite(incident.occurredAtMs) ||
+        incident.occurredAtMs > record.recordedAtMs
+      ) {
         return { valid: false, reason: 'inconsistent_infrastructure_incident_chronology' };
       }
       if (
         incident.resolvedAtMs === null ||
+        typeof incident.resolvedAtMs !== 'number' ||
+        !Number.isFinite(incident.resolvedAtMs) ||
         incident.resolvedBy === null ||
         incident.resolvedBy.trim().length === 0 ||
         incident.resolvedAtMs < incident.occurredAtMs ||
@@ -392,10 +447,13 @@ export function verifyShortageRecord(
     }
   }
 
-  // Slice 7.3 Invariant 3: Strict per-attempt proof validation (escrow, slot, generation, monotonic order, forward remediation).
+  // Slice 7.3 / 7.3.1 Invariant 3 & Findings 4–5: Strict per-attempt proof validation (escrow, slot, per-slot generation,
+  // monotonic order, finite timestamps, lawful duration, trusted expiry chronology, and forward non-skipped remediation).
   const seenInviteIds = new Set<string>();
   const attemptById = new Map<string, (typeof record.invitationAttempts)[number]>();
   const attemptsBySlotGen = new Map<string, (typeof record.invitationAttempts)[number][]>();
+  const slotMaxGen = new Map<number, number>();
+  const slotAcceptedGens = new Map<number, Set<number>>();
   let prevAttemptOrder = 0;
   let prevInvitedAtMs = -Infinity;
 
@@ -424,14 +482,49 @@ export function verifyShortageRecord(
     if (inv.role === 'replacement' && inv.generation < 2) {
       return { valid: false, reason: 'inconsistent_attempt_role_generation' };
     }
+    const prevGenForSlot = slotMaxGen.get(inv.seatSlotIndex) ?? 0;
+    if (inv.generation < prevGenForSlot) {
+      return { valid: false, reason: 'non_monotonic_slot_generation' };
+    }
+    if (inv.generation > 1 && prevGenForSlot > 0 && inv.generation > prevGenForSlot) {
+      const acceptedSet = slotAcceptedGens.get(inv.seatSlotIndex);
+      if (!acceptedSet || !acceptedSet.has(inv.generation - 1)) {
+        return { valid: false, reason: 'slot_generation_advanced_without_prior_acceptance' };
+      }
+    }
+    slotMaxGen.set(inv.seatSlotIndex, inv.generation);
+    if (inv.deliveryStatus === 'delivered' && inv.response === 'accepted') {
+      const acceptedSet = slotAcceptedGens.get(inv.seatSlotIndex) ?? new Set<number>();
+      acceptedSet.add(inv.generation);
+      slotAcceptedGens.set(inv.seatSlotIndex, acceptedSet);
+    }
+
     if (typeof inv.attemptOrder !== 'number' || !Number.isInteger(inv.attemptOrder) || inv.attemptOrder < 1) {
       return { valid: false, reason: 'missing_or_invalid_attempt_order' };
     }
     if (inv.attemptOrder <= prevAttemptOrder) {
       return { valid: false, reason: 'non_monotonic_attempt_order' };
     }
+    if (
+      typeof inv.invitedAtMs !== 'number' ||
+      !Number.isFinite(inv.invitedAtMs) ||
+      typeof inv.expiresAtMs !== 'number' ||
+      !Number.isFinite(inv.expiresAtMs)
+    ) {
+      return { valid: false, reason: 'invalid_or_nonfinite_timestamps' };
+    }
     if (inv.invitedAtMs < prevInvitedAtMs || inv.invitedAtMs > record.recordedAtMs || inv.expiresAtMs < inv.invitedAtMs) {
       return { valid: false, reason: 'inconsistent_invitation_chronology' };
+    }
+    if (record.formationStartedAtMs !== null && inv.invitedAtMs < record.formationStartedAtMs) {
+      return { valid: false, reason: 'inconsistent_invitation_chronology' };
+    }
+    if (
+      record.disputeDeadlineMs !== null &&
+      record.disputeDeadlineMs !== undefined &&
+      (inv.invitedAtMs > record.disputeDeadlineMs || inv.expiresAtMs > record.disputeDeadlineMs)
+    ) {
+      return { valid: false, reason: 'invitation_exceeds_dispute_deadline' };
     }
     prevAttemptOrder = inv.attemptOrder;
     prevInvitedAtMs = inv.invitedAtMs;
@@ -454,9 +547,81 @@ export function verifyShortageRecord(
       if (inv.response === 'pending') {
         return { valid: false, reason: 'pending_delivered_invitation_retains_response_opportunity' };
       }
+      if (inv.response === 'cancelled_case_closed') {
+        return { valid: false, reason: 'cancelled_invitation_cannot_prove_shortage' };
+      }
+
+      // Slice 7.3.1 Finding 4: Verify lawful invitation duration & deadline bounds (rejects shortened or inflated expiry!).
+      const slotGenAttempts = attemptsBySlotGen.get(`${inv.seatSlotIndex}:${inv.generation}`) ?? [];
+      const hadPriorSlotFailure = slotGenAttempts.some(
+        (prior) => prior.deliveryStatus === 'notification_failed' && prior.attemptOrder! < inv.attemptOrder!,
+      );
+      const hadPriorGen1Incident =
+        inv.generation === 1 &&
+        (record.infrastructureIncidents ?? []).some(
+          (inc) => inc.generation === 1 && inc.occurredAtMs <= inv.invitedAtMs,
+        );
+      const isGen1OutageRecovery = inv.generation === 1 && (hadPriorSlotFailure || hadPriorGen1Incident);
+      const disputeCap = record.disputeDeadlineMs ?? inv.invitedAtMs + PANEL_TIMING_MS.INVITE_EXPIRY_MS;
+      const deadlineCap =
+        inv.generation! >= 2
+          ? disputeCap
+          : isGen1OutageRecovery &&
+              record.formationDeadlineMs !== null &&
+              inv.invitedAtMs + PANEL_TIMING_MS.INVITE_EXPIRY_MS > record.formationDeadlineMs
+            ? disputeCap
+            : Math.min(record.formationDeadlineMs ?? Infinity, disputeCap);
+      const expectedExpiresAtMs = Math.min(deadlineCap, inv.invitedAtMs + PANEL_TIMING_MS.INVITE_EXPIRY_MS);
+      if (inv.expiresAtMs <= inv.invitedAtMs || inv.expiresAtMs !== expectedExpiresAtMs) {
+        return { valid: false, reason: 'unlawful_or_shortened_invitation_expiry' };
+      }
+
+      // Slice 7.3.1 Finding 4: Trusted response & expiry chronology verification (never fabricate legacy timestamps).
+      if (typeof inv.respondedAtMs !== 'number' || !Number.isFinite(inv.respondedAtMs)) {
+        return { valid: false, reason: 'missing_or_nonfinite_response_timestamp' };
+      }
+      if (inv.recordedResponseAtMs !== undefined && inv.recordedResponseAtMs !== null) {
+        if (
+          typeof inv.recordedResponseAtMs !== 'number' ||
+          !Number.isFinite(inv.recordedResponseAtMs) ||
+          inv.recordedResponseAtMs < inv.invitedAtMs
+        ) {
+          return { valid: false, reason: 'invalid_recorded_response_timestamp' };
+        }
+        if (inv.recordedResponseAtMs <= inv.expiresAtMs && inv.response === 'expired_ignored') {
+          return { valid: false, reason: 'timely_recorded_response_replaced_by_expiry' };
+        }
+      }
+      if (inv.response === 'accepted' || inv.response === 'declined') {
+        if (
+          inv.respondedAtMs < inv.invitedAtMs ||
+          inv.respondedAtMs > inv.expiresAtMs ||
+          inv.respondedAtMs > record.recordedAtMs
+        ) {
+          return { valid: false, reason: 'inconsistent_timely_response_chronology' };
+        }
+        if (
+          inv.recordedResponseAtMs !== undefined &&
+          inv.recordedResponseAtMs !== null &&
+          inv.respondedAtMs !== inv.recordedResponseAtMs
+        ) {
+          return { valid: false, reason: 'inconsistent_timely_response_chronology' };
+        }
+      } else if (inv.response === 'expired_ignored') {
+        if (
+          inv.respondedAtMs <= inv.expiresAtMs ||
+          inv.respondedAtMs > record.recordedAtMs ||
+          record.recordedAtMs <= inv.expiresAtMs
+        ) {
+          return { valid: false, reason: 'premature_invitation_expiry_chronology' };
+        }
+      }
     } else {
       if (inv.response !== 'not_delivered') {
         return { valid: false, reason: 'failed_delivery_must_be_not_delivered' };
+      }
+      if (inv.expiresAtMs !== inv.invitedAtMs || (inv.respondedAtMs !== null && inv.respondedAtMs !== undefined)) {
+        return { valid: false, reason: 'inconsistent_failed_delivery_timestamps' };
       }
       if (!inv.remediatedByInviteId) {
         return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };

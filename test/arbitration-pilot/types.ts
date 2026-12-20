@@ -214,6 +214,7 @@ export interface ShortageInvitationAttempt {
   readonly expiresAtMs: number;
   readonly deliveryStatus: 'delivered' | 'notification_failed';
   readonly remediatedByInviteId?: string;
+  readonly recordedResponseAtMs?: number | null;
   readonly respondedAtMs?: number | null;
   readonly response:
     | 'pending'
@@ -252,6 +253,8 @@ export interface ShortageRecord {
   readonly stageAggregateCounts: readonly { readonly stageIndex: number; readonly eligibleCount: number }[];
   readonly formationStartedAtMs: number | null;
   readonly formationDeadlineMs: number | null;
+  readonly disputeOpenedAtMs?: number | null;
+  readonly disputeDeadlineMs?: number | null;
   readonly formationAttempts: number;
   readonly currentGeneration?: number;
   readonly missingObservationCount: number;

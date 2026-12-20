@@ -72,7 +72,10 @@ export interface ThreadEffectEvent {
     | 'third_seat_window_opened'
     | 'compensation_exception_revoked'
     | 'case_closed'
-    | 'evidence_accepted';
+    | 'evidence_accepted'
+    | 'evidence_intake_withheld'
+    | 'reviewer_visibility_frozen'
+    | 'reviewer_visibility_unfrozen';
   readonly atMs: number;
   readonly detail?: string;
 }
@@ -93,6 +96,7 @@ interface SerializedThreadSnapshot {
   readonly compensationException: CompensationVoteThreadException | null;
   readonly tokenCounter: number;
   readonly effectHistory?: readonly ThreadEffectEvent[];
+  readonly reviewerVisibilityFrozenCount?: number | null;
 }
 
 const IDENTIFYING_PATTERNS: readonly RegExp[] = [
@@ -120,6 +124,8 @@ export class FakeCaseThreadSink {
   private compensationException: CompensationVoteThreadException | null = null;
   private tokenCounter = 0;
   private readonly effectHistory: ThreadEffectEvent[] = [];
+  /** Slice 7.3.1 Finding 1: Freezes reviewer visibility at the last authorized message count during uncertain settlement. */
+  private reviewerVisibilityFrozenCount: number | null = null;
 
   constructor(escrowId = 'sim_escrow') {
     this.jobThreadId = `job_thread_${escrowId}`;
@@ -240,28 +246,64 @@ export class FakeCaseThreadSink {
     this.effectHistory.push({ kind: 'safe_review_announced', atMs, detail: reason });
   }
 
-  submitEvidence(input: EvidenceSubmissionInput, atMs: number): { readonly accepted: boolean; readonly reason?: string } {
-    if (this.accessClosed || this.purged) return { accepted: false, reason: 'case_closed' };
+  /** Slice 7.3.1 Finding 1: Freezes reviewer visibility (panel & Safe) at the last authorized record. */
+  freezeReviewerVisibility(atMs: number): void {
+    if (this.reviewerVisibilityFrozenCount === null) {
+      this.reviewerVisibilityFrozenCount = this.caseMessages.length;
+      this.effectHistory.push({ kind: 'reviewer_visibility_frozen', atMs });
+    }
+  }
+
+  /** Slice 7.3.1 Finding 1: Unfreezes reviewer visibility once authoritative unresolved state is confirmed. */
+  unfreezeReviewerVisibility(atMs: number): void {
+    if (this.reviewerVisibilityFrozenCount !== null) {
+      this.reviewerVisibilityFrozenCount = null;
+      this.effectHistory.push({ kind: 'reviewer_visibility_unfrozen', atMs });
+    }
+  }
+
+  isReviewerVisibilityFrozen(): boolean {
+    return this.reviewerVisibilityFrozenCount !== null;
+  }
+
+  recordWithheldIntakeEffect(evidenceRef: string, atMs: number): void {
+    this.effectHistory.push({ kind: 'evidence_intake_withheld', atMs, detail: evidenceRef });
+  }
+
+  validateEvidenceSubmission(input: EvidenceSubmissionInput): { readonly valid: boolean; readonly reason?: string } {
+    if (this.accessClosed || this.purged) return { valid: false, reason: 'case_closed' };
     if (input.previewedAndConfirmed === false) {
-      return { accepted: false, reason: 'evidence_not_previewed_and_confirmed' };
+      return { valid: false, reason: 'evidence_not_previewed_and_confirmed' };
     }
     if (!input.evidenceRef.startsWith('ev_')) {
-      return { accepted: false, reason: 'invalid_mock_evidence_ref' };
+      return { valid: false, reason: 'invalid_mock_evidence_ref' };
     }
     if (input.translatedFromLanguage !== undefined && !input.originalRef) {
-      return { accepted: false, reason: 'translation_requires_original_ref' };
+      return { valid: false, reason: 'translation_requires_original_ref' };
     }
     if (input.mockMetadata) {
       for (const [k, v] of Object.entries(input.mockMetadata)) {
         const joined = `${k}:${v}`;
         if (IDENTIFYING_PATTERNS.some((re) => re.test(joined))) {
-          return { accepted: false, reason: 'identifying_metadata_rejected' };
+          return { valid: false, reason: 'identifying_metadata_rejected' };
         }
       }
     }
     if (IDENTIFYING_PATTERNS.some((re) => re.test(input.summary))) {
-      return { accepted: false, reason: 'identifying_text_rejected' };
+      return { valid: false, reason: 'identifying_text_rejected' };
     }
+    const candidateText = `[${input.party}] ${input.evidenceRef}: ${input.summary}`.toLowerCase();
+    for (const secret of this.forbiddenIdentifiers) {
+      if (candidateText.includes(secret)) {
+        return { valid: false, reason: 'identifying_text_rejected' };
+      }
+    }
+    return { valid: true };
+  }
+
+  submitEvidence(input: EvidenceSubmissionInput, atMs: number): { readonly accepted: boolean; readonly reason?: string } {
+    const check = this.validateEvidenceSubmission(input);
+    if (!check.valid) return { accepted: false, reason: check.reason };
     this.pushCheckedMessage({
       kind: 'evidence_entry',
       party: input.party,
@@ -285,6 +327,9 @@ export class FakeCaseThreadSink {
     readonly atMs: number;
   }): { readonly ok: boolean; readonly reason?: string } {
     if (this.accessClosed || this.purged) return { ok: false, reason: 'case_closed' };
+    if (this.reviewerVisibilityFrozenCount !== null) {
+      return { ok: false, reason: 'settlement_outcome_uncertain' };
+    }
     const found = this.caseMessages.find(
       (m) => m.kind === 'evidence_entry' && m.evidenceRef === input.evidenceRef && m.translatedFromLanguage !== undefined,
     );
@@ -341,7 +386,11 @@ export class FakeCaseThreadSink {
     },
   ): void {
     const alreadyClosed = this.closedAtMs !== null;
-    const preservedFrozenCount = this.compensationException?.frozenMessageCount ?? this.caseMessages.length;
+    const preservedFrozenCount =
+      this.compensationException?.frozenMessageCount ??
+      this.reviewerVisibilityFrozenCount ??
+      this.caseMessages.length;
+    this.reviewerVisibilityFrozenCount = null;
     this.accessClosed = true;
     if (!alreadyClosed) {
       this.closedAtMs = atMs;
@@ -447,7 +496,27 @@ export class FakeCaseThreadSink {
     return {
       allowed: true,
       visiblePriorMessages: [], // Hard blind-operator boundary: zero prior history
-      visibleCaseMessages: [...this.caseMessages],
+      visibleCaseMessages:
+        this.reviewerVisibilityFrozenCount !== null
+          ? this.caseMessages.slice(0, this.reviewerVisibilityFrozenCount)
+          : [...this.caseMessages],
+    };
+  }
+
+  /** Slice 7.3.1 Finding 1: Returns what a Safe reviewer can see (also frozen during uncertain settlement). */
+  readAsSafeReviewer(): {
+    readonly allowed: boolean;
+    readonly visibleCaseMessages: readonly CaseThreadMessage[];
+  } {
+    if (this.purged || this.accessClosed) {
+      return { allowed: false, visibleCaseMessages: [] };
+    }
+    return {
+      allowed: true,
+      visibleCaseMessages:
+        this.reviewerVisibilityFrozenCount !== null
+          ? this.caseMessages.slice(0, this.reviewerVisibilityFrozenCount)
+          : [...this.caseMessages],
     };
   }
 
@@ -493,6 +562,7 @@ export class FakeCaseThreadSink {
       compensationException: this.compensationException,
       tokenCounter: this.tokenCounter,
       effectHistory: this.effectHistory,
+      reviewerVisibilityFrozenCount: this.reviewerVisibilityFrozenCount,
     };
     return JSON.stringify(snap);
   }
@@ -525,6 +595,7 @@ export class FakeCaseThreadSink {
     if (Array.isArray(parsed.effectHistory)) {
       sink.effectHistory.push(...parsed.effectHistory);
     }
+    sink.reviewerVisibilityFrozenCount = parsed.reviewerVisibilityFrozenCount ?? null;
     return sink;
   }
 

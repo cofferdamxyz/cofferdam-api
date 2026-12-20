@@ -1095,12 +1095,11 @@ describe('Slice 7.3 — Unified transition redesign (Groups 1–5 + Event-Order 
         const [inv0, inv1, inv2] = machine.state.activeInvitations;
         maybeRestart();
 
-        // Step 2: Brief RPC loss & recovery at T+49h02m (zero grants during outage)
+        // Step 2: Brief RPC loss & recovery at T+49h02m (zero grants during outage; scheduled/reconcile fail closed)
         advanceClockMonotonic(fx.clock, T + 49 * HOUR_MS + 2 * MIN_MS);
         fx.chain.setRpcAvailable(false);
-        expect(machine.acceptPanelInvitation({ candidateId: inv0!.candidateId, impartialityDeclared: true }).ok).toBe(
-          false,
-        );
+        expect(machine.reconcilePanelInvitations().ok).toBe(false);
+        expect(machine.tickMinuteWatch().ok).toBe(false);
         expect(fx.capacityTracker.getEffectHistory()).toHaveLength(0);
         fx.chain.setRpcAvailable(true);
         maybeRestart();
