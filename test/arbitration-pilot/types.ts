@@ -205,12 +205,16 @@ export interface InvitePreview {
 
 export interface ShortageInvitationAttempt {
   readonly inviteId: string;
+  readonly escrowId?: string;
+  readonly seatSlotIndex?: number;
+  readonly generation?: number;
+  readonly attemptOrder?: number;
   readonly role: 'primary' | 'reserve' | 'replacement';
   readonly invitedAtMs: number;
   readonly expiresAtMs: number;
   readonly deliveryStatus: 'delivered' | 'notification_failed';
-  readonly seatSlotIndex?: number;
   readonly remediatedByInviteId?: string;
+  readonly respondedAtMs?: number | null;
   readonly response:
     | 'pending'
     | 'accepted'
@@ -218,6 +222,17 @@ export interface ShortageInvitationAttempt {
     | 'expired_ignored'
     | 'not_delivered'
     | 'cancelled_case_closed';
+}
+
+export interface ShortageInfrastructureIncident {
+  readonly incidentId: string;
+  readonly escrowId: string;
+  readonly generation: number;
+  readonly seatSlotIndex: number | null;
+  readonly kind: OutageReason;
+  readonly occurredAtMs: number;
+  readonly resolvedAtMs: number | null;
+  readonly resolvedBy: string | null;
 }
 
 export interface ShortageServiceHealth {
@@ -238,9 +253,11 @@ export interface ShortageRecord {
   readonly formationStartedAtMs: number | null;
   readonly formationDeadlineMs: number | null;
   readonly formationAttempts: number;
+  readonly currentGeneration?: number;
   readonly missingObservationCount: number;
   readonly specialistOnlyShortfall: boolean;
   readonly invitationAttempts: readonly ShortageInvitationAttempt[];
+  readonly infrastructureIncidents?: readonly ShortageInfrastructureIncident[];
   readonly serviceHealth: ShortageServiceHealth;
   readonly recordedAtMs: number;
   readonly infrastructureHealthy: boolean;

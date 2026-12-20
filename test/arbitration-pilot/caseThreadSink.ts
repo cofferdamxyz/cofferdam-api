@@ -62,6 +62,21 @@ export interface CompensationVoteThreadException {
   readonly publicSettlementMayRevealOutcome: true;
 }
 
+export interface ThreadEffectEvent {
+  readonly kind:
+    | 'panel_seated'
+    | 'replacement_seat_granted'
+    | 'safe_review_announced'
+    | 'seat_revoked'
+    | 'all_seats_revoked'
+    | 'third_seat_window_opened'
+    | 'compensation_exception_revoked'
+    | 'case_closed'
+    | 'evidence_accepted';
+  readonly atMs: number;
+  readonly detail?: string;
+}
+
 interface SerializedThreadSnapshot {
   readonly jobThreadId: string;
   readonly arbitrationThreadId: string;
@@ -77,6 +92,7 @@ interface SerializedThreadSnapshot {
   readonly purged: boolean;
   readonly compensationException: CompensationVoteThreadException | null;
   readonly tokenCounter: number;
+  readonly effectHistory?: readonly ThreadEffectEvent[];
 }
 
 const IDENTIFYING_PATTERNS: readonly RegExp[] = [
@@ -103,6 +119,7 @@ export class FakeCaseThreadSink {
   private purged = false;
   private compensationException: CompensationVoteThreadException | null = null;
   private tokenCounter = 0;
+  private readonly effectHistory: ThreadEffectEvent[] = [];
 
   constructor(escrowId = 'sim_escrow') {
     this.jobThreadId = `job_thread_${escrowId}`;
@@ -143,35 +160,48 @@ export class FakeCaseThreadSink {
       atMs,
       deadlineMs: evidenceDeadlineMs,
     });
+    this.effectHistory.push({ kind: 'panel_seated', atMs, detail: seated.map((s) => s.caseViewToken).join(',') });
     return seated;
   }
 
   /** Immediately revokes one departing seat's case-view token (before any replacement lookup). */
   revokeSeat(seatLabel: SeatLabel, atMs: number): void {
     const prev = this.seats.get(seatLabel);
+    let revokedAny = false;
     if (prev) {
       this.revokedTokens.add(prev.caseViewToken);
       if (prev.active) {
         this.seats.set(seatLabel, { ...prev, active: false, revokedAtMs: atMs });
+        revokedAny = true;
       }
     }
     if (this.compensationException?.seatLabel === seatLabel) {
       this.revokedTokens.add(this.compensationException.caseViewToken);
       this.compensationException = null;
+      revokedAny = true;
+    }
+    if (revokedAny) {
+      this.effectHistory.push({ kind: 'seat_revoked', atMs, detail: seatLabel });
     }
   }
 
   /** Revokes every active seat token (e.g. before locking Safe fallback or on closure). */
   revokeAllSeats(atMs: number): void {
+    let revokedAny = false;
     for (const [label, seat] of this.seats.entries()) {
       this.revokedTokens.add(seat.caseViewToken);
       if (seat.active) {
         this.seats.set(label, { ...seat, active: false, revokedAtMs: atMs });
+        revokedAny = true;
       }
     }
     if (this.compensationException) {
       this.revokedTokens.add(this.compensationException.caseViewToken);
       this.compensationException = null;
+      revokedAny = true;
+    }
+    if (revokedAny) {
+      this.effectHistory.push({ kind: 'all_seats_revoked', atMs });
     }
   }
 
@@ -187,10 +217,15 @@ export class FakeCaseThreadSink {
       revokedAtMs: null,
     };
     this.seats.set(seatLabel, next);
+    this.effectHistory.push({ kind: 'replacement_seat_granted', atMs, detail: `${seatLabel}:${next.caseViewToken}` });
     return next;
   }
 
   announceSafeReview(atMs: number, evidenceDeadlineMs: number, reason: 'launch' | 'shortage_fallback'): void {
+    if (this.caseMessages.some((m) => m.kind === 'system_safe_assigned')) {
+      this.revokeAllSeats(atMs);
+      return;
+    }
     this.revokeAllSeats(atMs);
     const text =
       reason === 'launch'
@@ -202,6 +237,7 @@ export class FakeCaseThreadSink {
       atMs,
       deadlineMs: evidenceDeadlineMs,
     });
+    this.effectHistory.push({ kind: 'safe_review_announced', atMs, detail: reason });
   }
 
   submitEvidence(input: EvidenceSubmissionInput, atMs: number): { readonly accepted: boolean; readonly reason?: string } {
@@ -237,6 +273,7 @@ export class FakeCaseThreadSink {
       text: `[${input.party}] ${input.evidenceRef}: ${input.summary}`,
       atMs,
     });
+    this.effectHistory.push({ kind: 'evidence_accepted', atMs, detail: input.evidenceRef });
     return { accepted: true };
   }
 
@@ -287,6 +324,7 @@ export class FakeCaseThreadSink {
       outcomeHiddenInUi: true,
       publicSettlementMayRevealOutcome: true,
     };
+    this.effectHistory.push({ kind: 'third_seat_window_opened', atMs, detail: exception.seatLabel });
   }
 
   /**
@@ -302,10 +340,13 @@ export class FakeCaseThreadSink {
       readonly expiresAtMs: number;
     },
   ): void {
+    const alreadyClosed = this.closedAtMs !== null;
     const preservedFrozenCount = this.compensationException?.frozenMessageCount ?? this.caseMessages.length;
     this.accessClosed = true;
-    this.closedAtMs = atMs;
-    this.retentionExpiresAtMs = atMs + CASE_RETENTION_MS;
+    if (!alreadyClosed) {
+      this.closedAtMs = atMs;
+      this.retentionExpiresAtMs = atMs + CASE_RETENTION_MS;
+    }
     this.revokeAllSeats(atMs);
 
     if (compensationVoteException) {
@@ -320,21 +361,26 @@ export class FakeCaseThreadSink {
       };
     }
 
-    this.pushCheckedMessage({
-      kind: 'system_closed',
-      text: `Case closed (${outcomeLabel}). Case-scoped access has ended.`,
-      atMs,
-    });
+    if (!alreadyClosed) {
+      this.pushCheckedMessage({
+        kind: 'system_closed',
+        text: `Case closed (${outcomeLabel}). Case-scoped access has ended.`,
+        atMs,
+      });
+      this.effectHistory.push({ kind: 'case_closed', atMs, detail: outcomeLabel });
+    }
   }
 
   revokeCompensationException(atMs: number): void {
     if (this.compensationException) {
+      const seatLabel = this.compensationException.seatLabel;
       this.revokedTokens.add(this.compensationException.caseViewToken);
-      const seat = this.seats.get(this.compensationException.seatLabel);
+      const seat = this.seats.get(seatLabel);
       if (seat) {
-        this.seats.set(this.compensationException.seatLabel, { ...seat, active: false, revokedAtMs: atMs });
+        this.seats.set(seatLabel, { ...seat, active: false, revokedAtMs: atMs });
       }
       this.compensationException = null;
+      this.effectHistory.push({ kind: 'compensation_exception_revoked', atMs, detail: seatLabel });
     }
   }
 
@@ -425,6 +471,11 @@ export class FakeCaseThreadSink {
     return this.purged;
   }
 
+  /** Slice 7.3 Invariant 2: Append-only effect history for proving zero transient grants or duplicate closures. */
+  getEffectHistory(): readonly ThreadEffectEvent[] {
+    return [...this.effectHistory];
+  }
+
   serializeThreadState(): string {
     const snap: SerializedThreadSnapshot = {
       jobThreadId: this.jobThreadId,
@@ -441,6 +492,7 @@ export class FakeCaseThreadSink {
       purged: this.purged,
       compensationException: this.compensationException,
       tokenCounter: this.tokenCounter,
+      effectHistory: this.effectHistory,
     };
     return JSON.stringify(snap);
   }
@@ -470,6 +522,9 @@ export class FakeCaseThreadSink {
     sink.purged = parsed.purged ?? false;
     sink.compensationException = parsed.compensationException ?? null;
     sink.tokenCounter = parsed.tokenCounter;
+    if (Array.isArray(parsed.effectHistory)) {
+      sink.effectHistory.push(...parsed.effectHistory);
+    }
     return sink;
   }
 

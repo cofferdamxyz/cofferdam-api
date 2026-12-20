@@ -63,6 +63,7 @@ import {
   type SafeApprovalInput,
   type SettlementReceipt,
   type SettlementTxKind,
+  type ShortageInfrastructureIncident,
   type ShortageInvitationAttempt,
   type ShortageRecord,
   type SimulationRng,
@@ -150,6 +151,8 @@ export type PanelSeatRecord =
 export interface SeatInvitationRecord {
   readonly inviteId: string;
   readonly seatSlotIndex: number;
+  readonly generation: number;
+  readonly attemptOrder: number;
   readonly candidateId: string;
   readonly personId: string;
   readonly role: 'primary' | 'reserve' | 'replacement';
@@ -160,6 +163,15 @@ export interface SeatInvitationRecord {
   response: 'pending' | 'accepted' | 'declined' | 'expired_ignored' | 'cancelled_case_closed';
   respondedAtMs: number | null;
   readonly candidate: ArbiterCandidate;
+}
+
+export interface RecordedInvitationResponse {
+  readonly eventSeq: number;
+  readonly inviteId: string;
+  readonly candidateId: string;
+  readonly kind: 'accept' | 'decline';
+  readonly impartialityDeclared?: boolean;
+  readonly receivedAtMs: number;
 }
 
 export interface SubmittedSettlementTxRecord {
@@ -267,13 +279,28 @@ export interface PilotCaseState {
   formationDeadlineMs: number | null;
   formationStageCounts: { readonly stageIndex: number; readonly eligibleCount: number }[];
   inviteCounter: number;
+  /** Slice 7.3 Invariant 3: Monotonic causal order across all invitation delivery attempts. */
+  causalAttemptCounter: number;
+  /** Slice 7.3 Invariant 3: 1 = initial formation; >= 2 = post-seating replacement generations. */
+  currentPanelGeneration: number;
+  /** Slice 7.3 Invariant 4: Monotonic host sequence number for trusted-time recorded responses. */
+  trustedEventSeq: number;
   activeInvitations: SeatInvitationRecord[];
   invitationHistory: ShortageInvitationAttempt[];
   reserveQueue: ArbiterCandidate[];
   /** Slots with an un-remediated notification delivery outage (persisted across restarts). */
   unremediatedOutageSlots: number[];
-  /** Maps seatSlotIndex -> failed inviteId in invitationHistory awaiting remediation. */
+  /** Legacy singular pointer retained for compatibility; authoritative list is `unremediatedFailedInviteIdsBySlot`. */
   unremediatedFailedInviteBySlot: Record<string, string>;
+  /** Slice 7.3 Invariant 3: Maps seatSlotIndex -> ALL consecutive failed inviteIds awaiting remediation. */
+  unremediatedFailedInviteIdsBySlot: Record<string, string[]>;
+  /** Slice 7.3 Invariant 3: Durable infrastructure outage audit trail for independent shortage verification. */
+  infrastructureIncidents: ShortageInfrastructureIncident[];
+  openInfrastructureIncidentIds: string[];
+  /** Slice 7.3 Invariant 4: Host-recorded timely invitation responses awaiting deferred processing. */
+  pendingRecordedResponses: RecordedInvitationResponse[];
+  /** Slice 7.3 Invariant 4: Deduplication keys (`personId:inviteId`) for ignored-invite availability disablement. */
+  appliedPenaltyKeys: string[];
   /** True if a directory/randomness/incomplete-observation outage occurred during the active cycle. */
   hadDirectoryOrRandomnessOutageInCycle: boolean;
   seatedAtMs: number | null;
@@ -389,11 +416,19 @@ export function createPilotCase(snapshot: FrozenEscrowPolicySnapshot): PilotCase
     formationDeadlineMs: null,
     formationStageCounts: [],
     inviteCounter: 0,
+    causalAttemptCounter: 0,
+    currentPanelGeneration: 1,
+    trustedEventSeq: 0,
     activeInvitations: [],
     invitationHistory: [],
     reserveQueue: [],
     unremediatedOutageSlots: [],
     unremediatedFailedInviteBySlot: {},
+    unremediatedFailedInviteIdsBySlot: {},
+    infrastructureIncidents: [],
+    openInfrastructureIncidentIds: [],
+    pendingRecordedResponses: [],
+    appliedPenaltyKeys: [],
     hadDirectoryOrRandomnessOutageInCycle: false,
     seatedAtMs: null,
     selectionRingExpandedTo: null,
@@ -433,12 +468,37 @@ export function serializePilotCase(state: PilotCaseState): string {
 }
 
 export function deserializePilotCase(raw: string): PilotCaseState {
-  return JSON.parse(raw, (_key, value: unknown) => {
+  const parsed = JSON.parse(raw, (_key, value: unknown) => {
     if (typeof value === 'string' && value.startsWith('bigint:')) {
       return BigInt(value.slice('bigint:'.length));
     }
     return value;
   }) as PilotCaseState;
+  // Slice 7.3: Initialize missing operational containers for older pilot snapshots WITHOUT
+  // fabricating missing proof fields (`escrowId`, `generation`, `attemptOrder`) on legacy `invitationHistory` rows.
+  if (typeof parsed.causalAttemptCounter !== 'number') {
+    parsed.causalAttemptCounter = Array.isArray(parsed.invitationHistory) ? parsed.invitationHistory.length : 0;
+  }
+  if (typeof parsed.currentPanelGeneration !== 'number') {
+    parsed.currentPanelGeneration = 1;
+  }
+  if (typeof parsed.trustedEventSeq !== 'number') {
+    parsed.trustedEventSeq = 0;
+  }
+  if (!parsed.unremediatedFailedInviteIdsBySlot || typeof parsed.unremediatedFailedInviteIdsBySlot !== 'object') {
+    const migrated: Record<string, string[]> = {};
+    if (parsed.unremediatedFailedInviteBySlot && typeof parsed.unremediatedFailedInviteBySlot === 'object') {
+      for (const [slot, id] of Object.entries(parsed.unremediatedFailedInviteBySlot)) {
+        if (typeof id === 'string' && id.length > 0) migrated[slot] = [id];
+      }
+    }
+    parsed.unremediatedFailedInviteIdsBySlot = migrated;
+  }
+  if (!Array.isArray(parsed.infrastructureIncidents)) parsed.infrastructureIncidents = [];
+  if (!Array.isArray(parsed.openInfrastructureIncidentIds)) parsed.openInfrastructureIncidentIds = [];
+  if (!Array.isArray(parsed.pendingRecordedResponses)) parsed.pendingRecordedResponses = [];
+  if (!Array.isArray(parsed.appliedPenaltyKeys)) parsed.appliedPenaltyKeys = [];
+  return parsed;
 }
 
 export type PanelVoteEvaluation =
@@ -583,8 +643,16 @@ export class ArbitrationPilotMachine {
         }
       }
     }
+    for (const key of state.appliedPenaltyKeys ?? []) {
+      const sep = key.indexOf(':');
+      if (sep > 0) {
+        this.capacityTracker.disableAvailabilityForIgnoredInvite(key.slice(0, sep), key.slice(sep + 1));
+      }
+    }
     for (const personId of state.disabledAvailabilityPersonIds ?? []) {
-      this.capacityTracker.disableAvailabilityForIgnoredInvite(personId);
+      if (!this.capacityTracker.isAvailabilityDisabled(personId)) {
+        this.capacityTracker.disableAvailabilityForIgnoredInvite(personId);
+      }
     }
   }
 
@@ -1150,47 +1218,120 @@ export class ArbitrationPilotMachine {
     return nowMs <= graceCutoff;
   }
 
-  private checkAuthoritativeAgreementBeforeAdjudication(
+  /**
+   * Slice 7.3 Invariants 1 & 2: Single authoritative settlement observation boundary consulted
+   * before any adjudication start, invitation, acceptance, seating, replacement, Safe review,
+   * shortage transfer, or voting action.
+   * - Reconciles a verified on-chain winner exactly once before any conflicting effect.
+   * - Fails closed on RPC outage, ambiguity, or contradictory chain observations with ZERO new grants.
+   * - Restores durable `adjudicationPhase` when RPC returns verified `unresolved_on_chain`.
+   */
+  private observeAuthoritativeBoundary(
     now: number,
-  ): { readonly blocked: boolean; readonly reason?: string } {
+  ):
+    | { readonly outcome: 'verified_unresolved' }
+    | { readonly outcome: 'settled'; readonly reason: 'case_already_closed'; readonly txId?: string }
+    | { readonly outcome: 'unknown'; readonly reason: string } {
+    if (
+      isTerminalDisputeStatus(this.state.status) ||
+      this.state.adjudicationPhase === 'finalized' ||
+      this.state.verifiedReceiptTxId !== null
+    ) {
+      return {
+        outcome: 'settled',
+        reason: 'case_already_closed',
+        txId: this.state.verifiedReceiptTxId ?? undefined,
+      };
+    }
+
     const chainSettlement = this.chain.readEscrowSettlementState(this.state.snapshot.escrowId, now);
     if (chainSettlement.readStatus === 'rpc_unavailable') {
       this.state.settlementObservation = 'uncertain_rpc';
       this.state.status = 'disputed_settlement_uncertain';
-      return { blocked: true, reason: `settlement_outcome_uncertain:${chainSettlement.error}` };
+      return { outcome: 'unknown', reason: `settlement_outcome_uncertain:${chainSettlement.error}` };
     }
     if (chainSettlement.readStatus === 'settled_on_chain') {
-      this.reconcileSettlementInternal();
-      return {
-        blocked: true,
-        reason: isTerminalDisputeStatus(this.state.status) ? 'case_already_closed' : 'settlement_outcome_uncertain',
-      };
+      const recon = this.reconcileSettlementInternal();
+      if (
+        recon.kind === 'finalized_from_chain' ||
+        recon.kind === 'already_finalized' ||
+        isTerminalDisputeStatus(this.state.status)
+      ) {
+        return {
+          outcome: 'settled',
+          reason: 'case_already_closed',
+          txId: this.state.verifiedReceiptTxId ?? undefined,
+        };
+      }
+      return { outcome: 'unknown', reason: recon.result.reason ?? 'settlement_outcome_uncertain' };
     }
 
+    // Chain reports `unresolved_on_chain`: verify registered agreement read is also unambiguous & unexecuted.
     const regRead = this.chain.readRegisteredAgreement(this.state.snapshot.escrowId, now);
     if (regRead.readStatus === 'rpc_unavailable') {
       this.state.settlementObservation = 'uncertain_rpc';
       this.state.status = 'disputed_settlement_uncertain';
-      return { blocked: true, reason: `settlement_outcome_uncertain:${regRead.error}` };
+      return { outcome: 'unknown', reason: `settlement_outcome_uncertain:${regRead.error}` };
     }
     if (regRead.readStatus === 'ambiguous') {
       this.state.settlementObservation = 'verification_failed';
       this.state.status = 'disputed_settlement_uncertain';
-      return { blocked: true, reason: regRead.reason };
+      return { outcome: 'unknown', reason: regRead.reason };
     }
-    if (regRead.readStatus === 'none') {
-      if (this.state.registeredAgreement && !this.state.registeredAgreement.executed) {
-        this.state.registeredAgreement = null;
+    if (regRead.readStatus === 'found') {
+      this.state.registeredAgreement = regRead.record;
+      this.state.nextAgreementNonce = Math.max(this.state.nextAgreementNonce, regRead.record.agreementNonce + 1);
+      if (regRead.record.executed) {
+        const recon = this.reconcileSettlementInternal();
+        if (isTerminalDisputeStatus(this.state.status)) {
+          return {
+            outcome: 'settled',
+            reason: 'case_already_closed',
+            txId: this.state.verifiedReceiptTxId ?? undefined,
+          };
+        }
+        return { outcome: 'unknown', reason: recon.result.reason ?? 'settlement_outcome_uncertain' };
       }
-      return { blocked: false };
+    } else if (this.state.registeredAgreement && !this.state.registeredAgreement.executed) {
+      this.state.registeredAgreement = null;
     }
 
-    const reg = regRead.record;
-    this.state.registeredAgreement = reg;
-    this.state.nextAgreementNonce = Math.max(this.state.nextAgreementNonce, reg.agreementNonce + 1);
-    if (reg.executed) {
-      this.reconcileSettlementInternal();
+    // If previously uncertain due to an earlier RPC outage, reconcile and restore durable phase cleanly.
+    if (this.state.status === 'disputed_settlement_uncertain') {
+      const recon = this.reconcileSettlementInternal();
+      if (
+        recon.kind === 'finalized_from_chain' ||
+        recon.kind === 'already_finalized' ||
+        isTerminalDisputeStatus(this.state.status)
+      ) {
+        return {
+          outcome: 'settled',
+          reason: 'case_already_closed',
+          txId: this.state.verifiedReceiptTxId ?? undefined,
+        };
+      }
+      if (recon.kind === 'rpc_uncertain' || recon.kind === 'verification_failed') {
+        return { outcome: 'unknown', reason: recon.result.reason ?? 'settlement_outcome_uncertain' };
+      }
+    }
+
+    return { outcome: 'verified_unresolved' };
+  }
+
+  private checkAuthoritativeAgreementBeforeAdjudication(
+    now: number,
+  ): { readonly blocked: boolean; readonly reason?: string } {
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
       return { blocked: true, reason: 'case_already_closed' };
+    }
+    if (boundary.outcome === 'unknown') {
+      return { blocked: true, reason: boundary.reason };
+    }
+
+    const reg = this.state.registeredAgreement;
+    if (!reg || reg.executed) {
+      return { blocked: false };
     }
     const graceCutoff = Math.min(
       this.state.disputeDeadlineMs!,
@@ -1210,6 +1351,13 @@ export class ArbitrationPilotMachine {
     }
     if (isTerminalDisputeStatus(this.state.status)) {
       return { ok: true };
+    }
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
+      return { ok: true, txId: boundary.txId };
+    }
+    if (boundary.outcome === 'unknown') {
+      return { ok: false, reason: boundary.reason };
     }
     if (!this.state.watchFlaggedDispute) {
       this.state.watchFlaggedDispute = true;
@@ -1236,8 +1384,8 @@ export class ArbitrationPilotMachine {
 
   /**
    * Opens adjudication after the 48h mutual settlement window (including during the `(48h, 50h]`
-   * agreement execution grace period!). On community panels, enters `disputed_panel_inviting`
-   * with explicit 15m primary invitations and 2h formation cap (Slice 7.1 Important 8).
+   * agreement execution grace period!). Consults `observeAuthoritativeBoundary` BEFORE any Safe
+   * announcement, panel draw, invitation, capacity hold, or fallback (Slice 7.3 Invariants 1 & 2).
    */
   beginAdjudication(): ActionResult {
     const now = this.deps.clock.nowMs();
@@ -1245,6 +1393,14 @@ export class ArbitrationPilotMachine {
     if (s.isCofferdamFunded) return { ok: false, reason: 'own_job_excluded' };
     if (this.state.settlementDeadlineMs === null || this.state.disputeDeadlineMs === null) {
       return { ok: false, reason: 'not_disputed' };
+    }
+    // Slice 7.3 Invariants 1 & 2: Settlement takes precedence over access; uncertainty grants no access!
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
+      return { ok: false, reason: boundary.reason, txId: boundary.txId };
+    }
+    if (boundary.outcome === 'unknown') {
+      return { ok: false, reason: boundary.reason };
     }
     if (now <= this.state.settlementDeadlineMs) {
       return { ok: false, reason: 'settlement_window_open' };
@@ -1269,6 +1425,10 @@ export class ArbitrationPilotMachine {
     const evidenceDeadlineMs = this.ensureEvidenceDeadline(now);
 
     if (s.resolverPhase === 'launch_safe_only') {
+      const preCommit = this.observeAuthoritativeBoundary(now);
+      if (preCommit.outcome !== 'verified_unresolved') {
+        return { ok: false, reason: preCommit.reason, ...(preCommit.outcome === 'settled' ? { txId: preCommit.txId } : {}) };
+      }
       this.state.authorityMode = 'safe_launch_locked';
       this.state.fallbackReason = 'launch_safe_only';
       this.state.underlyingAdjudicationPhase = 'safe_review';
@@ -1293,6 +1453,7 @@ export class ArbitrationPilotMachine {
     });
 
     if (selection.outcome === 'retryable_outage') {
+      this.recordInfrastructureIncident(selection.reason, null, now);
       this.state.seatingRetryCount += 1;
       this.state.underlyingAdjudicationPhase = 'seating_retry';
       if (!hasPendingAgreementTx) {
@@ -1302,9 +1463,20 @@ export class ArbitrationPilotMachine {
       return { ok: false, reason: `retryable_outage:${selection.reason}` };
     }
 
+    this.resolveOpenInfrastructureIncidents('panel_selection_lookup_succeeded', now);
+
     if (selection.outcome === 'confirmed_shortage') {
-      // Slice 7.1 Important 8: Independently verify ShortageRecord before any Safe fallback!
-      const verified = verifyShortageRecord(selection.shortageRecord, s);
+      const preCommit = this.observeAuthoritativeBoundary(now);
+      if (preCommit.outcome !== 'verified_unresolved') {
+        return { ok: false, reason: preCommit.reason, ...(preCommit.outcome === 'settled' ? { txId: preCommit.txId } : {}) };
+      }
+      const shortageWithIncidents: ShortageRecord = {
+        ...selection.shortageRecord,
+        currentGeneration: this.state.currentPanelGeneration,
+        infrastructureIncidents: [...this.state.infrastructureIncidents],
+      };
+      // Slice 7.1 Important 8 & Slice 7.3 Invariant 3: Independently verify ShortageRecord before any Safe fallback!
+      const verified = verifyShortageRecord(shortageWithIncidents, s);
       if (!verified.valid) {
         this.state.seatingRetryCount += 1;
         this.state.underlyingAdjudicationPhase = 'seating_retry';
@@ -1316,7 +1488,7 @@ export class ArbitrationPilotMachine {
       }
       this.state.authorityMode = 'safe_fallback_locked';
       this.state.selectionRingExpandedTo = selection.expandedToRingIndex;
-      this.state.shortageRecord = selection.shortageRecord;
+      this.state.shortageRecord = shortageWithIncidents;
       this.state.fallbackReason =
         selection.reason === 'insufficient_language_matches'
           ? 'confirmed_language_shortage'
@@ -1332,6 +1504,7 @@ export class ArbitrationPilotMachine {
 
     // Check notification delivery health before issuing primary invitations (failure -> retryable outage, NEVER shortage!)
     if (this.deps.notificationFailure?.() === true) {
+      this.recordInfrastructureIncident('notification_failure', null, now);
       this.state.seatingRetryCount += 1;
       this.state.underlyingAdjudicationPhase = 'seating_retry';
       if (!hasPendingAgreementTx) {
@@ -1341,12 +1514,18 @@ export class ArbitrationPilotMachine {
       return { ok: false, reason: 'retryable_outage:notification_failure' };
     }
 
+    const preCommit = this.observeAuthoritativeBoundary(now);
+    if (preCommit.outcome !== 'verified_unresolved') {
+      return { ok: false, reason: preCommit.reason, ...(preCommit.outcome === 'settled' ? { txId: preCommit.txId } : {}) };
+    }
+
     const formationStartedAtMs = this.state.formationStartedAtMs ?? now;
     const formationDeadlineMs =
       this.state.formationDeadlineMs ??
       Math.min(this.state.disputeDeadlineMs, formationStartedAtMs + PANEL_TIMING_MS.MAX_FORMATION_WINDOW_MS);
     const preview = buildInvitePreview(s, this.state.disputeDeadlineMs);
 
+    this.state.currentPanelGeneration = 1;
     this.state.formationStartedAtMs = formationStartedAtMs;
     this.state.formationDeadlineMs = formationDeadlineMs;
     this.state.formationStageCounts = [...selection.stageAggregateCounts];
@@ -1379,68 +1558,288 @@ export class ArbitrationPilotMachine {
   }
 
   /**
-   * Slice 7.1 Important 8 (O4.6 C1, O4.7 C): Explicit invitation acceptance for both initial
-   * panel formation (`disputed_panel_inviting`) and post-recusal/post-expiry replacement
-   * (`disputed_panel_replacement_pending`). Enforces impartiality declaration, 15m invite expiry,
-   * 2h formation deadline (for initial seating), and single-case capacity.
+   * Slice 7.3 Invariant 4: Host intake recording a candidate's response at trusted `clock.nowMs()`
+   * with monotonic `trustedEventSeq` (never caller-supplied backdating). Deferred processing in
+   * `reconcilePanelInvitations()` / `stepInvitationEngine()` honors the recorded `receivedAtMs`.
+   */
+  recordInvitationResponse(input: {
+    readonly inviteId: string;
+    readonly candidateId: string;
+    readonly kind: 'accept' | 'decline';
+    readonly impartialityDeclared?: boolean;
+  }): ActionResult {
+    const now = this.deps.clock.nowMs();
+    if (
+      isTerminalDisputeStatus(this.state.status) ||
+      this.state.adjudicationPhase === 'finalized' ||
+      this.state.verifiedReceiptTxId !== null
+    ) {
+      return { ok: false, reason: 'case_already_closed' };
+    }
+    const invite = this.state.activeInvitations.find((i) => i.inviteId === input.inviteId);
+    if (!invite) {
+      return { ok: false, reason: 'no_pending_invitation_for_candidate' };
+    }
+    if (invite.candidateId !== input.candidateId) {
+      return { ok: false, reason: 'invitation_candidate_mismatch' };
+    }
+    if (invite.deliveryStatus !== 'delivered') {
+      return { ok: false, reason: 'invitation_not_delivered' };
+    }
+    if (invite.response !== 'pending') {
+      return { ok: false, reason: 'invitation_already_resolved' };
+    }
+    if (this.state.pendingRecordedResponses.some((r) => r.inviteId === input.inviteId)) {
+      return { ok: false, reason: 'duplicate_invitation_response' };
+    }
+    this.state.trustedEventSeq += 1;
+    this.state.pendingRecordedResponses.push({
+      eventSeq: this.state.trustedEventSeq,
+      inviteId: input.inviteId,
+      candidateId: input.candidateId,
+      kind: input.kind,
+      ...(input.impartialityDeclared !== undefined ? { impartialityDeclared: input.impartialityDeclared } : {}),
+      receivedAtMs: now,
+    });
+    return { ok: true };
+  }
+
+  /**
+   * Slice 7.1 Important 8 & Slice 7.3 Invariants 1, 2, 4: Explicit invitation acceptance routed
+   * through the unified authoritative boundary and trusted-time invitation engine.
    */
   acceptPanelInvitation(input: {
     readonly candidateId: string;
     readonly impartialityDeclared: boolean;
+    readonly inviteId?: string;
   }): ActionResult {
     const now = this.deps.clock.nowMs();
+    return this.stepInvitationEngine(now, {
+      kind: 'accept',
+      candidateId: input.candidateId,
+      impartialityDeclared: input.impartialityDeclared,
+      inviteId: input.inviteId,
+    });
+  }
+
+  /**
+   * Slice 7.1 Important 8 & Slice 7.3 Invariants 1, 2, 4: Unpenalized timely decline routed
+   * through the unified authoritative boundary and trusted-time invitation engine so late
+   * declines after `expiresAtMs` produce the exact same state as `reconcile -> decline`.
+   */
+  declinePanelInvitation(candidateId: string, inviteId?: string): ActionResult {
+    const now = this.deps.clock.nowMs();
+    return this.stepInvitationEngine(now, {
+      kind: 'decline',
+      candidateId,
+      inviteId,
+    });
+  }
+
+  /**
+   * Slice 7.1 Important 8, Slice 7.2 Finding 2/4 & Slice 7.3 Invariants 1–4:
+   * Drains recorded timely responses, expires overdue invitations in canonical order, retries
+   * promotion for vacant slots, and only enters Safe fallback after independent shortage proof.
+   */
+  reconcilePanelInvitations(): ActionResult {
+    const now = this.deps.clock.nowMs();
+    return this.stepInvitationEngine(now);
+  }
+
+  /**
+   * Slice 7.3 Unified Invitation Transition Engine (Invariants 1, 2, 3, 4).
+   * Guarantees identical state, history, eligibility, conduct, reserve consumption, and authority
+   * regardless of whether `decline`/`accept` or `reconcile` runs first at the same trusted time.
+   */
+  private stepInvitationEngine(
+    now: number,
+    directEvent?:
+      | { readonly kind: 'accept'; readonly candidateId: string; readonly impartialityDeclared: boolean; readonly inviteId?: string }
+      | { readonly kind: 'decline'; readonly candidateId: string; readonly inviteId?: string },
+  ): ActionResult {
+    if (
+      this.state.disputeDeadlineMs === null ||
+      isTerminalDisputeStatus(this.state.status) ||
+      this.state.adjudicationPhase === 'finalized' ||
+      this.state.verifiedReceiptTxId !== null
+    ) {
+      return { ok: false, reason: 'case_already_closed' };
+    }
     const liveGuard = this.guardLivePanelInvitationPhase(now);
     if (!liveGuard.ok) return liveGuard;
-    if (!input.impartialityDeclared) {
-      return { ok: false, reason: 'impartiality_declaration_required' };
-    }
-    if (this.state.disputeDeadlineMs === null || now > this.state.disputeDeadlineMs) {
+    if (now > this.state.disputeDeadlineMs) {
       return { ok: false, reason: 'dispute_window_expired' };
     }
-    const invite = this.state.activeInvitations.find(
-      (i) => i.candidateId === input.candidateId && i.response === 'pending',
-    );
-    if (!invite) {
-      return { ok: false, reason: 'no_pending_invitation_for_candidate' };
-    }
-    if (invite.role === 'replacement') {
-      if (this.state.underlyingAdjudicationPhase !== 'panel_replacement_pending') {
-        return { ok: false, reason: 'not_in_replacement_phase' };
+
+    // Step 0: Drain host-recorded responses in deterministic `(receivedAtMs, eventSeq)` trusted order.
+    if (this.state.pendingRecordedResponses.length > 0) {
+      const queued = [...this.state.pendingRecordedResponses].sort(
+        (a, b) => a.receivedAtMs - b.receivedAtMs || a.eventSeq - b.eventSeq,
+      );
+      this.state.pendingRecordedResponses = [];
+      for (const ev of queued) {
+        this.expireOverdueInvitationsCanonical(ev.receivedAtMs);
+        if (this.state.underlyingAdjudicationPhase !== 'panel_inviting' && this.state.underlyingAdjudicationPhase !== 'panel_replacement_pending') {
+          break;
+        }
+        const evInvite = this.state.activeInvitations.find((i) => i.inviteId === ev.inviteId);
+        if (!evInvite || evInvite.response !== 'pending' || evInvite.candidateId !== ev.candidateId) {
+          continue;
+        }
+        if (ev.kind === 'accept') {
+          this.applyTimelyAcceptance(evInvite, ev.impartialityDeclared === true, ev.receivedAtMs);
+        } else {
+          this.applyTimelyDecline(evInvite, ev.receivedAtMs);
+        }
       }
-    } else if (this.state.underlyingAdjudicationPhase !== 'panel_inviting') {
-      return { ok: false, reason: 'not_in_panel_inviting_phase' };
     }
-    if (now > invite.expiresAtMs) {
-      this.reconcilePanelInvitations();
-      return { ok: false, reason: 'invitation_expired' };
-    }
-    const hasOutageRecovery =
-      this.state.unremediatedOutageSlots.length > 0 ||
-      this.state.hadDirectoryOrRandomnessOutageInCycle ||
-      this.state.invitationHistory.some((h) => h.deliveryStatus !== 'delivered');
+
+    // If draining queued responses already completed panel seating or replacement, stop cleanly.
     if (
-      invite.role !== 'replacement' &&
-      !hasOutageRecovery &&
-      this.state.formationDeadlineMs !== null &&
-      now > this.state.formationDeadlineMs
+      this.state.underlyingAdjudicationPhase !== 'panel_inviting' &&
+      this.state.underlyingAdjudicationPhase !== 'panel_replacement_pending'
     ) {
-      this.reconcilePanelInvitations();
-      return { ok: false, reason: 'formation_window_expired' };
+      return directEvent ? { ok: false, reason: 'not_in_invitation_phase' } : { ok: true };
+    }
+
+    // Step A: Canonical overdue expiry sweep (`now > expiresAtMs`, inclusive through `expiresAtMs`)
+    // BEFORE evaluating any direct accept/decline, eliminating call-order divergence!
+    const expiredIdsNow = this.expireOverdueInvitationsCanonical(now);
+
+    // Step B: If this is a direct accept or decline, validate & apply it against current live invites.
+    if (directEvent) {
+      const matchingInvite =
+        directEvent.inviteId !== undefined
+          ? this.state.activeInvitations.find((i) => i.inviteId === directEvent.inviteId)
+          : this.state.activeInvitations.find(
+              (i) => i.candidateId === directEvent.candidateId && i.response === 'pending',
+            ) ??
+            this.state.activeInvitations.find(
+              (i) => i.candidateId === directEvent.candidateId && expiredIdsNow.has(i.inviteId),
+            );
+
+      if (matchingInvite && matchingInvite.candidateId !== directEvent.candidateId) {
+        return { ok: false, reason: 'invitation_candidate_mismatch' };
+      }
+
+      if (!matchingInvite || matchingInvite.response !== 'pending') {
+        const wasJustExpired =
+          matchingInvite !== undefined &&
+          matchingInvite.response === 'expired_ignored' &&
+          expiredIdsNow.has(matchingInvite.inviteId);
+        if (wasJustExpired) {
+          // Run identical vacant-slot promotion & shortage check as `reconcilePanelInvitations()`!
+          this.reconcileVacantSlotsAndFallback(now);
+          return { ok: false, reason: 'invitation_expired' };
+        }
+        return { ok: false, reason: 'no_pending_invitation_for_candidate' };
+      }
+
+      if (matchingInvite.role === 'replacement') {
+        if (this.state.underlyingAdjudicationPhase !== 'panel_replacement_pending') {
+          return { ok: false, reason: 'not_in_replacement_phase' };
+        }
+      } else if (this.state.underlyingAdjudicationPhase !== 'panel_inviting') {
+        return { ok: false, reason: 'not_in_panel_inviting_phase' };
+      }
+
+      if (directEvent.kind === 'accept') {
+        if (!directEvent.impartialityDeclared) {
+          return { ok: false, reason: 'impartiality_declaration_required' };
+        }
+        const hasOutageRecovery =
+          this.state.unremediatedOutageSlots.length > 0 ||
+          this.state.openInfrastructureIncidentIds.length > 0 ||
+          this.state.hadDirectoryOrRandomnessOutageInCycle ||
+          this.state.invitationHistory.some((h) => h.deliveryStatus !== 'delivered');
+        if (
+          matchingInvite.role !== 'replacement' &&
+          !hasOutageRecovery &&
+          this.state.formationDeadlineMs !== null &&
+          now > this.state.formationDeadlineMs
+        ) {
+          this.reconcileVacantSlotsAndFallback(now);
+          return { ok: false, reason: 'formation_window_expired' };
+        }
+        return this.applyTimelyAcceptance(matchingInvite, true, now);
+      }
+
+      // Direct timely decline (`now <= expiresAtMs`)
+      const declineRes = this.applyTimelyDecline(matchingInvite, now);
+      return declineRes;
+    }
+
+    // Step C (reconcilePanelInvitations): Promote vacant slots and evaluate verified shortage fallback.
+    return this.reconcileVacantSlotsAndFallback(now);
+  }
+
+  private expireOverdueInvitationsCanonical(now: number): Set<string> {
+    const expiredIds = new Set<string>();
+    const overdue = this.state.activeInvitations
+      .filter((inv) => inv.response === 'pending' && inv.deliveryStatus === 'delivered' && now > inv.expiresAtMs)
+      .sort(
+        (a, b) =>
+          a.expiresAtMs - b.expiresAtMs ||
+          a.seatSlotIndex - b.seatSlotIndex ||
+          a.attemptOrder - b.attemptOrder,
+      );
+    for (const invite of overdue) {
+      invite.response = 'expired_ignored';
+      invite.respondedAtMs = now;
+      this.syncInviteHistory(invite);
+      expiredIds.add(invite.inviteId);
+
+      const penaltyKey = `${invite.personId}:${invite.inviteId}`;
+      if (!this.state.appliedPenaltyKeys.includes(penaltyKey)) {
+        this.state.appliedPenaltyKeys.push(penaltyKey);
+        this.capacityTracker.disableAvailabilityForIgnoredInvite(invite.personId, invite.inviteId);
+        if (!this.state.disabledAvailabilityPersonIds.includes(invite.personId)) {
+          this.state.disabledAvailabilityPersonIds.push(invite.personId);
+        }
+      }
+      if (!this.state.excludedPersonIds.includes(invite.personId)) {
+        this.state.excludedPersonIds.push(invite.personId);
+      }
+    }
+    return expiredIds;
+  }
+
+  private applyTimelyAcceptance(
+    invite: SeatInvitationRecord,
+    impartialityDeclared: boolean,
+    atMs: number,
+  ): ActionResult {
+    if (!impartialityDeclared) {
+      return { ok: false, reason: 'impartiality_declaration_required' };
+    }
+    // Re-check authoritative boundary right before capacity acquisition & seat grants (Invariant 2).
+    const preCommit = this.observeAuthoritativeBoundary(this.deps.clock.nowMs());
+    if (preCommit.outcome !== 'verified_unresolved') {
+      return {
+        ok: false,
+        reason: preCommit.reason,
+        ...(preCommit.outcome === 'settled' ? { txId: preCommit.txId } : {}),
+      };
     }
 
     // O4.7 C: Max 1 active accepted case per human
     if (!this.capacityTracker.acquireSeat(invite.personId, this.state.snapshot.escrowId)) {
       invite.response = 'declined';
-      invite.respondedAtMs = now;
+      invite.respondedAtMs = atMs;
       this.syncInviteHistory(invite);
-      this.promoteNextCandidateForSlot(invite.seatSlotIndex, invite.role === 'replacement' ? 'replacement' : 'reserve', now);
+      this.promoteNextCandidateForSlot(
+        invite.seatSlotIndex,
+        invite.role === 'replacement' ? 'replacement' : 'reserve',
+        this.deps.clock.nowMs(),
+      );
       return { ok: false, reason: 'candidate_already_on_active_case' };
     }
 
     invite.response = 'accepted';
-    invite.respondedAtMs = now;
+    invite.respondedAtMs = atMs;
     this.syncInviteHistory(invite);
 
+    const now = this.deps.clock.nowMs();
     if (invite.role === 'replacement') {
       const idx = invite.seatSlotIndex;
       const seat = this.state.panelSeats[idx];
@@ -1454,8 +1853,6 @@ export class ArbitrationPilotMachine {
         invite.candidate.privateAddress,
       ]);
       const newToken = this.deps.thread.grantReplacementSeat(seat.seatLabel, now);
-      // O4.7 C: Replacement gets 24h from later of seating & final closure, bounded by disputeDeadlineMs;
-      // unaffected seats' deadlines stay untouched!
       const repVoteDeadlineMs = this.computeSeatVoteDeadlineMs(now);
       this.state.panelSeats[idx] = {
         seatLabel: seat.seatLabel,
@@ -1520,24 +1917,9 @@ export class ArbitrationPilotMachine {
     return { ok: true };
   }
 
-  /** Slice 7.1 Important 8 & Slice 7.2 Finding 2/4: Unpenalized decline; retains vacant slot on delivery outage. */
-  declinePanelInvitation(candidateId: string): ActionResult {
-    const now = this.deps.clock.nowMs();
-    const liveGuard = this.guardLivePanelInvitationPhase(now);
-    if (!liveGuard.ok) return liveGuard;
-    const invite = this.state.activeInvitations.find(
-      (i) => i.candidateId === candidateId && i.response === 'pending',
-    );
-    if (!invite) return { ok: false, reason: 'no_pending_invitation_for_candidate' };
-    if (invite.role === 'replacement') {
-      if (this.state.underlyingAdjudicationPhase !== 'panel_replacement_pending') {
-        return { ok: false, reason: 'not_in_replacement_phase' };
-      }
-    } else if (this.state.underlyingAdjudicationPhase !== 'panel_inviting') {
-      return { ok: false, reason: 'not_in_panel_inviting_phase' };
-    }
+  private applyTimelyDecline(invite: SeatInvitationRecord, atMs: number): ActionResult {
     invite.response = 'declined';
-    invite.respondedAtMs = now;
+    invite.respondedAtMs = atMs;
     this.syncInviteHistory(invite);
     if (!this.state.excludedPersonIds.includes(invite.personId)) {
       this.state.excludedPersonIds.push(invite.personId);
@@ -1545,8 +1927,9 @@ export class ArbitrationPilotMachine {
     this.deps.conductLedger?.recordReliabilityEvent({
       personId: invite.personId,
       kind: 'invite_decline',
-      atMs: now,
+      atMs,
     });
+    const now = this.deps.clock.nowMs();
     const promoted = this.promoteNextCandidateForSlot(
       invite.seatSlotIndex,
       invite.role === 'replacement' ? 'replacement' : 'reserve',
@@ -1557,7 +1940,11 @@ export class ArbitrationPilotMachine {
     }
     if (!promoted.ok && promoted.reason === 'pool_exhausted') {
       const anyStillPending = this.state.activeInvitations.some((i) => i.response === 'pending');
-      if (!anyStillPending && this.state.unremediatedOutageSlots.length === 0) {
+      if (
+        !anyStillPending &&
+        this.state.unremediatedOutageSlots.length === 0 &&
+        this.state.openInfrastructureIncidentIds.length === 0
+      ) {
         return this.tryShortageFallbackFromInvitations(
           invite.role === 'replacement' ? 'exhausted_eligible_replacements' : 'documented_2h_formation_unsuccessful',
           now,
@@ -1568,51 +1955,12 @@ export class ArbitrationPilotMachine {
     return { ok: true };
   }
 
-  /**
-   * Slice 7.1 Important 8 & Slice 7.2 Finding 2/4 (O4.7 C, O4.8 C):
-   * - Guards live invitation phase (rejecting terminal/closed/Safe cases).
-   * - Expires ignored invitations after 15m (disabling availability for delivered invitees only).
-   * - Retries promotion for EVERY vacant slot (including slots left vacant by earlier notification outages).
-   * - Never transfers to Safe while an un-remediated delivery/infrastructure outage exists.
-   */
-  reconcilePanelInvitations(): ActionResult {
-    const now = this.deps.clock.nowMs();
-    if (
-      this.state.disputeDeadlineMs === null ||
-      isTerminalDisputeStatus(this.state.status) ||
-      this.state.adjudicationPhase === 'finalized' ||
-      this.state.verifiedReceiptTxId !== null
-    ) {
-      return { ok: false, reason: 'case_already_closed' };
-    }
-    const liveGuard = this.guardLivePanelInvitationPhase(now);
-    if (!liveGuard.ok) return liveGuard;
-    if (now > this.state.disputeDeadlineMs) {
-      return { ok: false, reason: 'dispute_window_expired' };
-    }
-
+  private reconcileVacantSlotsAndFallback(now: number): ActionResult {
     const isReplacementFlow = this.state.underlyingAdjudicationPhase === 'panel_replacement_pending';
     let poolExhausted = false;
     let lastExhaustedShortage: ShortageRecord | undefined;
 
-    // Step A: Expire any delivered pending invitations strictly past their 15m deadline
-    for (const invite of [...this.state.activeInvitations]) {
-      if (invite.response !== 'pending') continue;
-      if (now > invite.expiresAtMs) {
-        invite.response = 'expired_ignored';
-        invite.respondedAtMs = now;
-        this.syncInviteHistory(invite);
-        this.capacityTracker.disableAvailabilityForIgnoredInvite(invite.personId);
-        if (!this.state.disabledAvailabilityPersonIds.includes(invite.personId)) {
-          this.state.disabledAvailabilityPersonIds.push(invite.personId);
-        }
-        if (!this.state.excludedPersonIds.includes(invite.personId)) {
-          this.state.excludedPersonIds.push(invite.personId);
-        }
-      }
-    }
-
-    // Step B: Collect ALL currently vacant slots (including slots left vacant by prior delivery outages!)
+    // Collect ALL currently vacant slots in canonical slot order (0, 1, 2)
     const vacantSlots: number[] = [];
     if (isReplacementFlow) {
       for (let i = 0; i < this.state.panelSeats.length; i += 1) {
@@ -1637,9 +1985,10 @@ export class ArbitrationPilotMachine {
       this.state.formationDeadlineMs !== null &&
       now > this.state.formationDeadlineMs &&
       this.state.unremediatedOutageSlots.length === 0 &&
+      this.state.openInfrastructureIncidentIds.length === 0 &&
       !this.state.hadDirectoryOrRandomnessOutageInCycle;
 
-    // Step C: Retry promotion for vacant slots when healthy (even past 2h if recovering from an outage!)
+    // Retry promotion for vacant slots when healthy (or recovering from an outage!)
     if (!healthyFormationPast2h) {
       for (const slot of vacantSlots) {
         const promoted = this.promoteNextCandidateForSlot(slot, isReplacementFlow ? 'replacement' : 'reserve', now);
@@ -1656,10 +2005,12 @@ export class ArbitrationPilotMachine {
     }
 
     const hasUnremediatedOutage =
-      this.state.unremediatedOutageSlots.length > 0 || this.state.hadDirectoryOrRandomnessOutageInCycle;
+      this.state.unremediatedOutageSlots.length > 0 ||
+      this.state.openInfrastructureIncidentIds.length > 0 ||
+      this.state.hadDirectoryOrRandomnessOutageInCycle;
     const anyActivePending = this.state.activeInvitations.some((i) => i.response === 'pending' && now <= i.expiresAtMs);
 
-    // Step D: Healthy 2h formation expiry (never fires while an outage is unremediated or a remediated invite is live!)
+    // Healthy 2h formation expiry (never fires while an outage is unremediated or a delivered invite is pending!)
     if (
       !isReplacementFlow &&
       this.state.formationDeadlineMs !== null &&
@@ -1667,21 +2018,10 @@ export class ArbitrationPilotMachine {
       !hasUnremediatedOutage &&
       !anyActivePending
     ) {
-      for (const inv of this.state.activeInvitations) {
-        if (inv.response === 'pending') {
-          inv.response = 'expired_ignored';
-          inv.respondedAtMs = now;
-          this.syncInviteHistory(inv);
-          this.capacityTracker.disableAvailabilityForIgnoredInvite(inv.personId);
-          if (!this.state.disabledAvailabilityPersonIds.includes(inv.personId)) {
-            this.state.disabledAvailabilityPersonIds.push(inv.personId);
-          }
-        }
-      }
       return this.tryShortageFallbackFromInvitations('documented_2h_formation_unsuccessful', now, lastExhaustedShortage);
     }
 
-    // Step E: Verified pool exhaustion with zero pending invites and zero unremediated outages
+    // Verified pool exhaustion with zero pending invites and zero unremediated outages
     if (poolExhausted && !anyActivePending && !hasUnremediatedOutage) {
       return this.tryShortageFallbackFromInvitations(
         isReplacementFlow ? 'exhausted_eligible_replacements' : 'documented_2h_formation_unsuccessful',
@@ -1728,15 +2068,31 @@ export class ArbitrationPilotMachine {
       }
     }
 
+    // Slice 7.3 Invariant 1 & 2: If already settled on chain, reconcile & reject; if RPC is uncertain,
+    // permit existing lawful party evidence intake without granting access to any new reviewer.
+    const chainSettlement = this.chain.readEscrowSettlementState(this.state.snapshot.escrowId, now);
+    if (chainSettlement.readStatus === 'settled_on_chain') {
+      this.reconcileSettlementInternal();
+      return { ok: false, reason: 'case_already_closed' };
+    }
+
     const pendingAgreementDuringGrace =
       this.state.status === 'disputed_pending_receipt' &&
       this.state.pendingReceiptTarget?.kind === 'mutual_settlement';
+    const uncertainDuringEvidencePhase =
+      this.state.status === 'disputed_settlement_uncertain' &&
+      (this.state.pendingReceiptTarget === null || this.state.pendingReceiptTarget.kind === 'mutual_settlement') &&
+      (this.state.underlyingAdjudicationPhase === 'panel_inviting' ||
+        this.state.underlyingAdjudicationPhase === 'panel_voting' ||
+        this.state.underlyingAdjudicationPhase === 'panel_replacement_pending' ||
+        this.state.underlyingAdjudicationPhase === 'safe_review');
     const acceptingState =
       this.state.status === 'disputed_panel_inviting' ||
       this.state.status === 'disputed_panel_voting' ||
       this.state.status === 'disputed_panel_replacement_pending' ||
       this.state.status === 'disputed_safe_review' ||
-      pendingAgreementDuringGrace;
+      pendingAgreementDuringGrace ||
+      uncertainDuringEvidencePhase;
     if (!acceptingState) {
       return { ok: false, reason: 'case_not_accepting_evidence' };
     }
@@ -1794,11 +2150,13 @@ export class ArbitrationPilotMachine {
     if (this.state.pendingReceiptTarget !== null || isTerminalDisputeStatus(this.state.status)) {
       return { ok: false, reason: 'ruling_already_established' };
     }
-    if (
-      (this.state.status !== 'disputed_panel_voting' &&
-        this.state.status !== 'disputed_panel_replacement_pending') ||
-      this.state.authorityMode !== 'panel_active'
-    ) {
+    const inLivePanelStatus =
+      this.state.status === 'disputed_panel_voting' ||
+      this.state.status === 'disputed_panel_replacement_pending' ||
+      (this.state.status === 'disputed_settlement_uncertain' &&
+        (this.state.underlyingAdjudicationPhase === 'panel_voting' ||
+          this.state.underlyingAdjudicationPhase === 'panel_replacement_pending'));
+    if (!inLivePanelStatus || this.state.authorityMode !== 'panel_active') {
       return { ok: false, reason: 'panel_not_active' };
     }
     if (this.state.disputeDeadlineMs === null || now > this.state.disputeDeadlineMs) {
@@ -1834,16 +2192,26 @@ export class ArbitrationPilotMachine {
       voteRecordDigest: null,
       voteDeadlineMs: null,
     };
+    this.state.currentPanelGeneration = Math.max(2, this.state.currentPanelGeneration + 1);
     this.state.adjudicationPhase = 'panel_replacement_pending';
     this.state.underlyingAdjudicationPhase = 'panel_replacement_pending';
-    this.state.status = 'disputed_panel_replacement_pending';
+    if (this.state.status !== 'disputed_settlement_uncertain') {
+      this.state.status = 'disputed_panel_replacement_pending';
+    }
 
     return this.attemptReplacementForVacantSeats(now);
   }
 
-  /** Slice 7.1 Important 4: Detects active seats whose voteDeadlineMs passed without voting and triggers bounded replacement. */
+  /** Slice 7.1 Important 4 & Slice 7.3 Invariants 1–2: Detects expired seat deadlines and triggers bounded replacement. */
   reconcileExpiredPanelVotes(): ActionResult {
     const now = this.deps.clock.nowMs();
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
+      return { ok: true, txId: boundary.txId };
+    }
+    if (boundary.outcome === 'unknown') {
+      return { ok: false, reason: boundary.reason };
+    }
     if (
       this.state.pendingReceiptTarget !== null ||
       isTerminalDisputeStatus(this.state.status) ||
@@ -1884,6 +2252,7 @@ export class ArbitrationPilotMachine {
       }
     }
     if (!anyVacated) return { ok: true };
+    this.state.currentPanelGeneration = Math.max(2, this.state.currentPanelGeneration + 1);
     this.state.adjudicationPhase = 'panel_replacement_pending';
     this.state.underlyingAdjudicationPhase = 'panel_replacement_pending';
     this.state.status = 'disputed_panel_replacement_pending';
@@ -1892,6 +2261,13 @@ export class ArbitrationPilotMachine {
 
   retryPanelReplacement(): ActionResult {
     const now = this.deps.clock.nowMs();
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
+      return { ok: false, reason: boundary.reason, txId: boundary.txId };
+    }
+    if (boundary.outcome === 'unknown') {
+      return { ok: false, reason: boundary.reason };
+    }
     if (
       this.state.status !== 'disputed_panel_replacement_pending' ||
       this.state.authorityMode !== 'panel_active'
@@ -2489,6 +2865,12 @@ export class ArbitrationPilotMachine {
     readonly proof?: VoteEligibilityProof;
   }): ActionResult {
     const now = this.deps.clock.nowMs();
+    // Slice 7.3 Invariant 1: If a competing non-panel winner already settled on chain, reconcile first
+    // so mutual settlement or timeout never preserves an O4.9 third-voter entitlement.
+    const chainRead = this.chain.readEscrowSettlementState(this.state.snapshot.escrowId, now);
+    if (chainRead.readStatus === 'settled_on_chain' && this.state.status !== 'resolved_panel') {
+      this.reconcileSettlementInternal();
+    }
     const reward = this.state.resolverRewardLedger;
     const panelPendingOrConfirmed =
       this.state.status === 'resolved_panel' ||
@@ -2683,20 +3065,12 @@ export class ArbitrationPilotMachine {
   }
 
   private guardLivePanelInvitationPhase(now: number): ActionResult {
-    if (
-      isTerminalDisputeStatus(this.state.status) ||
-      this.state.adjudicationPhase === 'finalized' ||
-      this.state.verifiedReceiptTxId !== null
-    ) {
-      return { ok: false, reason: 'case_already_closed' };
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
+      return { ok: false, reason: boundary.reason, txId: boundary.txId };
     }
-    const chainSettlement = this.chain.readEscrowSettlementState(this.state.snapshot.escrowId, now);
-    if (chainSettlement.readStatus === 'settled_on_chain') {
-      this.reconcileSettlementInternal();
-      return { ok: false, reason: 'case_already_closed' };
-    }
-    if (this.state.status === 'disputed_settlement_uncertain') {
-      return { ok: false, reason: 'settlement_outcome_uncertain' };
+    if (boundary.outcome === 'unknown') {
+      return { ok: false, reason: boundary.reason };
     }
     if (this.state.authorityMode !== 'panel_active') {
       return { ok: false, reason: 'panel_not_active' };
@@ -2748,10 +3122,47 @@ export class ArbitrationPilotMachine {
     this.state.panelReserveIds = [];
     this.state.unremediatedOutageSlots = [];
     this.state.unremediatedFailedInviteBySlot = {};
+    this.state.unremediatedFailedInviteIdsBySlot = {};
+    this.state.pendingRecordedResponses = [];
     this.state.hadDirectoryOrRandomnessOutageInCycle = false;
     if (options?.clearPanelSeats) {
       this.state.panelSeats = [];
     }
+  }
+
+  private recordInfrastructureIncident(
+    kind: ShortageInfrastructureIncident['kind'],
+    seatSlotIndex: number | null,
+    now: number,
+  ): void {
+    const incidentId = `inc_${this.state.snapshot.escrowId}_${this.state.infrastructureIncidents.length + 1}`;
+    this.state.infrastructureIncidents.push({
+      incidentId,
+      escrowId: this.state.snapshot.escrowId,
+      generation: this.state.currentPanelGeneration,
+      seatSlotIndex,
+      kind,
+      occurredAtMs: now,
+      resolvedAtMs: null,
+      resolvedBy: null,
+    });
+    this.state.openInfrastructureIncidentIds.push(incidentId);
+    if (kind !== 'notification_failure') {
+      this.state.hadDirectoryOrRandomnessOutageInCycle = true;
+    }
+  }
+
+  private resolveOpenInfrastructureIncidents(resolvedBy: string, now: number): void {
+    if (this.state.openInfrastructureIncidentIds.length > 0) {
+      const openSet = new Set(this.state.openInfrastructureIncidentIds);
+      this.state.infrastructureIncidents = this.state.infrastructureIncidents.map((inc) =>
+        openSet.has(inc.incidentId) && inc.resolvedAtMs === null
+          ? { ...inc, resolvedAtMs: now, resolvedBy }
+          : inc,
+      );
+      this.state.openInfrastructureIncidentIds = [];
+    }
+    this.state.hadDirectoryOrRandomnessOutageInCycle = false;
   }
 
   private recordFailedInvitationDelivery(
@@ -2760,17 +3171,27 @@ export class ArbitrationPilotMachine {
     now: number,
   ): void {
     this.state.inviteCounter += 1;
+    this.state.causalAttemptCounter += 1;
+    const generation = role === 'replacement' ? Math.max(2, this.state.currentPanelGeneration) : 1;
     const inviteId = `inv_${this.state.snapshot.escrowId}_${this.state.inviteCounter}`;
     this.state.invitationHistory.push({
       inviteId,
-      role,
+      escrowId: this.state.snapshot.escrowId,
       seatSlotIndex,
+      generation,
+      attemptOrder: this.state.causalAttemptCounter,
+      role,
       invitedAtMs: now,
       expiresAtMs: now,
       deliveryStatus: 'notification_failed',
+      respondedAtMs: null,
       response: 'not_delivered',
     });
-    this.state.unremediatedFailedInviteBySlot[String(seatSlotIndex)] = inviteId;
+    const slotKey = String(seatSlotIndex);
+    const list = this.state.unremediatedFailedInviteIdsBySlot[slotKey] ?? [];
+    list.push(inviteId);
+    this.state.unremediatedFailedInviteIdsBySlot[slotKey] = list;
+    this.state.unremediatedFailedInviteBySlot[slotKey] = inviteId;
     if (!this.state.unremediatedOutageSlots.includes(seatSlotIndex)) {
       this.state.unremediatedOutageSlots.push(seatSlotIndex);
     }
@@ -2785,6 +3206,8 @@ export class ArbitrationPilotMachine {
     readonly formationDeadlineMs: number;
   }): SeatInvitationRecord {
     this.state.inviteCounter += 1;
+    this.state.causalAttemptCounter += 1;
+    const generation = input.role === 'replacement' ? Math.max(2, this.state.currentPanelGeneration) : 1;
     const inviteId = `inv_${this.state.snapshot.escrowId}_${this.state.inviteCounter}`;
     const expiresAtMs = Math.min(
       input.formationDeadlineMs,
@@ -2794,6 +3217,8 @@ export class ArbitrationPilotMachine {
     const rec: SeatInvitationRecord = {
       inviteId,
       seatSlotIndex: input.seatSlotIndex,
+      generation,
+      attemptOrder: this.state.causalAttemptCounter,
       candidateId: input.candidate.candidateId,
       personId: input.candidate.personId,
       role: input.role,
@@ -2808,26 +3233,47 @@ export class ArbitrationPilotMachine {
     this.state.activeInvitations.push(rec);
     this.state.invitationHistory.push({
       inviteId: rec.inviteId,
-      role: rec.role,
+      escrowId: this.state.snapshot.escrowId,
       seatSlotIndex: rec.seatSlotIndex,
+      generation: rec.generation,
+      attemptOrder: rec.attemptOrder,
+      role: rec.role,
       invitedAtMs: rec.invitedAtMs,
       expiresAtMs: rec.expiresAtMs,
       deliveryStatus: rec.deliveryStatus,
+      respondedAtMs: rec.respondedAtMs,
       response: rec.response,
     });
-    // Mark any prior failed delivery for this slot as remediated by this delivered invitation
-    const prevFailedId = this.state.unremediatedFailedInviteBySlot[String(input.seatSlotIndex)];
-    if (prevFailedId) {
-      const fIdx = this.state.invitationHistory.findIndex((h) => h.inviteId === prevFailedId);
-      if (fIdx >= 0) {
-        this.state.invitationHistory[fIdx] = {
-          ...this.state.invitationHistory[fIdx]!,
-          remediatedByInviteId: rec.inviteId,
-        };
+    // Slice 7.3 Invariant 3: Close ALL consecutive prior failed deliveries in this `(slot, generation)` retry sequence!
+    const slotKey = String(input.seatSlotIndex);
+    const pendingFailedIds = this.state.unremediatedFailedInviteIdsBySlot[slotKey] ?? [];
+    if (pendingFailedIds.length > 0) {
+      const remainingOtherGen: string[] = [];
+      for (const failedId of pendingFailedIds) {
+        const fIdx = this.state.invitationHistory.findIndex((h) => h.inviteId === failedId);
+        if (fIdx >= 0) {
+          const row = this.state.invitationHistory[fIdx]!;
+          if (row.generation === generation) {
+            this.state.invitationHistory[fIdx] = {
+              ...row,
+              remediatedByInviteId: rec.inviteId,
+            };
+          } else {
+            remainingOtherGen.push(failedId);
+          }
+        }
       }
-      delete this.state.unremediatedFailedInviteBySlot[String(input.seatSlotIndex)];
+      if (remainingOtherGen.length === 0) {
+        delete this.state.unremediatedFailedInviteIdsBySlot[slotKey];
+        delete this.state.unremediatedFailedInviteBySlot[slotKey];
+        this.state.unremediatedOutageSlots = this.state.unremediatedOutageSlots.filter((s) => s !== input.seatSlotIndex);
+      } else {
+        this.state.unremediatedFailedInviteIdsBySlot[slotKey] = remainingOtherGen;
+        this.state.unremediatedFailedInviteBySlot[slotKey] = remainingOtherGen[remainingOtherGen.length - 1]!;
+      }
+    } else {
+      this.state.unremediatedOutageSlots = this.state.unremediatedOutageSlots.filter((s) => s !== input.seatSlotIndex);
     }
-    this.state.unremediatedOutageSlots = this.state.unremediatedOutageSlots.filter((s) => s !== input.seatSlotIndex);
     return rec;
   }
 
@@ -2837,11 +3283,15 @@ export class ArbitrationPilotMachine {
       this.state.invitationHistory[idx] = {
         ...this.state.invitationHistory[idx]!,
         inviteId: invite.inviteId,
-        role: invite.role,
+        escrowId: this.state.snapshot.escrowId,
         seatSlotIndex: invite.seatSlotIndex,
+        generation: invite.generation,
+        attemptOrder: invite.attemptOrder,
+        role: invite.role,
         invitedAtMs: invite.invitedAtMs,
         expiresAtMs: invite.expiresAtMs,
         deliveryStatus: invite.deliveryStatus,
+        respondedAtMs: invite.respondedAtMs,
         response: invite.response,
       };
     }
@@ -2912,18 +3362,18 @@ export class ArbitrationPilotMachine {
         formationAttempts: this.state.seatingRetryCount + 1,
       });
       if (extra.outcome === 'retryable_outage') {
-        this.state.hadDirectoryOrRandomnessOutageInCycle = true;
+        this.recordInfrastructureIncident(extra.reason, seatSlotIndex, now);
         return { ok: false, reason: `retryable_outage:${extra.reason}` };
       }
       if (extra.outcome === 'confirmed_shortage') {
-        this.state.hadDirectoryOrRandomnessOutageInCycle = false;
+        this.resolveOpenInfrastructureIncidents('replacement_lookup_confirmed_empty', now);
         return { ok: false, reason: 'pool_exhausted', shortageRecord: extra.shortageRecord };
       }
       if (this.deps.notificationFailure?.() === true) {
         this.recordFailedInvitationDelivery(seatSlotIndex, 'reserve', now);
         return { ok: false, reason: 'retryable_outage:notification_failure' };
       }
-      this.state.hadDirectoryOrRandomnessOutageInCycle = false;
+      this.resolveOpenInfrastructureIncidents('replacement_lookup_succeeded', now);
       const effectiveFormationDeadlineMs = recoveringFromOutage
         ? Math.max(
             this.state.formationDeadlineMs ?? now,
@@ -2954,18 +3404,18 @@ export class ArbitrationPilotMachine {
       formationAttempts: this.state.replacementRetryCount + 1,
     });
     if (rep.outcome === 'retryable_outage') {
-      this.state.hadDirectoryOrRandomnessOutageInCycle = true;
+      this.recordInfrastructureIncident(rep.reason, seatSlotIndex, now);
       return { ok: false, reason: `retryable_outage:${rep.reason}` };
     }
     if (rep.outcome === 'confirmed_shortage') {
-      this.state.hadDirectoryOrRandomnessOutageInCycle = false;
+      this.resolveOpenInfrastructureIncidents('replacement_lookup_confirmed_empty', now);
       return { ok: false, reason: 'pool_exhausted', shortageRecord: rep.shortageRecord };
     }
     if (this.deps.notificationFailure?.() === true) {
       this.recordFailedInvitationDelivery(seatSlotIndex, 'replacement', now);
       return { ok: false, reason: 'retryable_outage:notification_failure' };
     }
-    this.state.hadDirectoryOrRandomnessOutageInCycle = false;
+    this.resolveOpenInfrastructureIncidents('replacement_lookup_succeeded', now);
     this.issueInvitation({
       seatSlotIndex,
       candidate: rep.replacement,
@@ -2982,6 +3432,16 @@ export class ArbitrationPilotMachine {
     now: number,
     exhaustedShortageRecord?: ShortageRecord,
   ): ActionResult {
+    // Slice 7.3 Invariants 1 & 2: Re-verify authoritative settlement boundary right before locking Safe fallback!
+    const preCommit = this.observeAuthoritativeBoundary(now);
+    if (preCommit.outcome !== 'verified_unresolved') {
+      return {
+        ok: false,
+        reason: preCommit.reason,
+        ...(preCommit.outcome === 'settled' ? { txId: preCommit.txId } : {}),
+      };
+    }
+
     const s = this.state.snapshot;
     const targetCountry = s.workPlace.kind === 'onsite' ? s.workPlace.jobCountry : s.workPlace.hirerCountry;
     const requiredLanguage = s.workPlace.caseLanguage;
@@ -2990,10 +3450,12 @@ export class ArbitrationPilotMachine {
     const hasUnremediatedDeliveryFailure =
       this.state.unremediatedOutageSlots.length > 0 ||
       this.state.invitationHistory.some((h) => h.deliveryStatus !== 'delivered' && !h.remediatedByInviteId);
+    const hasOpenIncident = this.state.openInfrastructureIncidentIds.length > 0;
     const notificationsHealthy = currentNotificationsHealthy && !hasUnremediatedDeliveryFailure;
-    const directoryHealthy = !this.state.hadDirectoryOrRandomnessOutageInCycle;
-    const randomnessHealthy = !(this.deps.randomnessUnavailable?.() ?? false) && !this.state.hadDirectoryOrRandomnessOutageInCycle;
-    const observationsComplete = !this.state.hadDirectoryOrRandomnessOutageInCycle;
+    const directoryHealthy = !this.state.hadDirectoryOrRandomnessOutageInCycle && !hasOpenIncident;
+    const randomnessHealthy =
+      !(this.deps.randomnessUnavailable?.() ?? false) && !this.state.hadDirectoryOrRandomnessOutageInCycle && !hasOpenIncident;
+    const observationsComplete = !this.state.hadDirectoryOrRandomnessOutageInCycle && !hasOpenIncident;
 
     const record: ShortageRecord = {
       policyVersion: s.policyVersion,
@@ -3003,17 +3465,20 @@ export class ArbitrationPilotMachine {
       requiredMinimumCandidates:
         reason === 'exhausted_eligible_replacements' ? 1 : MIN_INITIAL_DRAW_CANDIDATES,
       stageAggregateCounts:
-        reason === 'exhausted_eligible_replacements'
-          ? (exhaustedShortageRecord?.stageAggregateCounts ?? [{ stageIndex: 0, eligibleCount: 0 }])
+        exhaustedShortageRecord?.stageAggregateCounts ??
+        (reason === 'exhausted_eligible_replacements'
+          ? [{ stageIndex: 0, eligibleCount: 0 }]
           : this.state.formationStageCounts.length > 0
             ? this.state.formationStageCounts
-            : [{ stageIndex: 0, eligibleCount: 0 }],
+            : [{ stageIndex: 0, eligibleCount: 0 }]),
       formationStartedAtMs: this.state.formationStartedAtMs,
       formationDeadlineMs: this.state.formationDeadlineMs,
       formationAttempts: Math.max(1, this.state.seatingRetryCount + this.state.replacementRetryCount + 1),
+      currentGeneration: this.state.currentPanelGeneration,
       missingObservationCount: 0,
       specialistOnlyShortfall: false,
       invitationAttempts: [...this.state.invitationHistory],
+      infrastructureIncidents: [...this.state.infrastructureIncidents],
       serviceHealth: {
         directoryHealthy,
         randomnessHealthy,
@@ -3110,6 +3575,15 @@ export class ArbitrationPilotMachine {
   }
 
   private attemptReplacementForVacantSeats(now: number): ActionResult {
+    // Slice 7.3 Invariants 1 & 2: Never issue replacement invitations or lock Safe fallback while settled/uncertain!
+    const boundary = this.observeAuthoritativeBoundary(now);
+    if (boundary.outcome === 'settled') {
+      return { ok: false, reason: boundary.reason, txId: boundary.txId };
+    }
+    if (boundary.outcome === 'unknown') {
+      return { ok: false, reason: boundary.reason, replacementOutcome: 'retryable_outage' };
+    }
+
     const vacantIndices: number[] = [];
     for (let i = 0; i < this.state.panelSeats.length; i += 1) {
       if (this.state.panelSeats[i]!.seatStatus === 'replacement_pending') {

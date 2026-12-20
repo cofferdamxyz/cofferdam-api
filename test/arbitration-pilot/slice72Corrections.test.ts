@@ -435,7 +435,7 @@ describe('Slice 7.2 — Five remaining arbitration simulation findings', () => {
         });
       }
       expect(r.reconcilePanelInvitations()).toEqual({ ok: false, reason: 'case_already_closed' });
-      expect(r.retryPanelReplacement()).toEqual({ ok: false, reason: 'no_replacement_pending' });
+      expect(r.retryPanelReplacement()).toEqual({ ok: false, reason: 'case_already_closed', txId: winningTxId });
       expect(r.state.status).toBe('settled_by_agreement');
       expect(r.state.verifiedReceiptTxId).toBe(winningTxId);
       expect(r.state.finalLedger).toEqual(finalLedger);

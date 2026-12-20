@@ -271,7 +271,7 @@ describe('Slice 7.1 — Independent review corrections (Important 1–8)', () =>
       expect(r1.reconcileSettlement().ok).toBe(false);
       expect(r1.state.status).toBe('disputed_settlement_uncertain');
       expect(r1.state.pendingReceiptTarget).not.toBeNull();
-      expect(r1.beginAdjudication()).toEqual({ ok: false, reason: 'adjudication_already_started_or_closed' });
+      expect(r1.beginAdjudication()).toEqual({ ok: false, reason: 'settlement_outcome_uncertain:rpc_503' });
 
       // First tx mines at 51h -> authoritative chain reverts agreement_grace_expired (deriving its own T+50h cutoff!)
       const inc = rc1.includeTx(exec.txId!, T0 + 51 * HOUR_MS);

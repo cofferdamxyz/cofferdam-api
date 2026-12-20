@@ -35,10 +35,19 @@ export const PANEL_TIMING_MS = {
   SEAT_VOTE_DEADLINE_MS: 24 * 3_600_000,
 } as const;
 
+export interface CapacityEffectEvent {
+  readonly kind: 'seat_acquired' | 'seat_released' | 'availability_disabled' | 'availability_reenabled';
+  readonly personId: string;
+  readonly escrowId?: string;
+  readonly inviteKey?: string;
+}
+
 /** O4.7 C: Tracks single active accepted case capacity per person & ignored-invite availability disablement. */
 export class ActiveCaseCapacityTracker {
   private readonly activeCaseByPerson = new Map<string, string>();
   private readonly availabilityDisabledPersons = new Set<string>();
+  private readonly appliedIgnoredInviteKeys = new Set<string>();
+  private readonly effectHistory: CapacityEffectEvent[] = [];
 
   hasActiveCase(personId: string): boolean {
     return this.activeCaseByPerson.has(personId);
@@ -53,18 +62,36 @@ export class ActiveCaseCapacityTracker {
     if (existing !== undefined && existing !== escrowId) {
       return false;
     }
+    if (existing === escrowId) {
+      return true; // idempotent
+    }
     this.activeCaseByPerson.set(personId, escrowId);
+    this.effectHistory.push({ kind: 'seat_acquired', personId, escrowId });
     return true;
   }
 
   releaseSeat(personId: string, escrowId: string): void {
     if (this.activeCaseByPerson.get(personId) === escrowId) {
       this.activeCaseByPerson.delete(personId);
+      this.effectHistory.push({ kind: 'seat_released', personId, escrowId });
     }
   }
 
-  disableAvailabilityForIgnoredInvite(personId: string): void {
+  disableAvailabilityForIgnoredInvite(personId: string, inviteKey?: string): boolean {
+    if (inviteKey !== undefined) {
+      const dedupeKey = `${personId}:${inviteKey}`;
+      if (this.appliedIgnoredInviteKeys.has(dedupeKey)) {
+        return false; // idempotent per ignored invitation
+      }
+      this.appliedIgnoredInviteKeys.add(dedupeKey);
+    }
     this.availabilityDisabledPersons.add(personId);
+    this.effectHistory.push({
+      kind: 'availability_disabled',
+      personId,
+      ...(inviteKey !== undefined ? { inviteKey } : {}),
+    });
+    return true;
   }
 
   isAvailabilityDisabled(personId: string): boolean {
@@ -72,7 +99,13 @@ export class ActiveCaseCapacityTracker {
   }
 
   reEnableAvailability(personId: string): void {
-    this.availabilityDisabledPersons.delete(personId);
+    if (this.availabilityDisabledPersons.delete(personId)) {
+      this.effectHistory.push({ kind: 'availability_reenabled', personId });
+    }
+  }
+
+  getEffectHistory(): readonly CapacityEffectEvent[] {
+    return [...this.effectHistory];
   }
 }
 
@@ -333,27 +366,137 @@ export function verifyShortageRecord(
       return { valid: false, reason: 'non_monotonic_stage_counts' };
     }
   }
-  const deliveredById = new Map(
-    record.invitationAttempts.filter((a) => a.deliveryStatus === 'delivered').map((a) => [a.inviteId, a]),
-  );
+  // Slice 7.3 Invariant 3: Independently validate recorded infrastructure incidents (never trust health booleans alone).
+  if (record.infrastructureIncidents !== undefined) {
+    const seenIncidentIds = new Set<string>();
+    for (const incident of record.infrastructureIncidents) {
+      if (!incident.incidentId || seenIncidentIds.has(incident.incidentId)) {
+        return { valid: false, reason: 'duplicate_or_missing_infrastructure_incident_id' };
+      }
+      seenIncidentIds.add(incident.incidentId);
+      if (incident.escrowId !== snapshot.escrowId) {
+        return { valid: false, reason: 'cross_case_infrastructure_incident' };
+      }
+      if (incident.occurredAtMs > record.recordedAtMs) {
+        return { valid: false, reason: 'inconsistent_infrastructure_incident_chronology' };
+      }
+      if (
+        incident.resolvedAtMs === null ||
+        incident.resolvedBy === null ||
+        incident.resolvedBy.trim().length === 0 ||
+        incident.resolvedAtMs < incident.occurredAtMs ||
+        incident.resolvedAtMs > record.recordedAtMs
+      ) {
+        return { valid: false, reason: 'unresolved_infrastructure_outage_cannot_prove_shortage' };
+      }
+    }
+  }
+
+  // Slice 7.3 Invariant 3: Strict per-attempt proof validation (escrow, slot, generation, monotonic order, forward remediation).
+  const seenInviteIds = new Set<string>();
+  const attemptById = new Map<string, (typeof record.invitationAttempts)[number]>();
+  const attemptsBySlotGen = new Map<string, (typeof record.invitationAttempts)[number][]>();
+  let prevAttemptOrder = 0;
+  let prevInvitedAtMs = -Infinity;
+
   for (const inv of record.invitationAttempts) {
-    if (inv.deliveryStatus !== 'delivered') {
+    if (!inv.inviteId || seenInviteIds.has(inv.inviteId)) {
+      return { valid: false, reason: 'duplicate_invitation_attempt_id' };
+    }
+    seenInviteIds.add(inv.inviteId);
+    if (inv.escrowId !== snapshot.escrowId) {
+      return { valid: false, reason: 'missing_or_mismatched_attempt_escrow_id' };
+    }
+    if (
+      typeof inv.seatSlotIndex !== 'number' ||
+      !Number.isInteger(inv.seatSlotIndex) ||
+      inv.seatSlotIndex < 0 ||
+      inv.seatSlotIndex >= REQUIRED_PANEL_SIZE
+    ) {
+      return { valid: false, reason: 'missing_or_invalid_attempt_seat_slot' };
+    }
+    if (typeof inv.generation !== 'number' || !Number.isInteger(inv.generation) || inv.generation < 1) {
+      return { valid: false, reason: 'missing_or_invalid_attempt_generation' };
+    }
+    if ((inv.role === 'primary' || inv.role === 'reserve') && inv.generation !== 1) {
+      return { valid: false, reason: 'inconsistent_attempt_role_generation' };
+    }
+    if (inv.role === 'replacement' && inv.generation < 2) {
+      return { valid: false, reason: 'inconsistent_attempt_role_generation' };
+    }
+    if (typeof inv.attemptOrder !== 'number' || !Number.isInteger(inv.attemptOrder) || inv.attemptOrder < 1) {
+      return { valid: false, reason: 'missing_or_invalid_attempt_order' };
+    }
+    if (inv.attemptOrder <= prevAttemptOrder) {
+      return { valid: false, reason: 'non_monotonic_attempt_order' };
+    }
+    if (inv.invitedAtMs < prevInvitedAtMs || inv.invitedAtMs > record.recordedAtMs || inv.expiresAtMs < inv.invitedAtMs) {
+      return { valid: false, reason: 'inconsistent_invitation_chronology' };
+    }
+    prevAttemptOrder = inv.attemptOrder;
+    prevInvitedAtMs = inv.invitedAtMs;
+    attemptById.set(inv.inviteId, inv);
+
+    const slotGenKey = `${inv.seatSlotIndex}:${inv.generation}`;
+    const list = attemptsBySlotGen.get(slotGenKey) ?? [];
+    list.push(inv);
+    attemptsBySlotGen.set(slotGenKey, list);
+  }
+
+  for (const inv of record.invitationAttempts) {
+    if (inv.deliveryStatus === 'delivered') {
+      if (inv.remediatedByInviteId !== undefined) {
+        return { valid: false, reason: 'delivered_attempt_cannot_carry_remediation_link' };
+      }
+      if (inv.response === 'not_delivered') {
+        return { valid: false, reason: 'delivered_attempt_cannot_be_not_delivered' };
+      }
+      if (inv.response === 'pending') {
+        return { valid: false, reason: 'pending_delivered_invitation_retains_response_opportunity' };
+      }
+    } else {
+      if (inv.response !== 'not_delivered') {
+        return { valid: false, reason: 'failed_delivery_must_be_not_delivered' };
+      }
       if (!inv.remediatedByInviteId) {
         return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };
       }
-      const rem = deliveredById.get(inv.remediatedByInviteId);
-      if (
-        !rem ||
-        (inv.seatSlotIndex !== undefined && rem.seatSlotIndex !== inv.seatSlotIndex) ||
-        (record.reason === 'documented_2h_formation_unsuccessful' &&
-          rem.response !== 'declined' &&
-          rem.response !== 'expired_ignored')
-      ) {
-        return { valid: false, reason: 'notification_failure_cannot_prove_shortage' };
+      if (inv.remediatedByInviteId === inv.inviteId) {
+        return { valid: false, reason: 'cyclic_remediation_reference' };
       }
-    }
-    if (inv.invitedAtMs > record.recordedAtMs) {
-      return { valid: false, reason: 'inconsistent_invitation_chronology' };
+      const rem = attemptById.get(inv.remediatedByInviteId);
+      if (!rem) {
+        return { valid: false, reason: 'missing_remediation_target' };
+      }
+      if (rem.deliveryStatus !== 'delivered') {
+        return { valid: false, reason: 'remediation_target_not_delivered' };
+      }
+      if (rem.escrowId !== inv.escrowId) {
+        return { valid: false, reason: 'cross_case_remediation_reference' };
+      }
+      if (rem.seatSlotIndex !== inv.seatSlotIndex) {
+        return { valid: false, reason: 'cross_slot_remediation_reference' };
+      }
+      if (rem.generation !== inv.generation) {
+        return { valid: false, reason: 'cross_generation_remediation_reference' };
+      }
+      if (rem.attemptOrder! <= inv.attemptOrder! || rem.invitedAtMs < inv.invitedAtMs) {
+        return { valid: false, reason: 'non_forward_remediation_reference' };
+      }
+      if (rem.response !== 'accepted' && rem.response !== 'declined' && rem.response !== 'expired_ignored') {
+        return { valid: false, reason: 'remediation_target_not_resolved' };
+      }
+      // Reject skipped intermediate delivered attempt in the same (slot, generation)
+      const slotGenAttempts = attemptsBySlotGen.get(`${inv.seatSlotIndex}:${inv.generation}`) ?? [];
+      const hasIntermediateDelivery = slotGenAttempts.some(
+        (mid) =>
+          mid.deliveryStatus === 'delivered' &&
+          mid.attemptOrder! > inv.attemptOrder! &&
+          mid.attemptOrder! < rem.attemptOrder!,
+      );
+      if (hasIntermediateDelivery) {
+        return { valid: false, reason: 'skipped_intermediate_delivery_in_remediation' };
+      }
     }
   }
 
@@ -361,6 +504,9 @@ export function verifyShortageRecord(
     record.reason === 'confirmed_nationwide_below_12' ||
     record.reason === 'confirmed_domestic_language_shortage'
   ) {
+    if (record.invitationAttempts.length > 0) {
+      return { valid: false, reason: 'initial_shortage_cannot_include_invitation_attempts' };
+    }
     if (record.requiredMinimumCandidates !== MIN_INITIAL_DRAW_CANDIDATES) {
       return { valid: false, reason: 'invalid_initial_minimum_threshold' };
     }
@@ -381,18 +527,22 @@ export function verifyShortageRecord(
     if (record.formationStartedAtMs === null || record.formationDeadlineMs === null) {
       return { valid: false, reason: 'missing_formation_window_timestamps' };
     }
-    const deliveredAttempts = record.invitationAttempts.filter((a) => a.deliveryStatus === 'delivered');
-    if (deliveredAttempts.length < REQUIRED_PANEL_SIZE) {
+    const finalStageCount = record.stageAggregateCounts[record.stageAggregateCounts.length - 1]!.eligibleCount;
+    if (record.recordedAtMs <= record.formationDeadlineMs && finalStageCount > 0) {
+      return { valid: false, reason: 'formation_window_not_elapsed' };
+    }
+    const gen1Delivered = record.invitationAttempts.filter(
+      (a) => a.generation === 1 && a.deliveryStatus === 'delivered',
+    );
+    const coveredSlots = new Set(gen1Delivered.map((a) => a.seatSlotIndex!));
+    if (coveredSlots.size < REQUIRED_PANEL_SIZE) {
       return { valid: false, reason: 'insufficient_invitation_attempts' };
     }
-    const acceptedCount = deliveredAttempts.filter((a) => a.response === 'accepted').length;
-    if (acceptedCount >= REQUIRED_PANEL_SIZE) {
+    const acceptedSlots = new Set(
+      gen1Delivered.filter((a) => a.response === 'accepted').map((a) => a.seatSlotIndex!),
+    );
+    if (acceptedSlots.size >= REQUIRED_PANEL_SIZE) {
       return { valid: false, reason: 'panel_already_formed' };
-    }
-    const hasPending = deliveredAttempts.some((a) => a.response === 'pending');
-    const twoHoursElapsed = record.recordedAtMs > record.formationDeadlineMs;
-    if (hasPending && !twoHoursElapsed) {
-      return { valid: false, reason: 'formation_still_in_progress' };
     }
     return { valid: true };
   }
