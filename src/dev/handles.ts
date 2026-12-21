@@ -79,7 +79,7 @@ export default {
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
     if (url.origin !== 'http://127.0.0.1:18085' || url.search || request.headers.has('origin')) return new Response(null, { status: 403 });
-    const read = request.method === 'GET' && /^\/v1\/handles\/[a-z0-9-]{1,63}\/available$/.test(url.pathname);
+    const read = request.method === 'GET' && /^\/v1\/handles\/[a-z0-9-]{3,64}\/available$/.test(url.pathname);
     const write = request.method === 'POST' && /^\/v1\/handles\/(mine|hold|claim)$/.test(url.pathname);
     if (!read && !write) return new Response(null, { status: 404 });
     if (!configured(env)) return new Response(null, { status: 503 });

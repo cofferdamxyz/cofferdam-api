@@ -15,6 +15,17 @@ describe('private handle boundary', () => {
     expect((await call('hold')).status).toBe(404);
     expect((await call('sample/available?q=x')).status).toBe(403);
   });
+  it('allows the full label length and refuses unsigned writes before touching storage', async () => {
+    expect((await call('a'.repeat(64) + '/available')).status).toBe(503);
+    expect((await call('a'.repeat(65) + '/available')).status).toBe(404);
+    const env = {
+      ENVIRONMENT: 'development', HANDLE_ANCHOR_ADDRESS: '0xbFc41E4C82A08719c0EE1f89b1358075d31F7993',
+      BASE_SEPOLIA_RPC_URL: 'https://sepolia.base.org', CSA1_V1_ACCEPTED: 'false',
+      HANDLES_DB: {}, HANDLE_REGISTRAR_KEY: 'test', HANDLES_MAP_KEY: 'test',
+      KEY_BUDGET_DO: {}, ACCOUNT_SUCCESSION_DO: {}, POP_REPLAY_DO: {},
+    } as unknown as Env;
+    for (const path of ['mine', 'hold', 'claim']) expect((await call(path, 'POST', env)).status).toBe(401);
+  });
   it('refuses unconfigured and production environments', async () => {
     expect((await call('sample/available')).status).toBe(503);
     expect((await call('claim', 'POST', { ENVIRONMENT: 'production' } as Env)).status).toBe(503);
