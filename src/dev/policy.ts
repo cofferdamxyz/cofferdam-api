@@ -4,7 +4,7 @@ import { concatHex, decodeFunctionData, encodeFunctionData, parseAbi, size, slic
 import { checkUserOperationPolicy, DEFAULT_USER_OP_POLICY, ENTRY_POINT_V09, parseUserOperationBody } from '../services/userOp.js';
 
 export const generation = {
-  id: 'pixel-84532-v1',
+  id: 'dev-84532-v1',
   entryPoint: ENTRY_POINT_V09,
   factory: '0x071216f9D388B8228863af478c5B59AAE06f88Ea',
   paymaster: '0xAfe0b0C71B075244D91aD44e7b94cE2B396FB0E6',
@@ -14,7 +14,7 @@ export const relay = '0x7f15f41989B768e10dAf25A184F99189f6D4cEB5';
 export const factoryAbi = parseAbi(['function deployAccount(address,bytes,(address[],bytes4[],bytes32[],bytes4[],uint256,uint48),bytes32) returns (address)']);
 export const executeAbi = parseAbi(['function execute(address,uint256,bytes)']);
 export const suffix = '0x62635f79696b62766873730b0080218021802180218021802180218021';
-function reject(): never { throw new Error('Not an isolated Pixel genesis'); }
+function reject(): never { throw new Error('Not an isolated Dev genesis'); }
 
 export function parseGenesis(body: unknown) {
   if (!body || typeof body !== 'object' || !('chainId' in body) || body.chainId !== 84532 || 'userOps' in body) reject();

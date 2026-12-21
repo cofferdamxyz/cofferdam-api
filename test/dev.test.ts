@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it, vi } from 'vitest';
 import { concatHex, encodeFunctionData, toHex, zeroAddress, zeroHash, type Address, type Hex } from 'viem';
-import { parseGenesis, generation, factoryAbi, executeAbi, moduleAddress, suffix } from '../src/pixel/policy.js';
+import { parseGenesis, generation, factoryAbi, executeAbi, moduleAddress, suffix } from '../src/dev/policy.js';
 
 function fixture(module: Address = moduleAddress, value = 0n) {
   const config = concatHex([zeroHash, zeroHash]);
@@ -16,7 +16,7 @@ function fixture(module: Address = moduleAddress, value = 0n) {
     paymasterAndData: concatHex([generation.paymaster, gas, gas]), signature: concatHex([zeroHash, '0xab']),
   } };
 }
-describe('Pixel genesis relay admission', () => {
+describe('Dev genesis relay admission', () => {
   it('forwards only a single canonical initialization to the attester', () => {
     expect(parseGenesis(fixture()).assertion).toBe('0xab');
     expect(() => parseGenesis(fixture(zeroAddress))).toThrow();
@@ -37,8 +37,8 @@ describe('Pixel genesis relay admission', () => {
 });
 
 it('reports an unconfigured relay when a binding or signer is missing', async () => {
-  const { default: worker } = await import('../src/pixel/index.js');
-  const env = { PIXEL_ATTESTER: { health: async () => generation.id } } as unknown as Parameters<typeof worker.fetch>[1];
+  const { default: worker } = await import('../src/dev/index.js');
+  const env = { DEV_ATTESTER: { health: async () => generation.id } } as unknown as Parameters<typeof worker.fetch>[1];
   const health = await worker.fetch(new Request('https://local/health'), env);
   expect(health.status).toBe(503);
   expect(await health.json()).toEqual({ generation: generation.id, attester: true, configured: false });
