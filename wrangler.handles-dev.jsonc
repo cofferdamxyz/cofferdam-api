@@ -1,0 +1,90 @@
+{
+  "name": "cofferdam-handles-dev",
+  "main": "src/dev/handles.ts",
+  "compatibility_date": "2026-05-30",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [],
+  "observability": {
+    "enabled": false
+  },
+  "triggers": {
+    "crons": [
+      "* * * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "HANDLES_DB",
+      "database_name": "cofferdam-handles-dev",
+      "database_id": "775d5c92-792b-4dca-8212-4a2bc61cbcbf",
+      "migrations_dir": "migrations/handles"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "class_name": "PopReplayDO",
+        "name": "POP_REPLAY_DO"
+      },
+      {
+        "class_name": "KeyBudgetDO",
+        "name": "KEY_BUDGET_DO"
+      },
+      {
+        "class_name": "AccountSuccessionDO",
+        "name": "ACCOUNT_SUCCESSION_DO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "PopReplayDO",
+        "KeyBudgetDO",
+        "AccountSuccessionDO"
+      ]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "HANDLES_GLOBAL_RL",
+      "namespace_id": "91660",
+      "simple": {
+        "limit": 120,
+        "period": 60
+      }
+    },
+    {
+      "name": "HANDLES_IP_RL",
+      "namespace_id": "91661",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    },
+    {
+      "name": "HANDLES_ACCOUNT_RL",
+      "namespace_id": "91662",
+      "simple": {
+        "limit": 30,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "development",
+    "BASE_SEPOLIA_RPC_URL": "https://sepolia.base.org",
+    "CSA1_V1_ACCEPTED": "false",
+    "HANDLE_ANCHOR_ADDRESS": "0xbFc41E4C82A08719c0EE1f89b1358075d31F7993",
+    "HANDLES_SKIP_UNBUILT_GATES": "device-attestation,install-proof,locator-pin",
+    "HANDLES_RELAY_DELAY_S": "30,120",
+    "HANDLES_DEPLOY_GAP_S": "60",
+    "HANDLES_QUARANTINE_DAYS": "1",
+    "KEY_BUDGETS": "{\"registrar\":{\"hardCalls\":12,\"hardGasWei\":\"80000000000000\"}}"
+  }
+}
