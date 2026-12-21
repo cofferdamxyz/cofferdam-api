@@ -85,3 +85,13 @@ Design documentation lives in the cofferdam workspace repository under `docs/` a
 ## License
 
 Apache License 2.0. Copyright 2026 Cofferdam Inc. See `LICENSE` and `NOTICE`.
+
+### Private development API
+
+The isolated config in `dev/wrangler.jsonc` serves a private service binding.
+It has no routes or preview URLs. Only POST /v1/aa/user-operation for the pinned
+development factory and GET /health are supported. The dev attester checks the
+signed Android assertion before normal EntryPoint simulation. A single Durable
+Object limits admitted sends to three per UTC day, including uncertain sends.
+Only the dedicated relay secret is accepted. No ordinary API bindings are inherited.
+Run `yarn vitest run test/dev.test.ts` before the full suite.
