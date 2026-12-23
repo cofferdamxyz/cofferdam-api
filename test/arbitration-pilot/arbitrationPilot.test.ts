@@ -481,7 +481,7 @@ describe('Slice 6.2 Finding 1 — Panel voting rule (0142 §5 & 0130 rule 4)', (
       expect(machine.state.status).toBe('resolved_panel');
       expect(machine.state.finalLedger?.workerCredit).toBe(0n);
       expect(machine.state.finalLedger?.panelFeeCredit).toBe(15_000_000n);
-      expect(machine.state.finalLedger?.refundToCredit).toBe(510_000_000n); // 500 pay + 10 unused fee
+      expect(machine.state.finalLedger?.refundToCredit).toBe(520_000_000n); // 500 pay + 20 unused fee
       assertConservation(machine.state.snapshot, machine.state.finalLedger!);
     }
 
@@ -979,6 +979,34 @@ describe('Slice 6.2 Finding 4 — Settlement reconciliation before timeout (all 
   });
 });
 
+describe('0149 OneOff standard pricing', () => {
+  for (const [marketCountry, caseLanguage, minimum, minimumFee] of [
+    ['US', 'en', 50_000_000n, 2_000_000n],
+    ['MX', 'es', 30_000_000n, 1_200_000n],
+    ['BR', 'pt', 100_000_000n, 4_000_000n],
+  ] as const) {
+    it(`separates the hiring fee and strict deposit threshold in ${marketCountry}`, () => {
+      const registry = new MutableMarketPolicyRegistry();
+      const quote = (payAmount: bigint) => freezeMarketQuote(registry, {
+        escrowId: `pricing_${marketCountry}_${payAmount}`,
+        marketCountry,
+        payAmount,
+        funderId: 'h1',
+        workerId: 'w1',
+        jobStartTimeMs: T0,
+        workPlace: { kind: 'remote', hirerCountry: marketCountry, caseLanguage },
+      });
+      expect(() => quote(minimum - 1n)).toThrow('below_market_minimum');
+      expect(quote(minimum).protocolFeeFunded).toBe(minimumFee);
+      const line = 6n * minimum;
+      expect(quote(line).expectedTotalFunded).toBe(line + 6n * minimumFee);
+      const higher = quote(line + 1n);
+      expect(higher.disputeDepositFunded).toBe(line * 3n / 100n);
+      expect(higher.expectedTotalFunded).toBe(line + 1n + 6n * minimumFee + line * 3n / 100n);
+    });
+  }
+});
+
 describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
   it('preserves 6x threshold, dual 24h clocks, launch 2-of-3 Safe, own-job exclusion, US remote BR/MX, and on-site BR expansion', () => {
     const registry = new MutableMarketPolicyRegistry();
@@ -1009,7 +1037,7 @@ describe('Preserved Slice 6.1 architecture invariants (0142 & 0130)', () => {
     expect(aboveLine.disputeEligible).toBe(true);
     expect(aboveLine.disputeDepositFunded).toBe(9_000_000n);
     registry.update('US', { policyVersion: 'us-v2', defaultResolverPhase: 'post_launch_panel_with_safe_fallback' });
-    expect(aboveLine.policyVersion).toBe('us-v1-2026-12-18');
+    expect(aboveLine.policyVersion).toBe('us-v2-2026-12-20');
     expect(aboveLine.resolverPhase).toBe('launch_safe_only');
 
     // 2. Own-job exclusion & Launch 2-of-3 Safe
@@ -1626,7 +1654,7 @@ describe('Slice 6.3 Important 3 — Restored 6633fe4 semantic regression coverag
       expect(m.hirerCancelBeforeCheckIn().ok).toBe(true);
       expect(m.state.status).toBe('cancelled_by_hirer');
       expect(m.state.finalLedger?.workerCredit).toBe(50_000_000n); // 10% of 500
-      expect(m.state.finalLedger?.feePayeeCredit).toBe(1_000_000n); // 2% of 50
+      expect(m.state.finalLedger?.feePayeeCredit).toBe(2_000_000n); // 4% of 50
       assertConservation(earlySnap, m.state.finalLedger!);
     }
     {
@@ -1640,7 +1668,7 @@ describe('Slice 6.3 Important 3 — Restored 6633fe4 semantic regression coverag
       });
       expect(m.hirerCancelBeforeCheckIn().ok).toBe(true);
       expect(m.state.finalLedger?.workerCredit).toBe(125_000_000n); // 25% of 500
-      expect(m.state.finalLedger?.feePayeeCredit).toBe(2_500_000n); // 2% of 125
+      expect(m.state.finalLedger?.feePayeeCredit).toBe(5_000_000n); // 4% of 125
       assertConservation(lateSnap, m.state.finalLedger!);
     }
 

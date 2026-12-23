@@ -122,7 +122,7 @@ function make500UsRemoteFixture(
     resolverPhase: options?.resolverPhase ?? 'post_launch_panel_with_safe_fallback',
     workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
   });
-  expect(snap.expectedTotalFunded).toBe(525_000_000n);
+  expect(snap.expectedTotalFunded).toBe(535_000_000n);
   const clock = createFakeClock(T0);
   const chain = new FakeEscrowSettlementChain();
   const thread = new FakeCaseThreadSink(escrowId);
@@ -334,8 +334,8 @@ describe('Slice 7.3 — Unified transition redesign (Groups 1–5 + Event-Order 
         workerShareBps: 7500,
         ledger: {
           workerCredit: 375_000_000n,
-          refundToCredit: 142_500_000n,
-          feePayeeCredit: 7_500_000n,
+          refundToCredit: 145_000_000n,
+          feePayeeCredit: 15_000_000n,
           panelFeeCredit: 0n,
           safeFeeCredit: 0n,
         },

@@ -326,7 +326,7 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
       workKind: 'OneOff',
       funderId: 'funder_1',
       refundToId: 'refund_1',
-      expectedTotal: 525_000_000n,
+      expectedTotal: 535_000_000n,
       offerDeadlineMs: deadline,
       jobStartTimeMs: T0,
       checkInTimeoutMs: 24 * 3_600_000,
@@ -357,7 +357,7 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
       workKind: 'OneOff',
       funderId: 'funder_1',
       refundToId: 'refund_immutable',
-      expectedTotal: 525_000_000n,
+      expectedTotal: 535_000_000n,
       offerDeadlineMs: deadline,
       jobStartTimeMs: T0,
       checkInTimeoutMs: 24 * 3_600_000,
@@ -368,7 +368,7 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
     });
     expect(simExp.reclaim('stranger', deadline + 1).ok).toBe(true);
     expect(simExp.reclaimedTo).toBe('refund_immutable');
-    expect(simExp.reclaimedAmount).toBe(525_000_000n);
+    expect(simExp.reclaimedAmount).toBe(535_000_000n);
     expect(simExp.reclaimedFee).toBe(0n);
     expect(simExp.reclaimedBounty).toBe(0n);
 
@@ -389,6 +389,19 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
     expect(rec.accept('worker_r', deadline - 501).ok).toBe(true);
   });
 
+  it('0150: protected recurring quotes fit the cap with zero deposit, including waiver and negotiation targets', () => {
+    const bounds = (feeBps: number, disputeDeposit = 0n) => validateRecurringEscrowBounds({
+      feeBps, disputeDeposit, windowEndsCount: 2, releaseDelaySec: 432_000,
+      contestWindowSec: 172_800, disputeWindowSec: 7 * 24 * 3600,
+    });
+    // Bound checks only. Subscription, volume and payment-only quotes confer no escrow rate.
+    for (const rate of [0, 100, 125, 150, 175, 200, 500]) {
+      expect(bounds(rate).ok).toBe(true);
+      expect(bounds(rate, 1n).ok).toBe(false);
+    }
+    expect(bounds(501).ok).toBe(false);
+  });
+
   it('P6-A B & P6-B A: enforces CLOSEOUT_WINDOW (0xffff) for-cause only, caps deductions, guarantees full contestWindow, releases undisputed pay independently, and floors fees per component', () => {
     const rec = new RecurringEscrowSimulator({
       funderId: 'funder_1',
@@ -402,12 +415,14 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
       windowEndsMs: [T0 + 10_000, T0 + 20_000],
       window0StartMs: T0,
       held: 500_000_000n,
+      heldApproval: { hirer: true, worker: true },
       closeout: 400_000_000n,
       releaseDelayMs: 5_000,
       contestWindowMs: 3_000, // Custom contest window (no invented 24h constant)
       disputeWindowMs: 7 * 24 * 3_600_000,
     });
 
+    expect(rec.totalFunded).toBe(3_468_000_000n);
     // Rejects CLOSEOUT_WINDOW before for-cause termination
     expect(rec.deduct('witness_1', CLOSEOUT_WINDOW_SENTINEL, 100_000_000n, T0 + 100)).toEqual({
       ok: false,
@@ -449,13 +464,14 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
     // Worker got: 1000 (w0) + 500 (held) + 250 (undisputed closeout) + 50 (resolved closeout) = 1800
     expect(rec.totalWorkerCredited).toBe(1_800_000_000n);
     expect(rec.totalFeeCredited).toBe(36_000_000n);
+    expect(rec.totalRefundToCredited).toBe(1_632_000_000n);
   });
 
-  it('O1 C, O3 B, O4.14-B C & O4.14-C C: enforces unified 2% fee, single 30-day entity waiver, own-job exclusion, immutable bounds, quote lifetime, and Safe policy approval/retirement', () => {
+  it('O1 C, O3 B, O4.14-B C & O4.14-C C: enforces unified 4% fee, single 30-day entity waiver, own-job exclusion, immutable bounds, quote lifetime, and Safe policy approval/retirement', () => {
     const registry = new MutableMarketPolicyRegistry();
     const waivers = new HiringEntityWaiverTracker();
 
-    // 1. Unified 2% fee on direct, matched, and repeat; single 30-day waiver per entity (never removes 3% deposit)
+    // 1. Unified 4% fee on direct, matched, and repeat; single 30-day waiver per entity (never removes 3% deposit)
     const firstDirect = freezeMarketQuote(registry, {
       escrowId: 'esc_o1_1',
       marketCountry: 'US',
@@ -477,7 +493,7 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
     // Slice 7.1 Important 6: Authoritative funding starts the 30-day entity waiver clock
     confirmEscrowFunded(waivers, { snapshot: firstDirect, fundedAtMs: T0 });
 
-    // Same entity, different account, 30d + 1ms later -> waiver expired, pays 2%
+    // Same entity, different account, 30d + 1ms later -> waiver expired, pays 4%
     const afterWaiver = freezeMarketQuote(registry, {
       escrowId: 'esc_o1_2',
       marketCountry: 'US',
@@ -492,8 +508,8 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
       workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
     });
     expect(afterWaiver.waiverApplied).toBe(false);
-    expect(afterWaiver.protocolFeeBps).toBe(200);
-    expect(afterWaiver.protocolFeeFunded).toBe(10_000_000n);
+    expect(afterWaiver.protocolFeeBps).toBe(400);
+    expect(afterWaiver.protocolFeeFunded).toBe(20_000_000n);
 
     // Minimum-fee vs 5% hard cap compatibility check
     expect(checkMinimumFeeCompatibility({ payAmount: 50_000_000n, flatMinimumFee: 1_000_000n }).compatible).toBe(true);
@@ -654,7 +670,7 @@ describe('Slice 7.1 — Assignment lifecycle, economics & immutable bounds (P1�
       workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
       policyApprovalRegistry: safePolicies,
     });
-    expect(funded.protocolFeeBps).toBe(200);
+    expect(funded.protocolFeeBps).toBe(400);
 
     // Retiring policy blocks new escrows but leaves already-funded snapshot untouched
     expect(
@@ -886,8 +902,8 @@ describe('Slice 7.5 — Authoritative clocks, rebuttal, dual waivers & O7 B2 reg
       expect(restored.state.status).toBe('settled_by_agreement');
       expect(restored.state.finalLedger).toEqual({
         workerCredit: 375_000_000n,
-        feePayeeCredit: 7_500_000n,
-        refundToCredit: 142_500_000n,
+        feePayeeCredit: 15_000_000n,
+        refundToCredit: 145_000_000n,
         panelFeeCredit: 0n,
         safeFeeCredit: 0n,
       });
@@ -1210,7 +1226,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
   it('§7.6.4 & O4.9 C [DESIGN PROPOSAL]: verifies all 500 USDC worked examples (mutual 75%, 3-vote 100%, 2-vote 100% + pending liability + restart, rounding dust, GTM Safe, own-funded, timeout)', () => {
     const registry = new MutableMarketPolicyRegistry();
 
-    // Common 500 USDC external job above US 300 USDC (6x) dispute line: 500 pay + 10 fee + 15 deposit = 525 total
+    // Common 500 USDC external job above US 300 USDC (6x) dispute line: 500 pay + 20 fee + 15 deposit = 535 total
     const make500Snap = (
       escrowId: string,
       resolverPhase: 'launch_safe_only' | 'post_launch_panel_with_safe_fallback',
@@ -1229,10 +1245,10 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
         workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
       });
 
-    // 1. Mutual 75% -> worker 375, protocol 7.50, refundTo 142.50, resolver 0
+    // 1. Mutual 75% -> worker 375, protocol 15, refundTo 145, resolver 0
     {
       const snap = make500Snap('esc_500_mutual_75', 'post_launch_panel_with_safe_fallback');
-      expect(snap.expectedTotalFunded).toBe(525_000_000n);
+      expect(snap.expectedTotalFunded).toBe(535_000_000n);
       const clock = createFakeClock(T0);
       const chain = new FakeEscrowSettlementChain();
       const m = new ArbitrationPilotMachine(createPilotCase(snap), {
@@ -1251,8 +1267,8 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
       expect(m.reconcileSettlement().ok).toBe(true);
       expect(m.state.finalLedger).toEqual({
         workerCredit: 375_000_000n,
-        feePayeeCredit: 7_500_000n,
-        refundToCredit: 142_500_000n,
+        feePayeeCredit: 15_000_000n,
+        refundToCredit: 145_000_000n,
         panelFeeCredit: 0n,
         safeFeeCredit: 0n,
       });
@@ -1433,7 +1449,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
       expect(m.reconcileSettlement().ok).toBe(true);
       expect(m.state.finalLedger).toEqual({
         workerCredit: 500_000_000n,
-        feePayeeCredit: 10_000_000n,
+        feePayeeCredit: 20_000_000n,
         refundToCredit: 0n,
         panelFeeCredit: 0n,
         safeFeeCredit: 15_000_000n,
@@ -1449,7 +1465,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
       expect(snap.disputeDepositFunded).toBe(0n);
     }
 
-    // 6. Worker-protective timeout -> 500 worker, 10 fee, 15 deposit returned to refundTo, 0 resolver
+    // 6. Worker-protective timeout -> 500 worker, 20 fee, 15 deposit returned to refundTo, 0 resolver
     {
       const snap = make500Snap('esc_500_timeout', 'post_launch_panel_with_safe_fallback');
       const clock = createFakeClock(T0);
@@ -1465,7 +1481,7 @@ describe('Slice 7.3, 7.4 & §7.6.4 — Reward reconciliation, thread privacy, vo
       expect(m.permissionlessClaimAfterDisputeTimeout().ok).toBe(true);
       expect(m.state.finalLedger).toEqual({
         workerCredit: 500_000_000n,
-        feePayeeCredit: 10_000_000n,
+        feePayeeCredit: 20_000_000n,
         refundToCredit: 15_000_000n,
         panelFeeCredit: 0n,
         safeFeeCredit: 0n,

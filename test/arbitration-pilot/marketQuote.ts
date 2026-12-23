@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Cofferdam Inc.
 // SPDX-License-Identifier: Apache-2.0
 //
-// Plane-owned versioned market policy, quote freeze & immutable bounds (decisions 0142 & 0147).
+// Plane-owned versioned market policy, quote freeze & immutable bounds (decisions 0142, 0147 & 0149).
 // Test-only; zero dollar constants or country tables live in Solidity.
 
 import { keccak256, toBytes, type Hex } from 'viem';
@@ -19,17 +19,18 @@ import {
 } from './types.ts';
 
 const HOUR_MS = 3_600_000;
+export const WORK_WAIVER_DURATION_MS = 30 * 24 * HOUR_MS;
 
 export const SYNTHETIC_MARKET_POLICIES: Readonly<Record<CountryCode, MarketPolicyVersion>> = {
   US: {
-    policyVersion: 'us-v1-2026-12-18',
+    policyVersion: 'us-v2-2026-12-20',
     marketCountry: 'US',
     allowedTokens: ['USDC'],
     token: 'USDC',
     marketMinimumBaseUnits: 50_000_000n, // 50 USDC (6 decimals); 6x line = 300 USDC
     disputeThresholdMultiplier: 6n,
     disputeDepositBps: 300,
-    protocolFeeBps: 200,
+    protocolFeeBps: 400,
     earlyCancelBps: 1000,
     lateCancelBps: 2500,
     checkInTimeoutSec: 24 * 3600,
@@ -40,14 +41,14 @@ export const SYNTHETIC_MARKET_POLICIES: Readonly<Record<CountryCode, MarketPolic
     defaultResolverPhase: 'launch_safe_only',
   },
   MX: {
-    policyVersion: 'mx-v1-2026-12-18',
+    policyVersion: 'mx-v2-2026-12-20',
     marketCountry: 'MX',
     allowedTokens: ['USDC'],
     token: 'USDC',
     marketMinimumBaseUnits: 30_000_000n, // 30 USDC; 6x line = 180 USDC
     disputeThresholdMultiplier: 6n,
     disputeDepositBps: 300,
-    protocolFeeBps: 200,
+    protocolFeeBps: 400,
     earlyCancelBps: 1000,
     lateCancelBps: 2500,
     checkInTimeoutSec: 24 * 3600,
@@ -58,14 +59,14 @@ export const SYNTHETIC_MARKET_POLICIES: Readonly<Record<CountryCode, MarketPolic
     defaultResolverPhase: 'launch_safe_only',
   },
   BR: {
-    policyVersion: 'br-v1-2026-12-18',
+    policyVersion: 'br-v2-2026-12-20',
     marketCountry: 'BR',
     allowedTokens: ['BRS'],
     token: 'BRS',
     marketMinimumBaseUnits: 100_000_000n, // 100 BRS (synthetic 6-dec test units); 6x line = 600 BRS
     disputeThresholdMultiplier: 6n,
     disputeDepositBps: 300,
-    protocolFeeBps: 200,
+    protocolFeeBps: 400,
     earlyCancelBps: 1000,
     lateCancelBps: 2500,
     checkInTimeoutSec: 24 * 3600,
@@ -76,14 +77,14 @@ export const SYNTHETIC_MARKET_POLICIES: Readonly<Record<CountryCode, MarketPolic
     defaultResolverPhase: 'launch_safe_only',
   },
   CA: {
-    policyVersion: 'ca-v1-2026-12-18',
+    policyVersion: 'ca-v2-2026-12-20',
     marketCountry: 'CA',
     allowedTokens: ['USDC'],
     token: 'USDC',
     marketMinimumBaseUnits: 50_000_000n,
     disputeThresholdMultiplier: 6n,
     disputeDepositBps: 300,
-    protocolFeeBps: 200,
+    protocolFeeBps: 400,
     earlyCancelBps: 1000,
     lateCancelBps: 2500,
     checkInTimeoutSec: 24 * 3600,
@@ -94,14 +95,14 @@ export const SYNTHETIC_MARKET_POLICIES: Readonly<Record<CountryCode, MarketPolic
     defaultResolverPhase: 'launch_safe_only',
   },
   AR: {
-    policyVersion: 'ar-v1-2026-12-18',
+    policyVersion: 'ar-v2-2026-12-20',
     marketCountry: 'AR',
     allowedTokens: ['USDC'],
     token: 'USDC',
     marketMinimumBaseUnits: 30_000_000n,
     disputeThresholdMultiplier: 6n,
     disputeDepositBps: 300,
-    protocolFeeBps: 200,
+    protocolFeeBps: 400,
     earlyCancelBps: 1000,
     lateCancelBps: 2500,
     checkInTimeoutSec: 24 * 3600,
@@ -112,14 +113,14 @@ export const SYNTHETIC_MARKET_POLICIES: Readonly<Record<CountryCode, MarketPolic
     defaultResolverPhase: 'launch_safe_only',
   },
   PY: {
-    policyVersion: 'py-v1-2026-12-18',
+    policyVersion: 'py-v2-2026-12-20',
     marketCountry: 'PY',
     allowedTokens: ['USDC'],
     token: 'USDC',
     marketMinimumBaseUnits: 30_000_000n,
     disputeThresholdMultiplier: 6n,
     disputeDepositBps: 300,
-    protocolFeeBps: 200,
+    protocolFeeBps: 400,
     earlyCancelBps: 1000,
     lateCancelBps: 2500,
     checkInTimeoutSec: 24 * 3600,
@@ -194,6 +195,7 @@ export interface QuoteFreezeRequest {
 }
 
 /**
+ * Legacy clock-only fixture. See introductoryAllowance.ts for the 0153 monetary model.
  * O1 C: Tracks the single 30-day protocol-fee waiver per eligible hiring entity, starting
  * ONCE on its first authoritative funded Work escrow of either kind (`OneOff` or `Recurring`).
  * Quote previews, rejected quotes, expired quotes, and abandoned quotes NEVER start this clock.
@@ -202,7 +204,7 @@ export interface QuoteFreezeRequest {
 export class HiringEntityWaiverTracker {
   private readonly firstFundedAtMsByEntity = new Map<string, number>();
   private readonly fundedEscrowIds = new Set<string>();
-  private readonly waiverDurationMs = 30 * 24 * 3_600_000;
+  private readonly waiverDurationMs = WORK_WAIVER_DURATION_MS;
 
   /** Pure read-only check used during quote preview/issuance (NEVER mutates state). */
   isWaiverActive(entityId: string, atMs: number): boolean {
@@ -430,7 +432,7 @@ export function validateRecurringEscrowBounds(input: {
 
 /**
  * Computes and freezes a signed quote snapshot at funding (decisions 0142 §§1–2 & 0147 O1/O2/O3/O4.14-B/C).
- * - External consumer OneOff: 2% hirer-side (direct, matched, or repeat), single 30-day entity waiver
+ * - External consumer OneOff: 4% hirer-side (direct, matched, or repeat), single 30-day entity waiver
  *   (never waives dispute deposit).
  * - At or below `6 * marketMinimum`: `disputeEligible = false`, `disputeDepositFunded = 0n`.
  * - Strictly above `6 * marketMinimum`: `disputeEligible = true`, `disputeDepositFunded = floor(pay * 3%)`.

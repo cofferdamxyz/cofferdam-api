@@ -15,7 +15,7 @@ export type WorkerShareBps = 0 | 2500 | 5000 | 7500 | 10000;
 
 export const ALLOWED_WORKER_SHARES_BPS: readonly WorkerShareBps[] = [0, 2500, 5000, 7500, 10000];
 
-/** O1 C hiring channel classification (all pay 2% hirer-side; direct keeps its classification & exclusions). */
+/** O1 C hiring channel classification (all pay 4% hirer-side; direct keeps its classification & exclusions). */
 export type HiringChannel = 'direct' | 'matched' | 'repeat';
 
 /** O4.14-B C immutable consumer OneOff contract bounds (Solidity guardrails, never dollar minima). */

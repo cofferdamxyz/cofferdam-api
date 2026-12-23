@@ -403,6 +403,11 @@ export interface RecurringEscrowConfig {
   readonly windowEndsMs: readonly number[];
   readonly window0StartMs: number;
   readonly held: bigint;
+  // Test-only representation of matching schedule approvals, never evidence of live assent.
+  readonly heldApproval?: { readonly worker: boolean; readonly hirer: boolean };
+  readonly employee?: boolean;
+  readonly noticeWindows?: number;
+  readonly workerNoticeWindows?: number;
   readonly closeout: bigint;
   readonly releaseDelayMs: number;
   readonly contestWindowMs: number;
@@ -447,7 +452,9 @@ export class RecurringEscrowSimulator {
   public totalWorkerCredited = 0n;
   public totalFeeCredited = 0n;
   public totalRefundToCredited = 0n;
+  public heldBalance = 0n;
   public heldReleased = false;
+  private endedByWorker = false;
 
   constructor(config: RecurringEscrowConfig) {
     if (config.windowEndsMs.length === 0) {
@@ -456,7 +463,18 @@ export class RecurringEscrowSimulator {
     if (config.windowEndsMs.length >= CLOSEOUT_WINDOW_SENTINEL) {
       throw new Error('Ordinary window indices must stay below CLOSEOUT_WINDOW (0xffff)');
     }
-    this.config = config;
+    if (config.held < 0n || config.windowPay < 0n || config.closeout < 0n ||
+        !Number.isInteger(config.feeBps) || config.feeBps < 0 || config.feeBps > 500) {
+      throw new Error('invalid_recurring_amount_or_fee');
+    }
+    if (config.held > 0n && (config.employee || !config.heldApproval?.worker || !config.heldApproval.hirer)) {
+      throw new Error('held_pay_not_authorized');
+    }
+    const notice = config.noticeWindows ?? 0;
+    const workerNotice = config.workerNoticeWindows ?? 0;
+    if (!Number.isInteger(notice) || !Number.isInteger(workerNotice) || workerNotice < 0 ||
+        workerNotice > notice || notice >= config.windowEndsMs.length) throw new Error('invalid_notice');
+    this.config = Object.freeze({ ...config, windowEndsMs: Object.freeze([...config.windowEndsMs]) });
     this.effectiveEndWindow = config.windowEndsMs.length - 1;
     this.windows = config.windowEndsMs.map((_, idx) => ({
       windowIndex: idx,
@@ -487,9 +505,25 @@ export class RecurringEscrowSimulator {
     const heldFee = floorBps(config.held, config.feeBps);
     const closeoutFee = floorBps(config.closeout, config.feeBps);
     this.totalFunded =
-      BigInt(config.windowEndsMs.length) * (config.windowPay + perWindowFee) +
-      (config.held + heldFee) +
+      BigInt(config.windowEndsMs.length) * (config.windowPay + perWindowFee + config.held + heldFee) +
       (config.closeout + closeoutFee);
+  }
+
+  private effectiveEnd(nowMs: number, notice: number): number {
+    const active = this.config.windowEndsMs.findIndex(end => nowMs < end);
+    const current = nowMs < this.config.window0StartMs ? -1 : active;
+    return Math.min(current + notice, this.windows.length - 1);
+  }
+
+  endByWorker(callerId: string, nowMs: number) {
+    if (callerId !== this.config.workerId) return { ok: false, reason: 'only_worker_can_end' };
+    if (this.closed || this.terminated || nowMs >= this.config.windowEndsMs.at(-1)!) {
+      return { ok: false, reason: 'term_ended' };
+    }
+    this.effectiveEndWindow = this.effectiveEnd(nowMs, this.config.workerNoticeWindows ?? 0);
+    this.endedByWorker = true;
+    this.terminated = true;
+    return { ok: true };
   }
 
   /**
@@ -512,14 +546,9 @@ export class RecurringEscrowSimulator {
     if (deductionPeriodMs < 0) {
       return { ok: false, reason: 'invalid_deduction_period' };
     }
+    if (nowMs >= this.config.windowEndsMs.at(-1)!) return { ok: false, reason: 'term_ended' };
     this.terminated = true;
-    // Mark started windows up to now as active; unstarted future windows are cut off
-    let lastStarted = -1;
-    for (let i = 0; i < this.config.windowEndsMs.length; i += 1) {
-      const wStart = i === 0 ? this.config.window0StartMs : this.config.windowEndsMs[i - 1]!;
-      if (nowMs >= wStart) lastStarted = i;
-    }
-    this.effectiveEndWindow = lastStarted;
+    this.effectiveEndWindow = this.effectiveEnd(nowMs, this.config.noticeWindows ?? 0);
 
     if (forCause) {
       const deductionDeadlineMs = nowMs + deductionPeriodMs;
@@ -574,8 +603,11 @@ export class RecurringEscrowSimulator {
       return { ok: false, reason: 'invalid_window_index' };
     }
     if (w.settled) return { ok: false, reason: 'window_already_settled' };
-    if (w.deducted + amount > this.config.windowPay) {
-      return { ok: false, reason: 'deduction_exceeds_window_pay' };
+    const start = window === 0 ? this.config.window0StartMs : this.config.windowEndsMs[window - 1]!;
+    const cutoff = this.config.windowEndsMs[window]! + this.config.releaseDelayMs - this.config.contestWindowMs;
+    if (nowMs < start || nowMs >= cutoff) return { ok: false, reason: 'outside_deduction_period' };
+    if (w.deducted + amount > this.config.windowPay + this.config.held) {
+      return { ok: false, reason: 'deduction_exceeds_pay_and_held' };
     }
     w.deducted += amount;
     return { ok: true };
@@ -633,8 +665,12 @@ export class RecurringEscrowSimulator {
     const releaseAt = this.config.windowEndsMs[window]! + this.config.releaseDelayMs;
     if (nowMs <= releaseAt) return { ok: false, reason: 'window_release_delay_not_elapsed' };
 
-    const workerCredit = this.config.windowPay - w.deducted;
-    const feeCredit = floorBps(workerCredit, this.config.feeBps);
+    if (window > 0 && !this.windows[window - 1]!.settled) return { ok: false, reason: 'out_of_order' };
+    const payDeducted = w.deducted > this.config.windowPay ? this.config.windowPay : w.deducted;
+    const workerCredit = this.config.windowPay - payDeducted;
+    const heldCredit = this.config.held - (w.deducted - payDeducted);
+    this.heldBalance += heldCredit;
+    const feeCredit = floorBps(workerCredit, this.config.feeBps) + floorBps(heldCredit, this.config.feeBps);
     w.workerPaid += workerCredit;
     w.feePaid += feeCredit;
     this.totalWorkerCredited += workerCredit;
@@ -648,11 +684,28 @@ export class RecurringEscrowSimulator {
   /** Releases undisputed held earnings independently even while CLOSEOUT_WINDOW is contested. */
   releaseUndisputedHeld(): { readonly ok: boolean; readonly reason?: string } {
     if (this.heldReleased) return { ok: false, reason: 'held_already_released' };
-    const fee = floorBps(this.config.held, this.config.feeBps);
-    this.totalWorkerCredited += this.config.held;
-    this.totalFeeCredited += fee;
+    if (this.effectiveEndWindow < 0 || !this.windows[this.effectiveEndWindow]!.settled) {
+      return { ok: false, reason: 'eligible_windows_not_settled' };
+    }
+    this.totalWorkerCredited += this.heldBalance;
+    this.heldBalance = 0n;
     this.heldReleased = true;
     return { ok: true };
+  }
+
+  // Restore held first so the remaining deduction still consumes ordinary pay first.
+  private restoreAward(w: RecurringWindowState, amount: bigint) {
+    const heldCut = w.deducted > this.config.windowPay ? w.deducted - this.config.windowPay : 0n;
+    const held = amount < heldCut ? amount : heldCut;
+    const ordinary = amount - held;
+    const fee = floorBps(ordinary, this.config.feeBps) + floorBps(held, this.config.feeBps);
+    const available = this.heldReleased ? amount : ordinary;
+    if (!this.heldReleased) this.heldBalance += held;
+    w.workerPaid += available;
+    w.feePaid += fee;
+    this.totalWorkerCredited += available;
+    this.totalFeeCredited += fee;
+    w.resolved = true;
   }
 
   resolve(
@@ -693,12 +746,7 @@ export class RecurringEscrowSimulator {
     if (workerShare < 0n || workerShare > w.deducted) {
       return { ok: false, reason: 'worker_share_exceeds_contested_deduction' };
     }
-    const feeCredit = floorBps(workerShare, this.config.feeBps);
-    w.workerPaid += workerShare;
-    w.feePaid += feeCredit;
-    this.totalWorkerCredited += workerShare;
-    this.totalFeeCredited += feeCredit;
-    w.resolved = true;
+    this.restoreAward(w, workerShare);
     return { ok: true };
   }
 
@@ -728,12 +776,7 @@ export class RecurringEscrowSimulator {
       return { ok: false, reason: 'dispute_window_still_open' };
     }
     const workerShare = w.deducted;
-    const feeCredit = floorBps(workerShare, this.config.feeBps);
-    w.workerPaid += workerShare;
-    w.feePaid += feeCredit;
-    this.totalWorkerCredited += workerShare;
-    this.totalFeeCredited += feeCredit;
-    w.resolved = true;
+    this.restoreAward(w, workerShare);
     return { ok: true };
   }
 
@@ -749,11 +792,11 @@ export class RecurringEscrowSimulator {
     if (this.closeoutState.active && (!this.closeoutState.settled || !this.closeoutState.resolved)) {
       return { ok: false, reason: 'closeout_unresolved' };
     }
-    if (!this.heldReleased) {
+    if (!this.heldReleased && this.effectiveEndWindow >= 0) {
       this.releaseUndisputedHeld();
     }
-    // Without-cause termination or normal completion pays closeout in full if not already settled as for-cause
-    if (!this.closeoutState.active && this.config.closeout > 0n) {
+    // Only funder termination makes the reserved closeout due.
+    if (this.terminated && !this.endedByWorker && !this.closeoutState.active && this.config.closeout > 0n) {
       const fee = floorBps(this.config.closeout, this.config.feeBps);
       this.totalWorkerCredited += this.config.closeout;
       this.totalFeeCredited += fee;

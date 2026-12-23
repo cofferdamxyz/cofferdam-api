@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Slice 7.1 regression & hardening suite covering all 8 Important findings from independent review.
-// Fixture baseline: 500 USDC US remote OneOff (525 USDC total funded, no waiver, 12 candidates, fake clock).
+// Fixture baseline: 500 USDC US remote OneOff (535 USDC total funded, no waiver, 12 candidates, fake clock).
 // Exercises normal API entry points, exact boundaries (-1ms / exact / +1ms), external winners, and JSON restarts.
 // Self-contained, synthetic, offline. Zero private workspace imports. VERDICT: BLOCK DEPLOY.
 
@@ -122,7 +122,7 @@ function make500UsRemoteFixture(
     resolverPhase: options?.resolverPhase ?? 'post_launch_panel_with_safe_fallback',
     workPlace: options?.workPlace ?? { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
   });
-  expect(snap.expectedTotalFunded).toBe(525_000_000n);
+  expect(snap.expectedTotalFunded).toBe(535_000_000n);
   const clock = createFakeClock(T0);
   const chain = new FakeEscrowSettlementChain();
   const thread = new FakeCaseThreadSink(escrowId);
@@ -411,7 +411,7 @@ describe('Slice 7.1 — Independent review corrections (Important 1–8)', () =>
       expect(machine.state.status).toBe('settled_by_agreement');
       expect(machine.state.verifiedWorkerShareBps).toBe(2500);
       expect(machine.state.finalLedger?.workerCredit).toBe(125_000_000n);
-      expect(machine.state.finalLedger?.feePayeeCredit).toBe(2_500_000n);
+      expect(machine.state.finalLedger?.feePayeeCredit).toBe(5_000_000n);
       expect(machine.state.finalLedger?.panelFeeCredit).toBe(0n);
       assertConservation(snap, machine.state.finalLedger!);
     }
@@ -816,7 +816,7 @@ describe('Slice 7.1 — Independent review corrections (Important 1–8)', () =>
       expect(r.state.status).toBe('resolved_panel');
       expect(r.state.verifiedWorkerShareBps).toBe(10000); // Dissenting 3rd vote never altered decision!
       expect(r.state.finalLedger?.workerCredit).toBe(500_000_000n);
-      expect(r.state.finalLedger?.feePayeeCredit).toBe(10_000_000n);
+      expect(r.state.finalLedger?.feePayeeCredit).toBe(20_000_000n);
       expect(r.finalizePanelSeatRewards().ok).toBe(true);
       expect(r.state.resolverRewardLedger?.paidToArbiters).toBe(15_000_000n); // 3 x 5 USDC
       expect(r.state.resolverRewardLedger?.unearnedReturnedToRefundTo).toBe(0n);
@@ -944,7 +944,7 @@ describe('Slice 7.1 — Independent review corrections (Important 1–8)', () =>
     expect(funded).toEqual({ ok: true, waiverApplied: true });
     expect(waivers.getFirstFundedAtMs('entity_71')).toBe(day31);
 
-    // Exact day31 + 30d still waived; day31 + 30d + 1ms pays 2% (across accounts & kinds)
+    // Exact day31 + 30d still waived; day31 + 30d + 1ms pays 4% (across accounts & kinds)
     const atEnd = freezeMarketQuote(registry, {
       escrowId: 'esc_q_at_30d',
       marketCountry: 'US',
@@ -972,8 +972,8 @@ describe('Slice 7.1 — Independent review corrections (Important 1–8)', () =>
       workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
     });
     expect(pastEnd.waiverApplied).toBe(false);
-    expect(pastEnd.protocolFeeBps).toBe(200);
-    expect(pastEnd.protocolFeeFunded).toBe(10_000_000n);
+    expect(pastEnd.protocolFeeBps).toBe(400);
+    expect(pastEnd.protocolFeeFunded).toBe(20_000_000n);
   });
 
   it('Important 7 (P1): enforces full PhaseConfirmationRecord validation in active witnessCheckIn & witnessCheckOut for remote and on-site lifecycles, rejecting zero/raw/reused/wrong-phase/AI/linked-phone records', () => {

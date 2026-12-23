@@ -119,7 +119,7 @@ function makeFixture(
     resolverPhase: options?.resolverPhase ?? 'post_launch_panel_with_safe_fallback',
     workPlace: { kind: 'remote', hirerCountry: 'US', caseLanguage: 'en' },
   });
-  expect(snap.expectedTotalFunded).toBe(525_000_000n);
+  expect(snap.expectedTotalFunded).toBe(535_000_000n);
   const clock = createFakeClock(T0);
   const chain = new FakeEscrowSettlementChain();
   const thread = new FakeCaseThreadSink(escrowId);

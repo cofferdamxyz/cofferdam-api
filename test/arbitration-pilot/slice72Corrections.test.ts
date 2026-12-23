@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 // Slice 7.2 regression suite closing the 5 remaining arbitration simulation findings.
-// Fixture baseline: 500 USDC US remote OneOff (525 USDC total, no waiver, 12 candidates, fake clock).
+// Fixture baseline: 500 USDC US remote OneOff (535 USDC total, no waiver, 12 candidates, fake clock).
 // Exercises direct calls, restored JSON snapshots, monotonic-clock & terminal-state invariants.
 // Self-contained, synthetic, offline. Zero private workspace imports. VERDICT: BLOCK DEPLOY.
 
