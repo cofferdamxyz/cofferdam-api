@@ -674,6 +674,11 @@ describe('my_jobs', () => {
     expect(text).not.toMatch(/no end|ongoing/);
   });
 
+  it('reads a job in BRS at the 18 decimals of Base Sepolia’s token', () => {
+    const terms = JSON.stringify({ task: 'Fix a sink', scope: 'onsite', pay: { amount: (400n * 10n ** 18n).toString(), token: 'BRS' }, start: null });
+    expect(readTerms(terms, 'UTC').pay).toEqual({ amount: '400', token: 'BRS' });
+  });
+
   it('writes a job’s window in words, across midnight, and says when the terms set no end', () => {
     const t = (over: Record<string, unknown>) => terms('A shift', over);
     expect(jobWhen(t({ start: '2026-12-14T09:00:00-03:00', end: '2026-12-14T11:00:00-03:00' }), SAO_PAULO)).toBe('Mon Dec 14, 09:00-11:00');

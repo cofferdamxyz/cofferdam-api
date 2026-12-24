@@ -16,7 +16,7 @@ function draft(input: DraftJobInput) {
     fields: { task: 'Fix sink', when: null, budgetUsd: null, credential: null, language: null, languageCode: null, recurrence: null },
     scope: 'onsite', scopeP: 1, needs: [], certificate: null, language: null,
     intent: { scope: 'onsite', regions: [input.area.region], queryText: words, allOf: [], anyOf: [], mode: 'curated' },
-    missing: ['budget', 'when'], start: null, instantAllowed: true, belowMinimum: false,
+    missing: ['budget', 'when'], start: null, instantAllowed: true, budget: { amount: null, currency: null }, belowMinimum: false,
   }, true));
 }
 

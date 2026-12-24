@@ -17,7 +17,7 @@ function draft(when: string | null, signedIn = true) {
     scope: 'onsite', scopeP: 1, needs: [], certificate: null, language: null,
     intent: { scope: 'onsite', regions: [input.area.region], queryText: words, allOf: [], anyOf: [], mode: 'curated' },
     missing: when ? ['budget'] : ['budget', 'when'],
-    start: readStart(when, input.today, 'en'), instantAllowed: true, belowMinimum: false,
+    start: readStart(when, input.today, 'en'), instantAllowed: true, budget: { amount: null, currency: null }, belowMinimum: false,
   }, signedIn));
 }
 

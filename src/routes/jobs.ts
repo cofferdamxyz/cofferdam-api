@@ -88,6 +88,8 @@ export function planView(plan: HirePlan) {
     missing: plan.missing,
     // The job draft's settings (decision 0065): the start, whether Instant is open, and a budget under the smallest contract.
     start: plan.start,
+    // The pay in the coin the words name; `belowMinimum` and `minimumUsd` are in dollars, for `fields.budgetUsd` alone.
+    budget: plan.budget,
     instantAllowed: plan.instantAllowed,
     belowMinimum: plan.belowMinimum,
     minimumUsd: MIN_BUDGET_USD,
