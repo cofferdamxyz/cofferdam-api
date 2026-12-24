@@ -215,6 +215,8 @@ export interface PersonWords {
   languageSure: boolean;
   /** The coins the app opens a prefill in. */
   coins: readonly AmountCurrency[];
+  /** The region in force on the phone: a bare number's coin, whatever the language; null from an older app. */
+  region?: string | null;
 }
 
 /** Why a field was left empty; never its value. */
@@ -296,7 +298,7 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
     const unit = m.role === 'user' ? IN_COIN.exec(m.text) : null;
     if (unit && !COIN_AFTER.test(unit[1]!)) return drop('foreign_currency');
   }
-  const coin = amountCurrency(text, w.language);
+  const coin = amountCurrency(text, w.language, w.region);
   if (coin === null) return drop(mentionsOtherCurrency(text) ? 'foreign_currency' : 'both_coins');
   // A coin named after the amount: the number belonged to the old one. A bare number has the coin the assistant then
   // told the person, whatever language the turn is in now; a question that names both coins tells none.
@@ -308,7 +310,7 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
   }
   // A bare number while another coin is in play: named by the person before, or in the assistant's last question.
   if (bareNumber) {
-    if (!w.languageSure) return drop('language_unsure');
+    if (!w.languageSure && !w.region) return drop('language_unsure');
     const earlier = w.messages.slice(0, at);
     const lastAssistant = earlier.filter((m) => m.role === 'assistant').at(-1);
     for (const m of [...earlier.filter((x) => x.role === 'user'), ...(lastAssistant ? [lastAssistant] : [])]) {

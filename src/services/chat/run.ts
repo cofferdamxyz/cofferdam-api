@@ -192,6 +192,8 @@ export function parseChatRequest(body: unknown): {
   language: ChatLanguage | null;
   context: string | null;
   coins: AmountCurrency[];
+  /** The region in force on the phone (`BR`, `US`, `MX`), for the coin of a bare amount; null from an older app. */
+  region: string | null;
   zone: string | null;
   locale: string | null;
   agentId: string | null;
@@ -232,6 +234,8 @@ export function parseChatRequest(body: unknown): {
   // every amount as its revolver's coin, so the plane never prefills a BRS amount for it.
   if (b.coins != null && !Array.isArray(b.coins)) throw new ChatRequestError('coins must be a list');
   const coins = (Array.isArray(b.coins) ? b.coins : []).filter((x): x is AmountCurrency => x === 'USDC' || x === 'BRS');
+  if (b.region != null && !(typeof b.region === 'string' && /^[A-Z]{2}$/.test(b.region))) throw new ChatRequestError('region must be a two-letter country code');
+  const region = typeof b.region === 'string' ? b.region : null;
   // The person's zone and locale, for the tool step's "today" and "this week" (workspace decision 0134 rule 5 (b)).
   if (b.zone != null && !isZone(b.zone)) throw new ChatRequestError('zone must be an IANA time zone');
   if (b.locale != null && !(typeof b.locale === 'string' && LOCALE_TAG.test(b.locale))) throw new ChatRequestError('locale must be a BCP 47 tag');
@@ -245,7 +249,7 @@ export function parseChatRequest(body: unknown): {
   const extraAccounts = Array.isArray(b.extraAccounts)
     ? [...new Set(b.extraAccounts.filter((x): x is string => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x)).map((x) => x.toLowerCase()))].slice(0, 32)
     : [];
-  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, zone, locale, agentId, extraAccounts };
+  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, region, zone, locale, agentId, extraAccounts };
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
@@ -503,18 +507,20 @@ const FOREIGN_MARKER = /(€|£|¥|₹|\beuros?\b|\blibras?\b|\bpounds?\b|\bpeso
  *   Portuguese and Spanish) → BRS, in any language;
  * - one for dollars ($, dollars, dólares, USD, USDC) → USDC, in any language;
  * - both, or any other currency (euros, pesos, …) → null, and the amount is dropped;
- * - none: Portuguese → BRS, English and Spanish → USDC ("$" and a bare number
- *   stay dollars in Spanish: each peso would be its own stablecoin, decision
- *   0037 (t)).
+ * - none: the phone's region (the founder, 2026-12-24): BR → BRS, any other →
+ *   USDC, whatever the language. An older app sends no region, and then the
+ *   language stands in for it: Portuguese → BRS, English and Spanish → USDC
+ *   ("$" stays dollars in every region: each peso would be its own
+ *   stablecoin, decision 0037 (t)).
  */
-export function amountCurrency(text: string, language: ChatLanguage): AmountCurrency | null {
+export function amountCurrency(text: string, language: ChatLanguage, region?: string | null): AmountCurrency | null {
   const brs = BRS_MARKER.test(text) || (language !== 'en' && ONE_REAL.test(text));
   // "R$" holds a "$": dollars are read with the reais marks taken out.
   const usd = USD_MARKER.test(text.replace(/\br\s*\$/gi, ' '));
   if (FOREIGN_MARKER.test(text) || (brs && usd)) return null;
   if (brs) return 'BRS';
   if (usd) return 'USDC';
-  return language === 'pt' ? 'BRS' : 'USDC';
+  return (region ? region === 'BR' : language === 'pt') ? 'BRS' : 'USDC';
 }
 
 /**
@@ -834,6 +840,8 @@ export interface RunChatOptions {
    * BRS; an older app, which ignores `currency` and would read the amount in its revolver's coin, gets none.
    */
   coins?: AmountCurrency[];
+  /** The region in force on the phone, which sets a bare amount's coin (`amountCurrency`). */
+  region?: string | null;
   /**
    * The turn's tool results as `structuredContent` (a tool step's seam; none today), asked once an action or an
    * answer has been sent; `chatCards` keeps the card documents among them. A failure drops the cards, never the turn.
@@ -961,7 +969,7 @@ export function runChat(opts: RunChatOptions): ReadableStream<Uint8Array> {
       }
       // The coin is the code's reading, never the model's: an amount whose coin the app has not got is dropped.
       if (fields.amount !== undefined) {
-        const coin = amountCurrency(latest, language);
+        const coin = amountCurrency(latest, language, opts.region);
         if (coin && (coin === 'USDC' || (opts.coins ?? []).includes(coin))) fields.currency = coin;
         else delete fields.amount;
       }

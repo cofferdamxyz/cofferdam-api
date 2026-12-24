@@ -275,7 +275,7 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
   const read = turnLanguage(messages, opts.language ?? opts.fallbackLanguage);
   const language = opts.language ?? read.language;
   const fixed = FIXED_TEXT[language];
-  const words: PersonWords = { messages, language: read.language, languageSure: read.sure, coins: opts.coins ?? [] };
+  const words: PersonWords = { messages, language: read.language, languageSure: read.sure, coins: opts.coins ?? [], region: opts.region };
 
   let route: ChatRoute = 'answer';
   let action: string | null = null;

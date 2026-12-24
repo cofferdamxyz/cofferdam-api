@@ -1059,6 +1059,25 @@ describe('createAuthorityMemo', () => {
 });
 
 describe('amountCurrency (decision 0100 question 7, the founder 2026-11-26)', () => {
+  it('gives a bare number the region\'s coin, whatever the language (the founder, 2026-12-24)', () => {
+    for (const l of ['en', 'pt', 'es'] as const) {
+      expect(amountCurrency('20 @ana', l, 'BR')).toBe('BRS');
+      expect(amountCurrency('20 @ana', l, 'US')).toBe('USDC');
+      expect(amountCurrency('20 @ana', l, 'MX')).toBe('USDC');
+    }
+    expect(amountCurrency('send $20 to ana', 'en', 'BR')).toBe('USDC');
+    expect(amountCurrency('manda 20 reais pra ana', 'pt', 'US')).toBe('BRS');
+    expect(amountCurrency('manda 200 pesos a ana', 'es', 'MX')).toBeNull();
+    expect(amountCurrency('manda 20 pra ana', 'pt', null)).toBe('BRS');
+  });
+
+  it('reads the region from the body', () => {
+    const body = { account: `0x${'1'.repeat(40)}`, messages: [{ role: 'user', text: 'hi' }] };
+    expect(parseChatRequest({ ...body, region: 'BR' }).region).toBe('BR');
+    expect(parseChatRequest(body).region).toBeNull();
+    for (const region of ['br', 'Brazil', 7]) expect(() => parseChatRequest({ ...body, region })).toThrow('region');
+  });
+
   it('reads a bare amount by the message language: Portuguese is reais, English and Spanish dollars', () => {
     expect(amountCurrency('manda 20 pro joao', 'pt')).toBe('BRS');
     expect(amountCurrency('send 20 to ana', 'en')).toBe('USDC');
