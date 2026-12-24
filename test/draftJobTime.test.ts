@@ -96,7 +96,8 @@ describe('draft_job coin', () => {
     expect(draft('us', { amount: 60, currency: 'BRS' })).toMatchObject({ v: 2, read: { budgetUsd: null }, settings: { amount: 60, currency: 'BRS' }, gaps: ['below_minimum'] });
   });
 
-  it('keeps what the hirer set: an amount with no coin is USDC, and a read pay never changes coin', () => {
+  it('keeps what the hirer set: an amount with no coin is in the words’ coin, else USDC, and a read pay never changes coin', () => {
+    expect(draft('us', { amount: 400, currency: 'BRS' }, { amount: 500 }).settings).toMatchObject({ amount: 500, currency: 'BRS' });
     expect(draft('br', { amount: 400, currency: null }, { amount: 80 }).settings).toMatchObject({ amount: 80, currency: 'USDC' });
     expect(draft('br', { amount: 400, currency: null }, { amount: 300, currency: 'BRS' }).settings).toMatchObject({ amount: 300, currency: 'BRS' });
     expect(draft('br', { amount: 400, currency: 'BRS' }, { currency: 'USDC' }).settings).toMatchObject({ amount: null, currency: 'USDC' });
