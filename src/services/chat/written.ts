@@ -56,6 +56,13 @@ function foreignCode(text: string): boolean {
   });
 }
 
+/** Whether an amount is in another country's dollars or carries a foreign code: "CA$400", "400 MXN"; never "PHP developer". */
+export function foreignCoinBeside(text: string): boolean {
+  if (FOREIGN_DOLLAR.test(text)) return true;
+  const beside = blanked(text).matchAll(/(?<![\p{L}\p{N}_])(\p{L}{3,7})\s?(?=\d)|(?<=\d\s?)(\p{L}{3,7})(?![\p{L}\p{N}_])/gu);
+  return [...beside].some((m) => foreignCode(m[1] ?? m[2]!));
+}
+
 /** Whether what follows a number names a currency the chat does not know. */
 function strangeUnit(after: string, coinBefore: boolean): boolean {
   if (/^[\p{L}_]/u.test(after) && !COIN_AFTER.test(after)) return true;

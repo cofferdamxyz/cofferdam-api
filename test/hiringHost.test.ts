@@ -30,7 +30,7 @@ function draft(input: DraftJobInput) {
     scope: 'onsite', scopeP: 1, needs: [], certificate: null, language: null,
     intent: { scope: 'onsite', regions: [input.area.region], queryText: plumber, allOf: [], anyOf: [], mode: 'curated' },
     missing: when ? ['budget'] : ['budget', 'when'],
-    start: readStart(when, input.today, 'en'), instantAllowed: true, belowMinimum: false,
+    start: readStart(when, input.today, 'en'), instantAllowed: true, budget: { amount: null, currency: null }, belowMinimum: false,
   }, true);
   return Promise.resolve(card);
 }

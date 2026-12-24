@@ -22,13 +22,14 @@ import { type JobState, type JobView, type MyJobs } from '@cofferdam/tools/catal
 import { findIdentifier, streetAddress } from '@cofferdam/tools/identifiers';
 import { localStamp, zoneOr, type HirerJobRow, type WorkerOfferRow } from '@cofferdam/tools/time';
 
+import { ESCROW_TOKENS } from '../../services/escrows/create.js';
 import { ACCEPT_WINDOW_MS, CHOSEN_TTL_MS } from '../../services/work/jobRequests.js';
 import type { ToolRunner } from '../types.js';
 import { formatUnits, offerDeadline, personSourcesOf } from './personSources.js';
 import { withPlainZone } from './plainZone.js';
 
-/** The decimals of the tokens a job's terms may name (cofferdam-app `src/lib/work/terms.ts`). */
-const TERMS_DECIMALS: Record<string, number> = { USDC: 6, BRS: 6 };
+/** The decimals of the tokens a job's terms may name, on the chain the escrow route serves (pBRL, Sepolia's BRS, has 18). */
+const TERMS_DECIMALS: Record<string, number> = ESCROW_TOKENS;
 const TITLE_MAX = 120;
 /** How long an awarded job stays in the answer after its work ended (or after the award, when the terms name no end). */
 export const AWARDED_RECENT_MS = 3 * 24 * 60 * 60_000;

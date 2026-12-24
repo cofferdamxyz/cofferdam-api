@@ -60,6 +60,7 @@
  */
 
 import { clefInput, NEED_FLOOR, NEED_OCCUPATION_FLOOR, needQuestions, readNoul, readRequest, requestQuestions, requestState, type NeedCandidate } from './clef.js';
+import { jobBudget, type JobBudget } from './budget.js';
 import { BLOCK_LANGS, scanText, type BlockLang, type BlockRefusal } from './blocks.js';
 import { failureCode, type ExecutorOptions } from './executor.js';
 import { estimatedUsage, usageOrEstimate, withCalls, type WorkCall } from './fields.js';
@@ -162,6 +163,8 @@ export interface HirePlan {
    * cannot be funded below, though it is counted.
    */
   start: JobStart | null;
+  /** The pay with the coin the words name (`budget.ts`); a bare number names none, and the phone gives it its region's. */
+  budget: JobBudget;
   instantAllowed: boolean;
   belowMinimum: boolean;
 }
@@ -354,7 +357,8 @@ async function planWith(deps: PlanDeps, req: HirerRequest, sentence: string, cal
   const said = readStart(fields.when, req.today, req.lang);
   const hours = readLength(fields.when) ?? readLength(req.sentence);
   const start: JobStart | null = hours !== null ? { ...(said ?? { date: null, time: null }), hours } : said;
-  const draft = { start, instantAllowed: !curated, belowMinimum };
+  const budget = jobBudget(req.sentence.normalize('NFC'), req.lang, fields.budgetUsd);
+  const draft = { start, budget, instantAllowed: !curated, belowMinimum };
   return { ok: true, plan: { fields, scope, scopeP: checked.scopeP, needs, certificate, language, intent, missing, ...draft }, calls };
 }
 

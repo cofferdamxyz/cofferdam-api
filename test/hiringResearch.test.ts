@@ -24,7 +24,7 @@ const plan: HirePlan = {
   scope: 'onsite', scopeP: 1,
   fields: { task: 'Fix a leaking kitchen sink', when: 'tomorrow at 9am', budgetUsd: null, credential: null, language: null, languageCode: null, recurrence: null },
   missing: ['budget'], needs: [{ token: 'pos:plumber', label: 'plumber', p: 1 }],
-  certificate: null, language: null, start: { date: '2026-12-19', time: '09:00' }, instantAllowed: true, belowMinimum: false,
+  certificate: null, language: null, start: { date: '2026-12-19', time: '09:00' }, instantAllowed: true, budget: { amount: null, currency: null }, belowMinimum: false,
   intent: { scope: 'onsite', regions: ['us-tx'], queryText: text, allOf: [], anyOf: ['pos:plumber'], mode: 'curated' },
 };
 const card = jobDraftCard({ description: text, area: { region: 'us-tx' } }, text, plan, true);
