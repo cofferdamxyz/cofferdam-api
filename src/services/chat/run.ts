@@ -457,6 +457,9 @@ const ACTION_LABELS: Record<ChatLanguage, Record<string, string>> = {
  */
 export const SHOW_ONLY_ACTIONS: ReadonlySet<string> = new Set<ShowOnlyAction>(['my_schedule', 'find_document', 'filter_activity']);
 
+/** An action's screen as the app names it, in the reply's language. */
+export const actionLabel = (id: string, language: ChatLanguage): string => ACTION_LABELS[language][id] ?? id;
+
 /** The fixed line for an opened action, in the reply's language: coming soon, shown (no confirm), or ready to confirm. */
 export function readyText(id: string, language: ChatLanguage): string {
   const fixed = FIXED_TEXT[language];
