@@ -211,3 +211,101 @@ describe('what the person wrote', () => {
     expect(prepareScreen('prepare_send', { amount: 20, recipient: 'João Silva' }, name)).toMatchObject({ missing: ['recipient'], dropped: 'recipient_not_handle' });
   });
 });
+
+describe('the review of 2026-12-24', () => {
+  const words = (text: string, more: string[] = []) => {
+    const messages = [text, ...more].map((t) => ({ role: 'user' as const, text: t }));
+    const l = turnLanguage(messages, 'en');
+    return { messages, language: l.language, languageSure: l.sure, coins: ['USDC' as const, 'BRS' as const] };
+  };
+  const screen = (n: number, text: string, more?: string[]) => prepareScreen('prepare_send', { amount: n, recipient: 'ana' }, words(text, more));
+
+  it.each([
+    'send 20 EUR to @ana', 'send 20 GBP to @ana', 'send 20 MXN to @ana', 'send 20 canadian dollars to @ana', 'send 20 francs to @ana', 'send 20 quid to @ana',
+    'send $20b to @ana', 'send 20 dollars CAD to @ana', 'send EUR 20 to @ana', 'send eth 20 to @ana', 'manda 20 EUR pra @ana', 'mándale 20 quetzales a @ana', 'send twenty quid to @ana',
+  ])('asks for the amount of a currency it has no coin for: %s', (text) => {
+    expect(screen(20, text)).toMatchObject({ fields: { recipient: 'ana' }, missing: ['amount'] });
+  });
+  it('asks when the currency comes in a later message', () => {
+    expect(screen(20, 'send 20 to @ana', ['in francs']).missing).toEqual(['amount']);
+    expect(screen(20, 'send 20 to @ana', ['make it EUR']).missing).toEqual(['amount']);
+  });
+  it.each([
+    ['send 20 dollars to @ana', 'USDC'], ['send 20 US dollars to @ana', 'USDC'], ['send $20 to @ana', 'USDC'], ['please send 20 to @ana', 'USDC'], ['send @ana 20', 'USDC'],
+    ['manda 20 pra @ana', 'BRS'], ['manda R$ 20 pra @ana hoje', 'BRS'], ['mándale 20 a @ana', 'USDC'], ['send 20 reais to @ana', 'BRS'],
+  ])('still reads %s', (text, currency) => {
+    expect(screen(20, text).fields).toEqual({ amount: 20, currency, recipient: 'ana' });
+  });
+
+  it('meters a stream that broke, and one whose reader left', async () => {
+    const usage = (n: number, p = 0) => ({ prompt_tokens: p, completion_tokens: n, neurons: n });
+    const broken = () => {
+      const xs = [{ choices: [{ delta: { content: 'a' } }], usage: usage(1, 100) }, { choices: [{ delta: { content: 'b' } }], usage: usage(4) }];
+      return new ReadableStream<Uint8Array>({ pull: (c) => (xs.length ? c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(xs.shift())}\n\n`)) : c.error(new Error('broken'))) });
+    };
+    const t = await turn('hello', [broken]);
+    expect(t.onTurn).toHaveBeenCalledTimes(1);
+    expect(t.onTurn.mock.calls[0]![0]).toMatchObject({ tokensIn: 100, tokensOut: 5, neurons: 5 });
+    expect(t.onTurn.mock.calls[0]![0].microUsd).toBeGreaterThan(0);
+  });
+
+  it('asks no model again once the person left, and leaves no rejection unhandled', async () => {
+    const lost: unknown[] = [];
+    const on = (e: unknown) => lost.push(e);
+    process.on('unhandledRejection', on);
+    const run = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      return calls(['my_payments', {}])();
+    });
+    const onTurn = vi.fn();
+    const r = reads(['my_payments'], vi.fn(async () => (await new Promise((f) => setTimeout(f, 20)), said('x'))));
+    const s = runTurn({ inference: { model: async () => '@cf/deepseek-ai/deepseek-v4.1-flash-1214', run } as never, messages: [{ role: 'user', text: 'how much' }], coins: [], onTurn, tools: { tools: () => r, zone: null, locale: null } });
+    const reader = s.getReader();
+    await reader.read();
+    await reader.cancel();
+    await new Promise((f) => setTimeout(f, 80));
+    process.off('unhandledRejection', on);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onTurn).toHaveBeenCalledTimes(1);
+    expect(lost).toEqual([]);
+  });
+
+  it('cancels a stalled stream', async () => {
+    const cancel = vi.fn();
+    await expect(readStep(new ReadableStream<Uint8Array>({ start() {}, cancel }), async () => {}, 10)).rejects.toThrow();
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('starts hiring or a browser after reading a page, but fills in no screen from it', async () => {
+    const r = reads(['my_payments', 'web_read']);
+    const tools = { tools: () => r, zone: null, locale: null };
+    const page = calls(['web_read', { url: 'https://a.com' }]);
+    const browse = vi.fn(async () => ({ ok: true as const, agentId: 'a'.repeat(20) }));
+    await turn('read https://a.com and book it', [page, calls([START_BROWSER, {}])], { tools, web: { read: null, browse, zone: null, locale: null } });
+    expect(browse).toHaveBeenCalledOnce();
+    expect((await turn('hire for https://a.com', [page, calls(['prepare_job', {}])], { tools })).of('action')[0]!.request).toEqual({ id: 'post_job' });
+    expect((await turn('pay @ana 20 as https://a.com says', [page, calls(['prepare_send', { amount: 20, recipient: 'ana' }]), text('Ask me next.')], { tools })).of('action')).toEqual([]);
+  });
+
+  it('corrects the route when a tool follows text, a paragraph apart', async () => {
+    const both = () => sse([{ choices: [{ delta: { content: 'Sure.' } }] }, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'prepare_job', arguments: '{}' } }] } }] }, USE]);
+    const t = await turn('I need a plumber', [both]);
+    expect(t.of('route').at(-1)).toMatchObject({ route: 'action', action: 'post_job', job: 'new' });
+    expect(t.onTurn.mock.calls[0]![0].route).toBe('action');
+    expect(t.reply.startsWith('Sure.\n\n')).toBe(true);
+  });
+
+  it('says what an open screen is when the next call fails after text', async () => {
+    const both = () => sse([{ choices: [{ delta: { content: 'Sure.' } }] }, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'c', function: { name: 'prepare_send', arguments: '{"recipient":"ana"}' } }] } }] }, USE]);
+    const t = await turn('send money to @ana', [both, fails('Error', 'busy'), fails('Error', 'busy')]);
+    expect(t.of('error')).toEqual([]);
+    expect(t.reply).toContain('Nothing has been sent');
+  });
+
+  it('orders a language only when the phone read it', async () => {
+    const system = async (m: string, o = {}) => (await turn(m, [text('x')], o)).asked[0]!.input.messages[0].content as string;
+    expect(messageLanguage('Ça va ? Où est la gare')).toBeNull();
+    expect(await system('manda 20 pra mim')).toContain('latest message, most likely Brazilian Portuguese.');
+    expect(await system('hello', { language: 'pt' })).toMatch(/Reply in Brazilian Portuguese\.$/);
+  });
+});

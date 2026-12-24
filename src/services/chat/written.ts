@@ -17,6 +17,8 @@ export const MAX_AMOUNT = 1_000_000;
 export interface WrittenAmount {
   value: number | null;
   at: number;
+  /** Beside the number is a word or code that is neither coin nor a word an amount goes with: another currency, so far as code can tell. */
+  strange?: boolean;
 }
 
 const L = '\\p{L}';
@@ -25,6 +27,43 @@ const word = (alternatives: string, flags = 'iu') => new RegExp(`^\\s*(?:${alter
 
 const COIN_AFTER = new RegExp(`^\\s*(?:(?:r|us?)?\\$|[€£¥₹]|(?:usdc?|dollars?|d[óo]lar(?:es)?|bucks?|reais|reales|reals?|brs|brl|contos?|euros?|libras?|pounds?|pesos?|yen|rupees?|soles?)(?![${L}\\p{N}]))`, 'iu');
 const COIN_BEFORE = /(?:[€£¥₹$]|(?:^|[^\p{L}])(?:usdc?|brs|brl))\s*$/iu;
+/**
+ * The words that may follow a bare number and say nothing of its currency. An allowlist, so that a currency nobody
+ * listed ("20 quid", "0.5 ETH", "20 canadian dollars") asks the person and never becomes the default coin.
+ */
+const PLAIN_AFTER: ReadonlySet<string> = new Set(
+  ('to for from by on in via with and or of at now today tonight tomorrow please pls plz instead back over through each more only just again asap as thanks if when because so ' +
+    'pra pro pras pros para por pelo pela a ao à aos às e ou de do da em no na com hoje amanhã amanha agora já ja mais só so cada via porque obrigado obrigada valeu aí ai logo ' +
+    'al y o en con hoy mañana manana ahora ya más mas solo sólo porfa gracias porque lo le').split(' '),
+);
+const US_BEFORE_COIN = /^\s*(?:u\.?s\.?|american|americanos?|digital)\s+(?=dollars?|bucks?|d[óo]lar)/iu;
+/** Dollars, or another shared name, of a country. */
+const NATION = /(?<!\p{L})(?:canad|austral|hong|singap|zealand|zeland|zelând|mexic|jamaic|taiwan|namib|fiji|bermud|barbad|bahama|beliz)/iu;
+
+/** Codes that are also words people write; only in capitals inside a mixed-case message do they mean the currency. */
+const CODE_WORDS: ReadonlySet<string> = new Set('all try top cup mad pen gel ron sos mop bob lak ern bam ang sek nad gip'.split(' '));
+const CODES: ReadonlySet<string> = new Set([
+  ...Intl.supportedValuesOf('currency').map((c) => c.toLowerCase()).filter((c) => c !== 'usd' && c !== 'brl'),
+  'eth', 'ether', 'btc', 'bitcoin', 'usdt', 'eurc',
+]);
+
+/** Whether a text writes the code of a currency the chat has no coin for (ISO 4217's codes, and the common tokens'). */
+function foreignCode(text: string): boolean {
+  const mixed = /\p{Ll}/u.test(text);
+  return [...blanked(text).matchAll(/(?<![\p{L}\p{N}_])\p{L}{3,7}(?![\p{L}\p{N}_])/gu)].some(([w]) => {
+    const code = w.toLowerCase();
+    return CODES.has(code) && (!CODE_WORDS.has(code) || (mixed && w === w.toUpperCase()));
+  });
+}
+
+/** Whether what follows a number names a currency the chat does not know. */
+function strangeUnit(after: string, coinBefore: boolean): boolean {
+  if (/^[\p{L}_]/u.test(after) && !COIN_AFTER.test(after)) return true;
+  if (coinBefore || COIN_AFTER.test(after) || US_BEFORE_COIN.test(after)) return false;
+  const next = /^\s+(\p{L}+)/u.exec(after);
+  return next !== null && !PLAIN_AFTER.has(next[1]!.toLowerCase());
+}
+
 /** What a number counts when it is not money. */
 const UNIT_AFTER = word(
   'hours?|hrs?|h|horas?|days?|dias?|días?|weeks?|semanas?|months?|m[eê]s(?:es)?|years?|anos?|años?|minutes?|mins?|minutos?|people|persons?|pessoas?|personas?|times|vezes|veces|am|pm|jobs?|trabalhos?|trabajos?|turnos?|shifts?|km|kg|percent|por\\s+cento|por\\s+ciento',
@@ -132,7 +171,7 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
     if (BOUND_BEFORE.test(before)) value = null;
     // A minus sign is not an amount to send.
     if (/(?:^|[\s(])[-−](?:(?:r|us)?\$\s?)?$/iu.test(before) || /\$\s?[-−]$/u.test(before)) value = null;
-    out.push({ value, at });
+    out.push({ value, at, strange: strangeUnit(after, coin) });
   }
   const tokens = [...t.matchAll(/\p{L}+/gu)].map((m) => ({ w: m[0].toLowerCase(), at: m.index, end: m.index + m[0].length }));
   const known = (w: string) => Object.hasOwn(NUMBER_WORDS[language], w) || NUMBER_PARTS[language].has(w);
@@ -163,7 +202,7 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
       if (COUNTS_AFTER.test(after) || (value === undefined && COUNTS_BEFORE.test(before))) continue;
       if (first.w === 'one' && !ONE_AS_AMOUNT.test(before)) continue;
     }
-    out.push({ value: value ?? null, at: first.at });
+    out.push({ value: value ?? null, at: first.at, strange: strangeUnit(after, false) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -213,14 +252,20 @@ const LANGUAGES: readonly ChatLanguage[] = ['en', 'pt', 'es'];
 function amountsOf(text: string, w: PersonWords): WrittenAmount[] {
   if (w.languageSure) return amountsIn(text, w.language);
   const seen = new Map<number, Set<number | null>>();
+  const strange = new Set<number>();
   for (const l of LANGUAGES) {
-    for (const a of amountsIn(text, l)) seen.set(a.at, (seen.get(a.at) ?? new Set()).add(a.value));
+    for (const a of amountsIn(text, l)) {
+      seen.set(a.at, (seen.get(a.at) ?? new Set()).add(a.value));
+      if (a.strange) strange.add(a.at);
+    }
   }
-  return [...seen].sort((a, b) => a[0] - b[0]).map(([at, v]) => ({ at, value: v.size === 1 ? [...v][0]! : null }));
+  return [...seen].sort((a, b) => a[0] - b[0]).map(([at, v]) => ({ at, value: v.size === 1 ? [...v][0]! : null, strange: strange.has(at) }));
 }
 
 /** A later message that changes the amount without writing one: "double it", "metade disso", "50% of that". */
 const CHANGES_AMOUNT = /(?<!\p{L})(?:double|twice|half|triple|dobro|metade|triplo|doble|mitad|percent|por\s+cento|por\s+ciento)(?!\p{L})|\d\s?%/iu;
+/** A coin named alone, after the amount: "in francs", "em ienes". */
+const IN_COIN = /(?<!\p{L})(?:in|em|en|make\s+it)\s+(\p{L}+)\s*[.!?]*$/iu;
 /** Dollars of another country: `amountCurrency` reads their sign as US dollars. */
 const FOREIGN_DOLLAR = /(?<!\p{L})(?:ca|c|au|a|hk|mx|nz|sg|s)\$/iu;
 
@@ -245,7 +290,12 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
 
   const text = w.messages[at]!.text;
   if (w.messages.slice(at + 1).some((m) => m.role === 'user' && CHANGES_AMOUNT.test(m.text))) return drop('amount_changed');
-  if (w.messages.slice(at).some((m) => m.role === 'user' && FOREIGN_DOLLAR.test(m.text))) return drop('foreign_currency');
+  if (w.messages.slice(at).some((m) => m.role === 'user' && (FOREIGN_DOLLAR.test(m.text) || foreignCode(m.text) || NATION.test(m.text)))) return drop('foreign_currency');
+  if (found.some((a) => a.strange)) return drop('foreign_currency');
+  for (const m of w.messages.slice(at + 1)) {
+    const unit = m.role === 'user' ? IN_COIN.exec(m.text) : null;
+    if (unit && !COIN_AFTER.test(unit[1]!)) return drop('foreign_currency');
+  }
   const coin = amountCurrency(text, w.language);
   if (coin === null) return drop(mentionsOtherCurrency(text) ? 'foreign_currency' : 'both_coins');
   // A coin named after the amount: the number belonged to the old one. A bare number has the coin the assistant then

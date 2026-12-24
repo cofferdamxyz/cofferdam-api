@@ -35,7 +35,10 @@ const WORDS: Readonly<Record<ChatLanguage, ReadonlySet<string>>> = {
   ]),
 };
 
-/** Letters and marks only one of the three writes: Portuguese's tildes over a and o, its ç and circumflexes; Spanish's ñ and opening ¿ ¡. */
+/**
+ * Letters and marks one of the three writes: Portuguese's tildes over a and o, its ç and circumflexes; Spanish's ñ and
+ * opening ¿ ¡. French writes ç and the circumflexes too, so those count only beside a word of the language.
+ */
 const MARKS: Readonly<Record<'pt' | 'es', RegExp>> = { pt: /[ãõçêôâ]/giu, es: /[ñ¿¡]/giu };
 
 const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
@@ -47,7 +50,7 @@ export function messageLanguage(text: string): ChatLanguage | null {
     if (!word) continue;
     for (const lang of ['en', 'pt', 'es'] as const) if (WORDS[lang].has(word)) score[lang]++;
   }
-  score.pt += text.match(MARKS.pt)?.length ?? 0;
+  if (score.pt > 0 || /[ãõ]/iu.test(text)) score.pt += text.match(MARKS.pt)?.length ?? 0;
   score.es += text.match(MARKS.es)?.length ?? 0;
   const ranked = (['en', 'pt', 'es'] as const).map((lang) => [lang, score[lang]] as const).sort((a, b) => b[1] - a[1]);
   const [first, second] = [ranked[0]!, ranked[1]!];
