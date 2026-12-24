@@ -359,6 +359,11 @@ export interface Env {
    * other value, or unset, keeps the chat as it was. No compatibility path for older app builds (question 10).
    */
   CHAT_TOOLS?: string;
+  /**
+   * Exactly `"on"`: one model answers every chat turn and calls the tools itself, with no router (`services/chat/turn.ts`;
+   * the founder, 2026-12-24). Any other value, or unset, routes the turn as before (`runChat`).
+   */
+  CHAT_ONE_MODEL?: string;
   /** The chat's tool step in Thinking (`chat-tool`); unset, DeepSeek V4.1 Flash 1214. */
   CHAT_TOOL_MODEL?: string;
   /** The chat's tool step in Ordinary (`chat-tool`'s `ordinary` variant); unset, Gemma 4 26B. */

@@ -90,6 +90,7 @@ export default defineConfig({
 			CHAT_THINKING_HIGH_FLOOR: bindings.text("0.7"),
 			CHAT_HIRE_FLOOR: bindings.text("0.5"),
 			CHAT_TOOLS: bindings.text("on"),
+			CHAT_ONE_MODEL: bindings.text("on"),
 			COMPUTER_USE: bindings.text("on"),
 			X402_PAYMENTS: bindings.text("off"),
 			WEB_READ: bindings.text("on"),

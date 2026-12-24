@@ -87,6 +87,7 @@ import {
   usageDelta,
   type ChatUsageStore,
 } from '../services/chatUsageStore.js';
+import { runTurn } from '../services/chat/turn.js';
 import { createInference } from '../services/inference/index.js';
 import { chatTools, CHAT_TOOL_NAMES, ORDINARY_TOOL_NAMES } from '../services/chat/tools.js';
 import type { ChatBrowseOutcome, ChatToolStep, ChatWebStep } from '../services/chat/run.js';
@@ -526,7 +527,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     const hiringHeader = c.req.header('x-cofferdam-hiring');
     const hiringOwner = { account, agentId: parsed.agentId, host: 'typed' as const };
     const area = access.deviceBound ? await readHiringArea(c.env, hiringOwner, hiringHeader) : null;
-    const stream = runChat({
+    const stream = (c.env.CHAT_ONE_MODEL === 'on' ? runTurn : runChat)({
       prepareHiring: area && installedHiringPlanner() ? async ({ job, language }) => {
         try {
           const root = (await accountRootOf(c.env, account)).toLowerCase();
