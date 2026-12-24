@@ -277,6 +277,8 @@ export interface AgentTools {
   /** The registry's title for a tool, for the card's asks. */
   titleOf(name: string): string | null;
   call(name: string, args: unknown): Promise<ToolResult>;
+  /** Reads that hold no record of the person's, so the family lock leaves them alone (the chat's prepare tools). */
+  neutral?(name: string): boolean;
   /**
    * Code Mode for `agent-run` (workspace decision 0134 rules 4 and 5a), present only when `CODEMODE` lists the op and
    * the sandbox is bound: the model is then offered `cofferdam_code` alone (with `finish`), never the direct tools.
@@ -643,7 +645,7 @@ export async function runAgent(deps: AgentRunDeps, input: AgentRunInput, acc?: A
       const looping = loop.check(call.name, call.args);
       if (looping) return { call, run: false, reply: looping };
       // The family lock, in the model's order, so a step that mixes the two runs only the first family it named.
-      const fam = locking ? familyOf(call.name, call.name === BROWSE_TOOL ? null : deps.tools.markOf(call.name)) : null;
+      const fam = locking && !deps.tools.neutral?.(call.name) ? familyOf(call.name, call.name === BROWSE_TOOL ? null : deps.tools.markOf(call.name)) : null;
       if (fam && family && fam !== family) {
         tally.refused += 1;
         deps.log({ event: 'agent_tool', tool: deps.tools.markOf(call.name) || call.name === BROWSE_TOOL ? call.name : 'unknown', policy: 'block', outcome: 'family_locked' });

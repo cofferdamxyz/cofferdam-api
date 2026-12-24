@@ -24,7 +24,7 @@ import type { JsonSchema, ToolDescriptor, ToolResult } from '@cofferdam/tools';
 import { violation } from '@cofferdam/tools/schema';
 
 import { InferenceTimeout, OPS } from '../inference/index.js';
-import { JOBS_SCHEDULE_RULE, runAgent, ZONE_RULE, type AgentRunUsage, type AgentTools } from '../agents/run.js';
+import { callMicroUsd, estimateInputTokens, JOBS_SCHEDULE_RULE, runAgent, usageOf, ZONE_RULE, type AgentRunUsage, type AgentTools } from '../agents/run.js';
 import { offersWeb, WEB_RULES } from '../web/contract.js';
 import { turnLanguage } from './language.js';
 import { moneyLine, PREPARE_TOOLS, prepareScreen, type PreparedScreen } from './prepare.js';
@@ -36,6 +36,7 @@ import {
   chatCards,
   chunkText,
   FIXED_TEXT,
+  REASONING_MAX_TOKENS,
   isStrictBlock,
   readyText,
   REPLY_LANGUAGE_NAMES,
@@ -49,8 +50,8 @@ import {
 import { nowLine } from './tools.js';
 import type { PersonWords } from './written.js';
 
-/** The loop's steps (the last answers with the tools off), the turn's tool calls, and the most a step may write. */
-export const TURN_LIMITS = { stepCap: 4, maxCalls: 6, maxTokens: 1_200 } as const;
+/** The loop's steps (the last answers with the tools off), the turn's tool calls, and the most a step may write, its reasoning included. */
+export const TURN_LIMITS = { stepCap: 4, maxCalls: 6, maxTokens: REASONING_MAX_TOKENS } as const;
 
 /** The tool that starts a browsing run of the thread's bot. */
 export const START_BROWSER = 'start_browser';
@@ -118,6 +119,7 @@ export function turnTools(o: TurnToolsOptions): AgentTools & { bad: () => number
   const readNames = new Set(reads.map((t) => t.name));
   let effect: TurnEffect['kind'] | null = null;
   let personal = false;
+  let web = false;
   let bad = 0;
   let read = false;
   return {
@@ -126,17 +128,22 @@ export function turnTools(o: TurnToolsOptions): AgentTools & { bad: () => number
     list: () => [...reads, ...prepares.map(([n, s]) => descriptor(n, s)), ...(o.browse ? [descriptor(START_BROWSER, START_BROWSER_SPEC)] : [])],
     markOf: (name) => (names.has(name) || readNames.has(name) || (o.browse && name === START_BROWSER) ? 'read' : null),
     titleOf: (name) => (names.has(name) ? PREPARE_TOOLS[name]!.title : name === START_BROWSER ? START_BROWSER_SPEC.title : (o.reads?.titleOf(name) ?? null)),
+    // `my_*` and `web_read` still lock each other out; these keep their own rules below.
+    neutral: (name) => names.has(name) || name === START_BROWSER,
     // Nothing is awaited before the turn's one effect is taken, so two calls of one step cannot both have it.
     call: async (name, args) => {
       if (readNames.has(name)) {
         if (effect === 'browse') return refused('This turn started a browser: nothing else runs in it.');
         read = true;
         if (PERSONAL_READS.has(name)) personal = true;
+        if (name === 'web_read') web = true;
         return o.reads!.call(name, args);
       }
       const spec = names.has(name) ? PREPARE_TOOLS[name]! : o.browse && name === START_BROWSER ? START_BROWSER_SPEC : null;
       if (!spec) return refused('This chat was not given that tool.');
       if (effect) return refused('One thing at a time: this turn already prepared a screen or started a browser. Ask the user about the next one.');
+      // A page's words may start a search or a browser, never fill in a screen.
+      if (web && name !== START_BROWSER && name !== 'prepare_job') return refused('This turn read a web page, so it prepares no screen. Answer, and say the user can ask for the screen in their next message.');
       const misfit = violation(spec.inputSchema, args ?? {});
       if (misfit) {
         bad += 1;
@@ -185,22 +192,49 @@ interface ToolCallPart {
   arguments: string;
 }
 
+interface StepUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  neurons?: number;
+}
+
 /**
  * A streamed step as the loop reads one: its text (told to `onText` as it comes), its tool calls put together from their
- * parts, and its use. Workers AI's chunks report parts of the use and its last one the whole call's, so the last with
- * prompt tokens stands. A stream that stalls for `idleMs` fails.
+ * parts, and its use. Workers AI's first chunk reports the prompt, each later one its own part, and the last the whole
+ * call: a report with prompt tokens replaces what came before, any other adds to it. A stream that breaks, stalls for
+ * `idleMs` or loses its reader is cancelled, told to `onBroken` with the use so far, and fails.
  */
-export async function readStep(stream: ReadableStream<Uint8Array>, onText: (delta: string) => Promise<void>, idleMs: number): Promise<Record<string, unknown>> {
-  const chunks = sseJson(stream);
+export async function readStep(
+  stream: ReadableStream<Uint8Array>,
+  onText: (delta: string) => Promise<void>,
+  idleMs: number,
+  onBroken: (usage: StepUsage | undefined, written: number) => void = () => {},
+): Promise<Record<string, unknown>> {
+  const reader = stream.getReader();
+  const chunks = sseJson(
+    new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { value, done } = await reader.read();
+        if (done) controller.close();
+        else controller.enqueue(value);
+      },
+    }),
+  );
   const calls: ToolCallPart[] = [];
   let content = '';
-  let usage: unknown;
+  let usage: StepUsage | undefined;
   try {
     for (;;) {
       const { value, done } = await idleTimeout(chunks.next(), idleMs);
       if (done) break;
-      const c = (value ?? {}) as { usage?: { prompt_tokens?: number }; choices?: { delta?: { tool_calls?: unknown } }[] };
-      if (c.usage && (usage === undefined || (c.usage.prompt_tokens ?? 0) > 0)) usage = c.usage;
+      const c = (value ?? {}) as { usage?: StepUsage; choices?: { delta?: { tool_calls?: unknown } }[] };
+      if (c.usage) {
+        const u = c.usage;
+        usage =
+          usage === undefined || (u.prompt_tokens ?? 0) > 0
+            ? u
+            : { ...usage, completion_tokens: (usage.completion_tokens ?? 0) + (u.completion_tokens ?? 0), neurons: (usage.neurons ?? 0) + (u.neurons ?? 0) };
+      }
       const text = chunkText(c);
       if (text) {
         content += text;
@@ -217,7 +251,8 @@ export async function readStep(stream: ReadableStream<Uint8Array>, onText: (delt
       }
     }
   } catch (err) {
-    void stream.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
+    onBroken(usage, content.length);
     throw err;
   }
   const tool_calls = calls.filter((c) => c?.name).map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } }));
@@ -257,16 +292,32 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
   const docs: Record<string, unknown>[] = [];
   const acc: AgentRunUsage = { model: '', calls: 0, tokensIn: 0, tokensOut: 0, neurons: 0, microUsd: 0 };
 
-  const emit = (ev: ChatEvent) => writer.write(sseEncode(ev));
+  /** The person left: nothing more is asked of a model. */
+  let gone = false;
+  const emit = async (ev: ChatEvent) => {
+    try {
+      await writer.write(sseEncode(ev));
+    } catch (err) {
+      gone = true;
+      throw err;
+    }
+  };
+  /** The route before the first text; again when a tool then makes the turn something else (the app takes the last). */
   const sendRoute = async (r: ChatRoute, a: string | null = null, job?: 'same' | 'new') => {
-    if (routeSent) return;
+    if (routeSent && (r === 'answer' || r === route)) return;
     routeSent = true;
     route = r;
     action = a;
     await emit({ type: 'route', route: r, action: a, confidence: 1, tier, reasoning: 0, ...(tier === 'thinking' && r === 'answer' ? { effort: 'low' as const } : {}), ...(job ? { job } : {}) });
   };
+  /** Set when a new step or the plane's own line follows text: a paragraph apart. */
+  let gap = false;
   const sendText = async (delta: string) => {
     if (!delta) return;
+    if (gap) {
+      gap = false;
+      if (sent) delta = `\n\n${delta.trimStart()}`;
+    }
     await sendRoute('answer');
     firstMs ??= Date.now() - started;
     sent += delta.length;
@@ -313,7 +364,7 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
   (async () => {
     const reads = opts.tools?.tools('thinking') ?? opts.web?.read ?? null;
     const tools = turnTools({
-      reads: reads ? steppedTools(reads, (ev) => void emit(ev)) : null,
+      reads: reads ? steppedTools(reads, (ev) => void emit(ev).catch(() => {})) : null,
       words,
       profile: opts.profile != null,
       browse: opts.web != null,
@@ -329,10 +380,23 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
       ...(reads ? [ZONE_RULE, JOBS_SCHEDULE_RULE] : []),
       ...(offersWeb(offered) ? [WEB_RULES] : []),
       // What the model reads last pulls its language; unsure words name none.
-      opts.language != null || read.sure ? `Reply in ${REPLY_LANGUAGE_NAMES[language]}.` : "Reply in the language of the user's latest message.",
+      // The words are the plane's guess (it knows three languages), so only the phone's own reading is an order.
+      opts.language != null
+        ? `Reply in ${REPLY_LANGUAGE_NAMES[language]}.`
+        : `Reply in the language of the user's latest message${read.sure ? `, most likely ${REPLY_LANGUAGE_NAMES[language]}` : ''}.`,
     ].join('\n');
 
     let steps = 0;
+    /** A call that broke was still billed: the loop counts only the ones that answered. */
+    const countBroken = (input: Record<string, unknown>, usage: StepUsage | undefined, written: number) => {
+      const est = { prompt_tokens: estimateInputTokens(input.messages as never, (input.tools as unknown[]) ?? []), completion_tokens: Math.ceil(written / 4) };
+      const u = usageOf({ usage: usage ?? est });
+      acc.calls += 1;
+      acc.tokensIn += u.in;
+      acc.tokensOut += u.out;
+      acc.neurons = acc.neurons == null || u.neurons == null ? null : acc.neurons + u.neurons;
+      acc.microUsd = (acc.microUsd ?? 0) + callMicroUsd(acc.model, u);
+    };
     const stepping: ChatInference = {
       model: (op, v) => inference.model(op, v),
       run: async (op, input, call) => {
@@ -342,15 +406,17 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
         // Code has the turn's last word: no model is asked, and the loop reads the line as the answer.
         if (turn.line !== null) return { choices: [{ message: { role: 'assistant', content: turn.line } }] };
         const idleMs = OPS['chat-tool'].timeoutMs;
+        gap = true;
         for (;;) {
+          if (gone) throw new Error('the client left');
           const before = sent;
           try {
             const res = await inference.run(op, { ...input, stream: true }, call);
             steps += 1;
-            return res instanceof ReadableStream ? await readStep(res as ReadableStream<Uint8Array>, sendText, idleMs) : res;
+            return res instanceof ReadableStream ? await readStep(res as ReadableStream<Uint8Array>, sendText, idleMs, (u, written) => countBroken(input, u, written)) : res;
           } catch (err) {
             // Tried again once, unless the gateway held the text back or the person already saw some of the answer.
-            if (retried || isStrictBlock(err) || sent > before) throw err;
+            if (retried || isStrictBlock(err) || gone || sent > before) throw err;
             retried = true;
             opts.log?.({ event: 'chat_turn_retry', reason: reasonOf(err) });
           }
@@ -399,7 +465,10 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
         acc,
       );
       // The model's own text went out as it came; what is left is the code's line, or a `finish` line.
-      if (turn.line !== null) await sendText(sent ? `\n\n${turn.line}` : turn.line);
+      if (turn.line !== null) {
+        gap = true;
+        await sendText(turn.line);
+      }
       else if (!sent) await sendText(out.text.trim() || fixed.empty);
       let cards: Record<string, unknown>[] = [];
       try {
@@ -435,13 +504,16 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
         opts.log?.({ event: 'chat_strict_blocked', route });
         await sendRoute('blocked');
         await emit({ type: 'notice', kind: 'strict_blocked' });
-        await emit({ type: 'text', delta: fixed.strictBlocked });
+        gap = true;
+        await sendText(fixed.strictBlocked);
         await emit({ type: 'done' });
       } else {
         opts.log?.({ event: 'chat_turn_failed', route, reason: reasonOf(err) });
         // A screen is already on the person's phone: say what it is rather than fail over it.
-        if (turn.screen && !sent) {
-          await sendText(moneyLine(turn.screen, actionLabel(turn.screen.action, language), language));
+        if (turn.screen && !gone) {
+          const { action: id } = turn.screen;
+          gap = true;
+          await sendText(id === 'send' || id === 'add_money' ? moneyLine(turn.screen, actionLabel(id, language), language) : readyText(id, language));
           await emit({ type: 'done' });
         } else await emit({ type: 'error', message: fixed.unavailable });
       }
