@@ -69,7 +69,7 @@ import { ISO_DAY, readLength, readStart, type JobStart } from './start.js';
 import { MAX_REGIONS, recall, type RecallDeps, type RecallIntent, type RecallOutcome } from './recall.js';
 import { candidatesFor, CLIENT_EMBED_MODELS, embedTexts, requestFallback, snap, type Candidate, type RegistryDeps } from './registry.js';
 
-/** The smallest contract (work-wallet.md, Fees): a $1 fee is 2 % of it. */
+/** US job minimum, independent of the OneOff fee (decision 0149). */
 export const MIN_BUDGET_USD = 50;
 /** Nearest registry tokens Clef is asked about, per kind. */
 export const NEED_CANDIDATES = { pos: 4, skill: 8 } as const;
