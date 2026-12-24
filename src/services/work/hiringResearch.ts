@@ -24,6 +24,8 @@ function validPrice(value: unknown): value is number {
 export function estimateFromGuide(raw: string | undefined, card: JobDraftCard, plan: HirePlan, now: number): Range | null {
   const occupations = plan.needs.filter(need => !need.kept && need.token.startsWith('pos:'));
   if (!raw || raw.length > 64_000 || occupations.length !== 1 || plan.fields.recurrence || card.settings.amount !== null) return null;
+  // The guide's rows are dollars: a draft in reais gets no estimate, never a dollar range read as reais.
+  if (card.settings.currency !== 'USDC') return null;
   try {
     const rows: unknown = JSON.parse(raw);
     if (!Array.isArray(rows)) return null;
