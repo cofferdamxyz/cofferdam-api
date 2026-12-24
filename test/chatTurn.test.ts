@@ -308,4 +308,14 @@ describe('the review of 2026-12-24', () => {
     expect(await system('manda 20 pra mim')).toContain('latest message, most likely Brazilian Portuguese.');
     expect(await system('hello', { language: 'pt' })).toMatch(/Reply in Brazilian Portuguese\.$/);
   });
+
+  it('opens Send in the region\'s coin for a bare number, in any language and when the language is unclear', async () => {
+    const pay = calls(['prepare_send', { amount: 20, recipient: 'ana' }]);
+    const coin = async (m: string, region: string | null) => (await turn(m, [pay], { region })).of('action')[0]!.request;
+    expect(await coin('send 20 to @ana', 'BR')).toMatchObject({ amount: 20, currency: 'BRS' });
+    expect(await coin('manda 20 pra @ana', 'US')).toMatchObject({ amount: 20, currency: 'USDC' });
+    expect(await coin('@ana 20', 'BR')).toMatchObject({ amount: 20, currency: 'BRS' });
+    expect(await coin('send $20 to @ana', 'BR')).toMatchObject({ amount: 20, currency: 'USDC' });
+    expect(await coin('send 20 to @ana', null)).toMatchObject({ amount: 20, currency: 'USDC' });
+  });
 });

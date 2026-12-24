@@ -554,6 +554,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       language: parsed.language,
       context: parsed.context,
       coins: parsed.coins,
+      region: parsed.region,
       tools,
       web,
       brief,
