@@ -39,4 +39,50 @@ describe('jobBudget: the pay and the coin the words name', () => {
       expect(jobBudget(text, 'en', 400), text).toEqual({ amount: null, currency: null });
     }
   });
+
+  it.each([
+    ['Pintor amanhã, pago 800 total, 200 reais adiantado', 'pt'],
+    ['Pintor, 800 líquidos, R$ 200 de sinal', 'pt'],
+    ['Pintor para o apartamento 302, pago em reais', 'pt'],
+    ['Pintor em 2027, pago em reais', 'pt'],
+    ['Pintor dia 15, pago em reais', 'pt'],
+    ['Pintor das 9 às 17, pago em reais', 'pt'],
+    ['Eletricista com NR 10, pago em reais', 'pt'],
+  ] as const)('never takes another number as a pay in reais: %s', (text, language) => {
+    expect(jobBudget(text, language, null)).toEqual({ amount: null, currency: 'BRS' });
+  });
+
+  it.each([
+    ['Pintor dia 15 de janeiro às 9h, R$ 400', 'pt', 400],
+    ['Pintor das 8 às 17, R$ 400', 'pt', 400],
+    ['Dois pintores em março de 2027, 400 reais', 'pt', 400],
+    ['Pintar 120 m² amanhã por R$ 1.500', 'pt', 1500],
+    ['Pintor amanhã, 1.500 reais', 'en', 1500],
+    ['A painter tomorrow, R$1,500', 'pt', 1500],
+    ['Intérprete de Libras amanhã, R$ 400', 'pt', 400],
+  ] as const)('reads the pay beside other numbers: %s', (text, language, amount) => {
+    expect(jobBudget(text, language, null)).toEqual({ amount, currency: 'BRS' });
+  });
+
+  it.each([
+    ['Shoot 3 real estate listings tomorrow, $300', 'en', 300],
+    ['2 real painters, $300', 'en', 300],
+    ['Move a 300 pound piano tomorrow, $200', 'en', 200],
+    ['Movers who can lift 50 pounds, 400 USDC', 'en', 400],
+    ['Draw 3 CAD plans, $400', 'en', 400],
+    ['Intérprete de Libras amanhã, $400', 'pt', 400],
+  ] as const)('keeps a pay in dollars beside a word that looks like another coin: %s', (text, language, amount) => {
+    expect(jobBudget(text, language, amount)).toEqual({ amount, currency: 'USDC' });
+  });
+
+  it.each([
+    ['plumber, 400 Canadian dollars', 'en'],
+    ['encanador, 400 dólares canadenses', 'pt'],
+    ['plumber, $400 CAD', 'en'],
+    ['plumber, $400 canadian', 'en'],
+    ['plumber, 400 CAD or $300', 'en'],
+    ['move a 400 pound piano, $200', 'en'],
+  ] as const)('drops a figure whose own coin is another: %s', (text, language) => {
+    expect(jobBudget(text, language, 400)).toEqual({ amount: null, currency: null });
+  });
 });

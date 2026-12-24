@@ -214,6 +214,25 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
   return out.sort((a, b) => a.at - b.at);
 }
 
+/** The coin written beside the figure at `at` of `amountsIn`; 'other' for another currency, null for a bare figure. */
+export function coinBeside(text: string, at: number, language: ChatLanguage): AmountCurrency | 'other' | null {
+  const t = blanked(text);
+  const before = t.slice(0, at);
+  let after = t.slice(at).replace(/^(?:\d+(?:[.,]\d+)*|\p{L}+)/u, '');
+  after = after.replace(THOUSAND_AFTER, '');
+  const next = /^\s?(\p{L}{3,7})(?![\p{L}\p{N}_])/u.exec(after);
+  if (new RegExp(`${FOREIGN_DOLLAR.source}\\s*$`, 'iu').test(before) || /[€£¥₹]\s*$/u.test(before)) return 'other';
+  if ((next && foreignCode(next[1]!)) || new RegExp(`^\\s*${NATION.source}`, 'iu').test(after)) return 'other';
+  const real = language === 'en' ? 'reals' : 'reals?';
+  const brs = new RegExp(`^\\s*(?:r\\s?\\$|(?:reais|reales|${real}|brs|brl|contos?)(?![${L}\\p{N}]))`, 'iu');
+  if (/(?:(?<!\p{L})r\s*\$|(?<!\p{L})(?:brs|brl))\s*$/iu.test(before) || brs.test(after)) return 'BRS';
+  const usd = new RegExp(`^\\s*(?:(?:us?)?\\$|(?:usdc?|dollars?|d[óo]lar(?:es)?|bucks?)(?![${L}\\p{N}]))`, 'iu');
+  if (usd.test(after) || US_BEFORE_COIN.test(after)) return 'USDC';
+  const unit = new RegExp(`^\\s*real(?![${L}\\p{N}])`, 'iu');
+  if (COIN_AFTER.test(after) && !unit.test(after)) return 'other';
+  return COIN_BEFORE.test(before) ? 'USDC' : null;
+}
+
 /** What the check reads: only the person's own messages supply a value, and only the plane sets the rest. */
 export interface PersonWords {
   messages: readonly ChatMessage[];
@@ -243,12 +262,12 @@ export type DropReason =
   | 'recipient_not_written';
 
 /**
- * Whether a text names its coin, and which: `amountCurrency` falls back on the language when there is no mark, so a
- * text read the same under a dollar language and under Portuguese names one. Null: both coins, or another currency.
+ * Whether a text names its coin, and which: `amountCurrency` falls back on the region when there is no mark, so a text
+ * read the same in a dollar region and in Brazil names one. Null: both coins, or another currency.
  */
 export function namedCoin(text: string, language: ChatLanguage): { named: boolean; coin: AmountCurrency | null } {
-  const dollar = amountCurrency(text, language === 'en' ? 'en' : 'es');
-  const real = amountCurrency(text, 'pt');
+  const dollar = amountCurrency(text, language, 'US');
+  const real = amountCurrency(text, language, 'BR');
   return dollar === real ? { named: true, coin: dollar } : { named: false, coin: null };
 }
 

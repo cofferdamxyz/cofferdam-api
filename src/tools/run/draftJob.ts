@@ -52,10 +52,11 @@ import type { ToolOutcome, ToolRunner } from '../types.js';
 /** The card from the plan, the input's settings first (a refinement keeps what the hirer set). */
 export function jobDraftCard(input: DraftJobInput, text: string, plan: HirePlan, signedIn: boolean): JobDraftCard {
   // The coin the words name, else the area's (workspace decision 0046, 2026-12-24): BRS in Brazil, USDC elsewhere. What
-  // the hirer set comes first, an amount set with no coin being USDC, and a pay read in one coin never fills another's.
+  // the hirer set comes first, an amount set with no coin taking the one the words name, else USDC, and a pay read in one
+  // coin never fills another's.
   const set = input.settings;
   const readIn: JobCoin = plan.budget.currency ?? coinOfRegion(input.area.region);
-  const currency: JobCoin = set?.currency ?? (set?.amount != null ? 'USDC' : readIn);
+  const currency: JobCoin = set?.currency ?? (set?.amount != null ? (plan.budget.currency ?? 'USDC') : readIn);
   const amount = set?.amount ?? (currency === readIn ? plan.budget.amount : null);
   // Curated is the default (decision 0065 (4); the job card's inconsistency 1): Instant only when the hirer chose it.
   const chosen: JobMode = input.settings?.mode ?? 'curated';
