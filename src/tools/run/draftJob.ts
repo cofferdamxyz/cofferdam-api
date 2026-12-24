@@ -13,7 +13,7 @@
  * decision 0084), and without recall: no worker is counted or matched here.
  *
  * Nothing is kept: no intent record, no draft, no log of the words. The
- * answer is the job card's document (`card: 'job_draft'`, v1) with the count
+ * answer is the job card's document (`card: 'job_draft'`, v1 for a pay in USDC, v2 for one in BRS) with the count
  * left for after sign-in, and `next` not open: funding happens in the app,
  * and the sealed-draft link of the job card's contract is not built
  * (TODO(0085): `next.kind: 'fund_by_link'` once the link format is ruled).
@@ -31,6 +31,7 @@
 
 import {
   CURATED_SHORTLIST,
+  draftVersionOf,
   gapsOf,
   jobDraftText,
   MAX_AMOUNT_USD,
@@ -40,7 +41,7 @@ import {
   type JobMode,
   type LocalNow,
 } from '@cofferdam/tools/catalogue/draftJob';
-import { MIN_BUDGET_USD } from '@cofferdam/tools/constants';
+import { coinOfRegion, MIN_PAY, type JobCoin } from '@cofferdam/tools/constants';
 import { streetAddress } from '@cofferdam/tools/identifiers';
 
 import { WorkCallsError, type WorkCall } from '../../services/work/fields.js';
@@ -50,7 +51,12 @@ import type { ToolOutcome, ToolRunner } from '../types.js';
 
 /** The card from the plan, the input's settings first (a refinement keeps what the hirer set). */
 export function jobDraftCard(input: DraftJobInput, text: string, plan: HirePlan, signedIn: boolean): JobDraftCard {
-  const amount = input.settings?.amount ?? plan.fields.budgetUsd;
+  // The coin the words name, else the area's (workspace decision 0046, 2026-12-24): BRS in Brazil, USDC elsewhere. What
+  // the hirer set comes first, an amount set with no coin being USDC, and a pay read in one coin never fills another's.
+  const set = input.settings;
+  const readIn: JobCoin = plan.budget.currency ?? coinOfRegion(input.area.region);
+  const currency: JobCoin = set?.currency ?? (set?.amount != null ? 'USDC' : readIn);
+  const amount = set?.amount ?? (currency === readIn ? plan.budget.amount : null);
   // Curated is the default (decision 0065 (4); the job card's inconsistency 1): Instant only when the hirer chose it.
   const chosen: JobMode = input.settings?.mode ?? 'curated';
   const start = plan.start ? { date: plan.start.date, time: plan.start.time, said: plan.fields.when } : null;
@@ -60,8 +66,8 @@ export function jobDraftCard(input: DraftJobInput, text: string, plan: HirePlan,
   const mode: JobMode = laterDay ? 'curated' : chosen;
   const settings = {
     amount,
-    currency: 'USDC' as const,
-    minimum: MIN_BUDGET_USD,
+    currency,
+    minimum: MIN_PAY[currency],
     maximum: MAX_AMOUNT_USD,
     mode,
     instantAllowed: plan.instantAllowed,
@@ -71,17 +77,17 @@ export function jobDraftCard(input: DraftJobInput, text: string, plan: HirePlan,
   };
   return {
     card: 'job_draft',
-    v: 1,
+    v: draftVersionOf(currency),
     job: { text, shortened: false },
     read: {
       task: plan.fields.task,
       when: plan.fields.when,
-      budgetUsd: plan.fields.budgetUsd,
+      budgetUsd: readIn === 'USDC' ? plan.budget.amount : null,
       credential: plan.fields.credential,
       language: plan.fields.language,
       needs: plan.needs.map((n) => ({ token: n.token, label: n.label, p: n.p })),
       scope: plan.scope === 'remote' ? 'remote' : 'on_site',
-      missing: [...plan.missing],
+      missing: [...(plan.budget.amount == null ? (['budget'] as const) : []), ...plan.missing.filter((m) => m !== 'budget')],
     },
     place: { kind: plan.scope === 'remote' ? 'remote' : 'coarse_area', region: input.area.region, label: input.area.label?.trim() || null },
     count: { state: signedIn ? 'not_counted' : 'after_sign_in' },
