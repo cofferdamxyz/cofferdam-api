@@ -37,7 +37,7 @@ describe('plan limits', () => {
       PLAN_LIMITS.team.includedUnlocksMonth,
       PLAN_LIMITS.enterprise.includedUnlocksMonth,
     ]).toEqual([0, 5, 50]);
-    expect(PLAN_LIMITS.enterprise.overagePer2000Credits).toEqual({ currency: 'USD', minor: 100 });
+    expect(PLAN_LIMITS.enterprise.overagePer2000Credits).toBeNull();
   });
 
   it('each plan has its predecessor’s features and more', () => {
@@ -60,7 +60,14 @@ describe('plan limits', () => {
     };
     const inside = limitsFor('enterprise', contract, new Date('2027-06-01T00:00:00Z'));
     expect([inside.members, inside.aiCreditsMonth, inside.includedUnlocksMonth]).toEqual([500, 2_000_000, 80]);
-    expect(inside.overagePer2000Credits).toEqual({ currency: 'USD', minor: 80 });
+    // A price alone cannot authorize spend (0159).
+    expect(limitsFor('enterprise', contract)).toBe(PLAN_LIMITS.enterprise);
+    for (const limits of [inside, limitsFor('enterprise'), ...['2026-12-31', '2028-01-01', 'invalid'].map(
+      date => limitsFor('enterprise', contract, new Date(date)),
+    )]) {
+      expect(aiBudget(limits, { month: limits.aiCreditsMonth, day: 0 }).state).toBe('stopped');
+      expect(overageFor(limits, limits.aiCreditsMonth + 1)).toBeNull();
+    }
     expect(limitsFor('enterprise', contract, new Date('2028-01-01T00:00:00Z'))).toBe(PLAN_LIMITS.enterprise);
     expect(limitsFor('team', contract, new Date('2027-06-01T00:00:00Z'))).toBe(PLAN_LIMITS.team);
   });
@@ -124,21 +131,23 @@ describe('the AI limit stops only model work (0106 rule 12)', () => {
     for (const a of NEVER_STOPPED) for (const s of ['ok', 'alert', 'stopped', 'overage'] as const) expect(mayRun(a, s)).toBe(true);
   });
 
-  it('Free stops at its daily cap or its month; Team at its month; Enterprise goes into overage', () => {
+  it('Free stops at its daily cap or its month; Team at its month; Enterprise defaults to stopping', () => {
     expect(aiBudget(PLAN_LIMITS.free, { month: 300, day: 100 }).state).toBe('stopped');
     expect(aiBudget(PLAN_LIMITS.free, { month: 1_000, day: 0 }).state).toBe('stopped');
     expect(aiBudget(PLAN_LIMITS.free, { month: 799, day: 10 })).toEqual({ state: 'ok', percentOfMonth: 79, alertCrossed: null });
     expect(aiBudget(PLAN_LIMITS.free, { month: 800, day: 10 })).toEqual({ state: 'alert', percentOfMonth: 80, alertCrossed: 0.8 });
     expect(aiBudget(PLAN_LIMITS.team, { month: 12_400, day: 5_000 })).toEqual({ state: 'ok', percentOfMonth: 62, alertCrossed: null });
     expect(aiBudget(PLAN_LIMITS.team, { month: 20_000, day: 0 }).state).toBe('stopped');
-    expect(aiBudget(PLAN_LIMITS.enterprise, { month: 1_000_000, day: 0 })).toEqual({ state: 'overage', percentOfMonth: 100, alertCrossed: 1 });
-    expect(mayRun('chat_turn', aiBudget(PLAN_LIMITS.enterprise, { month: 4_500_000, day: 0 }).state)).toBe(true);
+    expect(aiBudget(PLAN_LIMITS.enterprise, { month: 1_000_000, day: 0 })).toEqual({ state: 'stopped', percentOfMonth: 100, alertCrossed: 1 });
+    expect(mayRun('chat_turn', aiBudget(PLAN_LIMITS.enterprise, { month: 4_500_000, day: 0 }).state)).toBe(false);
   });
 
-  it('overage is billed per 2,000 credits, rounded up, on Enterprise only', () => {
-    expect(overageFor(PLAN_LIMITS.enterprise, 750_000)).toEqual({ currency: 'USD', minor: 0 });
-    expect(overageFor(PLAN_LIMITS.enterprise, 1_000_001)).toEqual({ currency: 'USD', minor: 100 });
-    expect(overageFor(PLAN_LIMITS.enterprise, 1_004_000)).toEqual({ currency: 'USD', minor: 200 });
+  it('rounds an illustrative Enterprise quote once per period in 2,000-credit blocks', () => {
+    const quote = { ...PLAN_LIMITS.enterprise, atAiLimit: 'overage' as const,
+      overagePer2000Credits: { currency: 'USD' as const, minor: 100 } };
+    expect(overageFor(quote, 750_000)).toEqual({ currency: 'USD', minor: 0 });
+    expect(overageFor(quote, 1_000_001)).toEqual({ currency: 'USD', minor: 100 });
+    expect(overageFor(quote, 1_004_000)).toEqual({ currency: 'USD', minor: 200 });
     expect(overageFor(PLAN_LIMITS.team, 50_000)).toBeNull();
   });
 });

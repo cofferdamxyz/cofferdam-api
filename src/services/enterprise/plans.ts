@@ -133,9 +133,9 @@ export const PLAN_LIMITS: Readonly<Record<PlanId, PlanLimits>> = {
     members: 100,
     aiCreditsMonth: 1_000_000,
     aiCreditsDay: null,
-    atAiLimit: 'overage',
+    atAiLimit: 'stop',
     aiAlertsAt: [0.8, 1],
-    overagePer2000Credits: { currency: 'USD', minor: 100 },
+    overagePer2000Credits: null,
     includedUnlocksMonth: 50,
     features: new Set(ENTERPRISE_FEATURES),
   },
@@ -154,21 +154,21 @@ export interface EnterpriseContract {
 /**
  * A company's limits: its plan's defaults, with an Enterprise contract's terms in
  * their place while the contract runs. A contract outside its dates, or on
- * another plan, changes nothing. A contract without an overage rate stops at its
- * budget, as Team does: the plan's US-dollar default never stands in for a rate
- * the contract left out.
+ * another plan, changes nothing.
+ * Decision 0159 requires active written authority and a spending ceiling.
+ * The contract store only carries a price, so it cannot enable extra spend.
  */
 export function limitsFor(plan: PlanId, contract: EnterpriseContract | null = null, now?: Date): PlanLimits {
   const base = PLAN_LIMITS[plan];
   if (plan !== 'enterprise' || !contract) return base;
-  if (now && (now < contract.startsAt || now >= contract.endsAt)) return base;
+  if (!now || !(now >= contract.startsAt && now < contract.endsAt)) return base;
   return {
     ...base,
     members: contract.membersLimit,
     aiCreditsMonth: contract.aiCreditsMonth,
     includedUnlocksMonth: contract.unlocksMonth,
-    overagePer2000Credits: contract.overagePer2000Credits,
-    atAiLimit: contract.overagePer2000Credits ? 'overage' : 'stop',
+    overagePer2000Credits: null,
+    atAiLimit: 'stop',
   };
 }
 

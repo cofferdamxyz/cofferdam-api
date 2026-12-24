@@ -387,7 +387,7 @@ describe('explain, hand_off and the ledger stubs', () => {
     // A planned feature keeps its "Not yet" (the hirer's fee, since escrow hiring is built: 829f486).
     const fee = factsFor('hirer fee jobs');
     expect(fee.matched).toBe(true);
-    expect(fee.facts.some((f) => /^Not yet: A hirer's fee/.test(f))).toBe(true);
+    expect(fee.facts.some((f) => /^Not yet: One-off hirers pay/.test(f))).toBe(true);
     expect(factsFor('qwertyuiop')).toEqual({ facts: facts.slice(0, 4), matched: false });
   });
 
