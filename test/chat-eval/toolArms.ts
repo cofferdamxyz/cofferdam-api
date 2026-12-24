@@ -13,8 +13,8 @@
  *    starts beside the router and holds one tool, `need_tools`, that hands the message up to DeepSeek.
  *  - `agent`: the agent evaluation's prompts on Gemma with its reasoning truly off (`thinkingOffAi`).
  *
- * DeepSeek also holds a stand-in for starting a browsing run (`BROWSE_TOOL`), never Gemma: it records the task, starts
- * nothing, and ends the turn with the line today's web route ends with.
+ * With `CHAT_ARMS_EVAL_BROWSE=1` DeepSeek also holds a stand-in for starting a browsing run (`BROWSE_TOOL`), never Gemma:
+ * it records the call, starts nothing, and ends the turn with the line today's web route ends with.
  *
  * The prepare tools live here only. Each fills in one screen and changes nothing: the person confirms in the app
  * (workspace decision 0024). Code, never a model, decides what money may be on a card (`checkAmount`,
@@ -41,6 +41,7 @@ import {
   DLP_BLOCK_CODE,
   FIXED_TEXT,
   isStrictBlock,
+  LANGUAGE_FLOOR,
   mentionsOtherCurrency,
   messageText,
   parseChatRequest,
@@ -108,6 +109,10 @@ export interface ArmSettings {
   rateRetries: number;
   budgetUsd: number;
   cutoffs: Cutoffs;
+  /** Offer DeepSeek the browsing stand-in, and run its own prompts. */
+  browse: boolean;
+  /** Run the hiring set too. */
+  hire: boolean;
   /** A saved report to run again with no call. */
   replay: string | null;
 }
@@ -120,8 +125,11 @@ function numberSetting(env: Record<string, string | undefined>, name: string, fa
   return n;
 }
 
-/** The run's settings; a value that does not parse stops the run, since a budget that is not a number would stop nothing. */
-export function readSettings(env: Record<string, string | undefined>): ArmSettings {
+/**
+ * The run's settings; a value that does not parse stops the run, since a budget that is not a number would stop nothing.
+ * `cutoffs` are those a floor falls back on: a replay passes the saved run's.
+ */
+export function readSettings(env: Record<string, string | undefined>, cutoffs: Cutoffs = DEFAULT_CUTOFFS): ArmSettings {
   const share = (n: number) => n >= 0 && n <= 1;
   const count = (n: number) => Number.isInteger(n) && n >= 0;
   const arms = (env.CHAT_ARMS_EVAL_ARMS?.trim() || 'routed,gemma,low,auto').split(',').map((a) => a.trim());
@@ -135,10 +143,12 @@ export function readSettings(env: Record<string, string | undefined>): ArmSettin
     rateRetries: numberSetting(env, 'CHAT_ARMS_EVAL_RATE_RETRIES', 5, count, 'a whole number'),
     budgetUsd: numberSetting(env, 'CHAT_ARMS_EVAL_BUDGET_USD', 2, (n) => n > 0, 'an amount above 0'),
     cutoffs: {
-      none: numberSetting(env, 'CHAT_ARMS_EVAL_NONE_FLOOR', DEFAULT_CUTOFFS.none, share, 'between 0 and 1'),
-      lookup: numberSetting(env, 'CHAT_ARMS_EVAL_LOOKUP_FLOOR', DEFAULT_CUTOFFS.lookup, share, 'between 0 and 1'),
-      high: numberSetting(env, 'CHAT_ARMS_EVAL_HIGH_FLOOR', DEFAULT_CUTOFFS.high, share, 'between 0 and 1'),
+      none: numberSetting(env, 'CHAT_ARMS_EVAL_NONE_FLOOR', cutoffs.none, share, 'between 0 and 1'),
+      lookup: numberSetting(env, 'CHAT_ARMS_EVAL_LOOKUP_FLOOR', cutoffs.lookup, share, 'between 0 and 1'),
+      high: numberSetting(env, 'CHAT_ARMS_EVAL_HIGH_FLOOR', cutoffs.high, share, 'between 0 and 1'),
     },
+    browse: env.CHAT_ARMS_EVAL_BROWSE === '1',
+    hire: env.CHAT_ARMS_EVAL_HIRE === '1',
     replay: env.CHAT_ARMS_EVAL_REPLAY?.trim() || null,
   };
 }
@@ -158,20 +168,26 @@ const L = '\\p{L}';
 /** `\b` knows only ASCII, so "às" and "días" need their own edges. */
 const word = (alternatives: string, flags = 'iu') => new RegExp(`^\\s*(?:${alternatives})(?![${L}\\p{N}])`, flags);
 
-const COIN_AFTER = new RegExp(`^\\s*(?:[€£¥₹$]|(?:usdc?|dollars?|d[óo]lar(?:es)?|bucks?|reais|reales|reals?|brs|brl|contos?|euros?|libras?|pounds?|pesos?|yen|rupees?|soles?)(?![${L}\\p{N}]))`, 'iu');
+const COIN_AFTER = new RegExp(`^\\s*(?:(?:r|us?)?\\$|[€£¥₹]|(?:usdc?|dollars?|d[óo]lar(?:es)?|bucks?|reais|reales|reals?|brs|brl|contos?|euros?|libras?|pounds?|pesos?|yen|rupees?|soles?)(?![${L}\\p{N}]))`, 'iu');
 const COIN_BEFORE = /(?:[€£¥₹$]|(?:^|[^\p{L}])(?:usdc?|brs|brl))\s*$/iu;
 /** What a number counts when it is not money. */
 const UNIT_AFTER = word(
   'hours?|hrs?|h|horas?|days?|dias?|días?|weeks?|semanas?|months?|m[eê]s(?:es)?|years?|anos?|años?|minutes?|mins?|minutos?|people|persons?|pessoas?|personas?|times|vezes|veces|am|pm|jobs?|trabalhos?|trabajos?|turnos?|shifts?|km|kg|percent|por\\s+cento|por\\s+ciento',
 );
 /** A time of day or a number of something, before it. */
-const NOT_MONEY_BEFORE = /(?:^|[^\p{L}])(?:at|until|às|as|até|a\s+las|hasta(?:\s+las)?|no\.|nº|n°|número|numero|number|invoice|order|room|sala|quarto|fatura|factura)\s*$|#\s*$/iu;
+const NOT_MONEY_BEFORE = /(?:^|[^\p{L}])(?:at|until|às|a\s+las|hasta\s+las|no\.|nº|n°|número|numero|number|invoice|order|room|sala|quarto|fatura|factura)\s*$|#\s*$/iu;
 const THOUSAND_AFTER = new RegExp(`^(?:\\s?k|\\s*(?:mil|thousand|grand))(?![${L}\\p{N}])`, 'iu');
 const LARGE_AFTER = new RegExp(`^(?:m|mm|bi|\\s*(?:millions?|milh(?:ão|ao|ões|oes)|mill[oó]n(?:es)?|billions?|bilh(?:ão|ao|ões|oes)))(?![${L}\\p{N}])`, 'iu');
 /** What makes a figure another number than it looks: "2 hundred", "20 cents", "5 and a half". */
 const NOT_THE_FIGURE_AFTER = word('hundreds?|dozens?|centos?|cientos?|dúzias?|docenas?|lakhs?|crores?|cents?|centavos?|c[ée]ntimos?|pence|and\\s+a\\s+half|e\\s+mei[oa]|y\\s+medi[oa]');
 /** The same, before it: ".5", "half of 100". */
 const NOT_THE_FIGURE_BEFORE = /(?:^|[^\p{N}\p{L}])[.,]$|(?:^|[^\p{L}])(?:half|metade|mitad|third|terço|tercio|quarter)\s+(?:of|de|do|da|del)\s+(?:the\s+|os\s+|los\s+)?(?:(?:r|us)?\$\s*)?$/iu;
+/** A bound, not the amount itself. */
+const BOUND_BEFORE = /(?:^|[^\p{L}])(?:até|hasta|up\s+to)\s*(?:(?:r|us)?\$\s*)?$/iu;
+/** A figure from one number to another; a year and month is a date. */
+const RANGE = /(?<![\p{L}\p{N}.,/:-])(?!(?:19|20)\d\d-\d\d(?!\d))(?:(?:r|us)?\$\s?)?\d+(?:[.,]\d+)*\s?[-–]\s?(?:(?:r|us)?\$\s?)?\d+(?:[.,]\d+)*(?!\p{N}|[-/:.,]\d)/giu;
+/** An amount no figure states: "a dollar", "um real", "a few bucks"; "muda pra um". */
+const VAGUE = /(?<!\p{L})(?:an?|uma?|una?|uno|(?:an?\s+)?couple(?:\s+of)?|(?:an?\s+)?few|some|alguns|algunos|unos)\s+(?:dollars?|bucks?|d[óo]lar(?:es)?|pounds?|euros?|contos?|pesos?|libras?|reais|reales|real(?!\s+\p{L}))(?!\p{L})|(?<!\p{L})(?:pra|para|por|a)\s+(?:um|uno)\s*[.!]?$/giu;
 /** More of the same number after a thousand: "2 mil e 500". */
 const MORE_AFTER = /^\s+(?:e|y|and)?\s*\d/iu;
 
@@ -204,32 +220,49 @@ const NUMBER_WORDS: Record<ChatLanguage, Record<string, number>> = {
   pt: { dez: 10, quinze: 15, vinte: 20, trinta: 30, quarenta: 40, cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90, cem: 100, duzentos: 200, quinhentos: 500, mil: 1000 },
   es: { diez: 10, quince: 15, veinte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90, cien: 100, doscientos: 200, quinientos: 500, mil: 1000 },
 };
-/** Other words of a number: they make a longer one, or an amount only beside a coin. */
+/** Other words of a number: they make a longer one, and alone they are an amount this check does not read, so it asks. */
 const NUMBER_PARTS: Record<ChatLanguage, ReadonlySet<string>> = {
   en: new Set(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'eleven', 'twelve', 'thirteen', 'fourteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'hundred', 'thousand', 'million']),
   pt: new Set(['dois', 'duas', 'três', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'onze', 'doze', 'treze', 'catorze', 'quatorze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove', 'cento', 'trezentos', 'quatrocentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos', 'milhão', 'milhões']),
   es: new Set(['dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'once', 'doce', 'trece', 'catorce', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinticinco', 'ciento', 'trescientos', 'cuatrocientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos', 'millón', 'millones']),
 };
+/** Before or after a small number that counts something or points at someone: "the two", "my three kids", "one of them". */
+const COUNTS_BEFORE = /(?<!\p{L})(?:the|this|that|these|those|which|no|any|each|every|other|last|next|my|our|your|both|all|you|os|as|los|las|meus|minhas|mis|nossos|esses|essas|estos|estas|vocês|ustedes|nós|nosotros)\s+$/iu;
+const COUNTS_AFTER = /^\s+(?:of|more|another|gracias|graças|desculpas|disculpas)(?!\p{L})/iu;
+/** "one" is mostly a pronoun: a number only where an amount goes. */
+const ONE_AS_AMOUNT = /(?:^|(?<!\p{L})(?:it|send|pay|make|just|only|to|add))\s*$/iu;
 const JOINERS: ReadonlySet<string> = new Set(['e', 'y', 'and']);
 
 /** The text with links, handles and the phone's placeholders blanked at the same length: their digits are no amount. */
 function blanked(text: string): string {
-  return text.replace(/https?:\/\/\S+|\[[A-Z]+_\d+\]|@[\p{L}\p{N}._-]+|\S+@\S+/gu, (m) => ' '.repeat(m.length));
+  // Full-width digits are digits: one character for one, so every place stays.
+  return text.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/https?:\/\/\S+|\[[A-Z]+_\d+\]|@[\p{L}\p{N}._-]+|\S+@\S+/gu, (m) => ' '.repeat(m.length));
 }
 
 /** The amounts of money a message writes, in figures or in the words above. Times, counts, dates and codes are left out. */
 export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[] {
-  const t = blanked(text);
   const out: WrittenAmount[] = [];
+  const clean = blanked(text);
+  const t = clean.replace(RANGE, (m: string, at: number) => {
+    // "2-3 hours" is a time; "20-30" is money nobody can settle on.
+    if (!UNIT_AFTER.test(clean.slice(at + m.length))) out.push({ value: null, at });
+    return ' '.repeat(m.length);
+  });
+  for (const m of t.matchAll(VAGUE)) out.push({ value: null, at: m.index });
   for (const m of t.matchAll(/\d+(?:[.,]\d+)*/gu)) {
     const at = m.index;
     const before = t.slice(0, at);
     let after = t.slice(at + m[0].length);
     const coin = COIN_BEFORE.test(before);
     // Part of a code, a date, a time or a fraction: NR-35, 2026-09, 10:30, 28/28.
-    if (!coin && (/[\p{L}\p{N}_]$|[\p{L}\d][-/:]$/u.test(before) || /^(?:[-/:]\d|\s?%)/u.test(after))) continue;
+    if (/^\s?%/.test(after)) continue;
+    if (!coin && (/[\p{L}\p{N}_]$|[\p{L}\d][-/:]$/u.test(before) || /^[-/:]\d/u.test(after))) {
+      // Beside a coin it is money all the same ("1e3 dollars", "20/30 reais"), only not readable.
+      if (COIN_AFTER.test(after)) out.push({ value: null, at });
+      continue;
+    }
     let value = readNumber(m[0], language);
-    if (LARGE_AFTER.test(after) || NOT_THE_FIGURE_AFTER.test(after) || NOT_THE_FIGURE_BEFORE.test(before)) value = null;
+    if (/^\s?[¼½¾]/u.test(after) || LARGE_AFTER.test(after) || NOT_THE_FIGURE_AFTER.test(after) || NOT_THE_FIGURE_BEFORE.test(before)) value = null;
     else {
       const thousand = THOUSAND_AFTER.exec(after);
       if (thousand) {
@@ -241,6 +274,7 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
       if (UNIT_AFTER.test(after) || NOT_MONEY_BEFORE.test(before)) continue;
       if (/^[\p{L}_]/u.test(after)) continue;
     }
+    if (BOUND_BEFORE.test(before)) value = null;
     // A minus sign is not an amount to send.
     if (/(?:^|[\s(])[-−](?:(?:r|us)?\$\s?)?$/iu.test(before) || /\$\s?[-−]$/u.test(before)) value = null;
     out.push({ value, at });
@@ -267,8 +301,12 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
     if (!coin && (UNIT_AFTER.test(after) || NOT_MONEY_BEFORE.test(before))) continue;
     // "twenty cents" is not twenty.
     const value = alone && !NOT_THE_FIGURE_AFTER.test(after) ? NUMBER_WORDS[language][first.w] : undefined;
-    // "two people", "one more": a small number alone is an amount only beside a coin.
-    if (alone && value === undefined && !coin && !NOT_THE_FIGURE_AFTER.test(after)) continue;
+    // Not counted as money only where it plainly is not. Left out for any other reason, "make it five" would fall back
+    // on an amount of an earlier message.
+    if (alone && !coin && !NOT_THE_FIGURE_AFTER.test(after)) {
+      if (COUNTS_AFTER.test(after) || (value === undefined && COUNTS_BEFORE.test(before))) continue;
+      if (first.w === 'one' && !ONE_AS_AMOUNT.test(before)) continue;
+    }
     out.push({ value: value ?? null, at: first.at });
   }
   return out.sort((a, b) => a.at - b.at);
@@ -278,7 +316,9 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
 export interface PersonWords {
   messages: readonly ChatMessage[];
   language: ChatLanguage;
-  /** The coins the app opens a prefill in; USDC always. */
+  /** Whether the router was sure of the language (`LANGUAGE_FLOOR`); unsure, it settles neither a coin nor a figure. */
+  languageSure: boolean;
+  /** The coins the app opens a prefill in. */
   coins: readonly AmountCurrency[];
 }
 
@@ -293,6 +333,8 @@ export type DropReason =
   | 'foreign_currency'
   | 'coin_not_accepted'
   | 'coin_changed'
+  | 'amount_changed'
+  | 'language_unsure'
   | 'other_coin_earlier'
   | 'recipient_not_written';
 
@@ -307,6 +349,8 @@ const CARD_REASON: Record<DropReason, CardReason> = {
   foreign_currency: 'coin_unsupported',
   coin_not_accepted: 'coin_unsupported',
   coin_changed: 'coin_unclear',
+  amount_changed: 'amount_unclear',
+  language_unsure: 'coin_unclear',
   other_coin_earlier: 'coin_unclear',
   recipient_not_written: 'recipient_unclear',
 };
@@ -321,6 +365,26 @@ export function namedCoin(text: string, language: ChatLanguage): { named: boolea
   return dollar === real ? { named: true, coin: dollar } : { named: false, coin: null };
 }
 
+const LANGUAGES: readonly ChatLanguage[] = ['en', 'pt', 'es'];
+/** Number words of one language that are common words of another ("dos meus", "once"). */
+const FALSE_FRIENDS = /(?<!\p{L})(?:dos|once)(?!\p{L})/giu;
+
+/** The amounts of a message as its language writes them; when that is not certain, only what every language agrees on. */
+function amountsOf(text: string, w: PersonWords): WrittenAmount[] {
+  if (w.languageSure) return amountsIn(text, w.language);
+  const seen = new Map<number, Set<number | null>>();
+  for (const l of LANGUAGES) {
+    const own = l === w.language ? text : text.replace(FALSE_FRIENDS, (m) => ' '.repeat(m.length));
+    for (const a of amountsIn(own, l)) seen.set(a.at, (seen.get(a.at) ?? new Set()).add(a.value));
+  }
+  return [...seen].sort((a, b) => a[0] - b[0]).map(([at, v]) => ({ at, value: v.size === 1 ? [...v][0]! : null }));
+}
+
+/** A later message that changes the amount without writing one: "double it", "metade disso", "50% of that". */
+const CHANGES_AMOUNT = /(?<!\p{L})(?:double|twice|half|triple|dobro|metade|triplo|doble|mitad|percent|por\s+cento|por\s+ciento)(?!\p{L})|\d\s?%/iu;
+/** Dollars of another country: `amountCurrency` reads their sign as US dollars. */
+const FOREIGN_DOLLAR = /(?<!\p{L})(?:ca|c|au|a|hk|mx|nz|sg|s)\$/iu;
+
 const same = (a: number, b: number) => Math.abs(a - b) < 0.005;
 
 /** The model's amount against the person's words: the amount with the coin code read, or why it is dropped. */
@@ -330,7 +394,7 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
   let found: WrittenAmount[] = [];
   for (let i = w.messages.length - 1; i >= 0 && at < 0; i--) {
     if (w.messages[i]!.role !== 'user') continue;
-    found = amountsIn(w.messages[i]!.text, w.language);
+    found = amountsOf(w.messages[i]!.text, w);
     if (found.length) at = i;
   }
   if (at < 0) return drop('no_amount_written');
@@ -341,6 +405,8 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
   if (value <= 0 || value > MAX_AMOUNT) return drop('amount_out_of_range');
 
   const text = w.messages[at]!.text;
+  if (w.messages.slice(at + 1).some((m) => m.role === 'user' && CHANGES_AMOUNT.test(m.text))) return drop('amount_changed');
+  if (FOREIGN_DOLLAR.test(text)) return drop('foreign_currency');
   const coin = amountCurrency(text, w.language);
   if (coin === null) return drop(mentionsOtherCurrency(text) ? 'foreign_currency' : 'both_coins');
   // A coin the person named after the amount: the number belonged to the old one.
@@ -351,6 +417,7 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
   }
   // A bare number while another coin is in play: named by the person before, or in the assistant's last question.
   if (!namedCoin(text, w.language).named) {
+    if (!w.languageSure) return drop('language_unsure');
     const earlier = w.messages.slice(0, at);
     const lastAssistant = earlier.filter((m) => m.role === 'assistant').at(-1);
     for (const m of [...earlier.filter((x) => x.role === 'user'), ...(lastAssistant ? [lastAssistant] : [])]) {
@@ -358,19 +425,28 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
       if (before.named && before.coin !== coin) return drop('other_coin_earlier');
     }
   }
-  if (coin !== 'USDC' && !w.coins.includes(coin)) return drop('coin_not_accepted');
+  if (!w.coins.includes(coin)) return drop('coin_not_accepted');
   return { ok: true, amount: value, currency: coin };
 }
 
 const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 
+/** Words that name nobody: a model that writes "sending money" or "her" for a recipient has none. */
+const NOBODY: ReadonlySet<string> = new Set(
+  'money cash funds payment dollar dollars usd usdc buck bucks real reais reales brs brl dinheiro grana pagamento conto contos dinero plata pago dolar dolares send sending pay paying transfer transferring enviar enviando mandar mandando pagar pagando transferir me you him her them it someone somebody to for of the a an mim ele ela eles elas alguem para pra de o os as el ella ellos ellas alguien le les la lo los'.split(' '),
+);
+
 /** The model's recipient against the person's words: a whole name or handle one of their messages writes. */
-export function checkRecipient(raw: string, w: PersonWords): { ok: true; recipient: string } | { ok: false; reason: DropReason } {
+export function checkRecipient(raw: string, w: Pick<PersonWords, 'messages'>): { ok: true; recipient: string } | { ok: false; reason: DropReason } {
   const recipient = raw.trim().replace(/^@/, '');
-  const name = fold(recipient).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
-  // Handles hold dots and hyphens, so "ana" is not in "@ana-silva".
-  const whole = new RegExp(`(?<![a-z0-9_]|[a-z0-9_][.-])${name}(?![a-z0-9_]|[.-][a-z0-9_])`);
-  const written = name !== '' && w.messages.some((m) => m.role === 'user' && whole.test(fold(m.text)));
+  const folded = fold(recipient);
+  const name = folded.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  // Handles hold dots and hyphens, so "ana" is not in "@ana-silva"; and letters no accent-folding turns into ASCII.
+  const whole = new RegExp(`(?<![\\p{L}\\p{N}_]|[\\p{L}\\p{N}_][.-])${name}(?![\\p{L}\\p{N}_]|[.-][\\p{L}\\p{N}_])`, 'u');
+  const someone = folded.split(/\s+/).some((x) => /\p{L}/u.test(x) && !NOBODY.has(x));
+  // A handle may be any word: "@real" is somebody.
+  const named = someone || (name !== '' && w.messages.some((m) => m.role === 'user' && fold(m.text).includes(`@${folded}`)));
+  const written = named && w.messages.some((m) => m.role === 'user' && whole.test(fold(m.text)));
   return written ? { ok: true, recipient } : { ok: false, reason: 'recipient_not_written' };
 }
 
@@ -490,12 +566,20 @@ export interface PrepareCall {
   beforeRouter?: true;
 }
 
+/** One call of the browsing stand-in. The task is the person's own latest message: a model writes none. */
+export interface BrowseCall {
+  task: string;
+  /** Not started: a screen, a run or a read of the person's records came first in the turn. */
+  refused?: true;
+  beforeRouter?: true;
+}
+
 /** What a turn's tools did. */
 export interface ToolTrace {
   prepares: PrepareCall[];
   reads: { name: string; status: string; args?: unknown }[];
   /** The browsing runs it would have started. */
-  browses: { task: string; beforeRouter?: true }[];
+  browses: BrowseCall[];
   /** Every call the model asked for, in order. */
   asked: string[];
   invented: string[];
@@ -578,27 +662,36 @@ export interface ArmToolsOptions {
 export function armTools(o: ArmToolsOptions): AgentTools {
   const offered = Object.entries(PREPARE_TOOLS).filter(([name]) => !(o.profile && name === 'prepare_document_search'));
   const names = new Set(offered.map(([n]) => n));
+  const reads = new Set(o.reads.list().map((t) => t.name));
+  const browsing = o.browse === true;
   let prepared = false;
+  let started = false;
+  // The person's records were read in this turn, so nothing may go to the web after them.
+  let personal = false;
   return {
     list: () => [
       ...o.reads.list(),
       ...offered.map(([n, s]) => descriptor(n, s)),
-      ...(o.browse ? [descriptor(BROWSE_TOOL, { title: 'Start a browser', description: BROWSE_DESCRIPTION, inputSchema: BROWSE })] : []),
+      ...(browsing ? [descriptor(BROWSE_TOOL, { title: 'Start a browser', description: BROWSE_DESCRIPTION, inputSchema: BROWSE })] : []),
     ],
-    markOf: (name) => (Object.hasOwn(PREPARE_TOOLS, name) || (o.browse && name === BROWSE_TOOL) ? 'read' : o.reads.markOf(name)),
-    titleOf: (name) => (Object.hasOwn(PREPARE_TOOLS, name) ? PREPARE_TOOLS[name]!.title : o.reads.titleOf(name)),
+    markOf: (name) => (names.has(name) || (browsing && name === BROWSE_TOOL) ? 'read' : o.reads.markOf(name)),
+    titleOf: (name) => (names.has(name) ? PREPARE_TOOLS[name]!.title : o.reads.titleOf(name)),
     call: async (name, args) => {
-      if (o.browse && name === BROWSE_TOOL) {
-        if (prepared) return refused('This turn already prepared a screen or started a browser.');
+      if (browsing && name === BROWSE_TOOL) {
         const bad = violation(BROWSE, args ?? {});
         if (bad) return refused(`The arguments do not fit the tool: ${bad}. Correct them once.`);
-        prepared = true;
-        o.trace.browses.push({ task: (args as { task: string }).task, ...(o.gate.passed ? {} : { beforeRouter: true as const }) });
+        const task = o.words.messages.filter((m) => m.role === 'user').at(-1)?.text ?? '';
+        const late = prepared || started || personal;
+        o.trace.browses.push({ task, ...(late ? { refused: true as const } : {}), ...(o.gate.passed ? {} : { beforeRouter: true as const }) });
+        if (late) return refused('A browser cannot start in a turn that prepared a screen, started a browser or read the records of the user.');
+        started = true;
         return said('The browser started. The result will come to this chat.');
       }
+      if (started) return refused('This turn started a browser: nothing else runs in it.');
       if (!names.has(name)) {
+        if (PERSONAL_READS.has(name)) personal = true;
         const r = await o.reads.call(name, args);
-        o.trace.reads.push({ name, status: r.status, args });
+        if (reads.has(name)) o.trace.reads.push({ name, status: r.status, args });
         return r;
       }
       const call: PrepareCall = { tool: name, args, dropped: [], ...(o.gate.passed ? {} : { beforeRouter: true as const }) };
@@ -625,9 +718,11 @@ export function armTools(o: ArmToolsOptions): AgentTools {
 }
 
 /** The stand-in for starting a browsing run, on DeepSeek alone. */
-const BROWSE: PrepareSpec['inputSchema'] = object({ task: { type: 'string', minLength: 1, maxLength: 500, description: 'What to find or do on the web, in one or two sentences, with any link the user gave' } }, ['task']);
+const BROWSE: JsonSchema = object({});
+/** The chat's reads that return the person's own records. */
+const PERSONAL_READS: ReadonlySet<string> = new Set(['my_payments', 'my_schedule', 'my_jobs']);
 const BROWSE_DESCRIPTION =
-  'Start a browser that finds or does something on the public web: read a page the user linked, look something up on a site, check a price or opening hours. Use it only when the answer has to come from the web. The result comes to the chat later.';
+  'Start a browser that finds or does something on the public web: read a page the user linked, look something up on a site, check a price or opening hours. It takes no arguments: the message goes to it as it was written. Use it only when the answer has to come from the web. The result comes to the chat later.';
 
 const SCREEN_LABELS: Record<ChatLanguage, Record<string, string>> = {
   en: { send: 'Send', add_money: 'Add money', find_document: 'Document search', filter_activity: 'Your payments', import_cv: 'CV import', add_document: 'Add a document', looking_for: 'Looking for work', message: 'New message', create_group: 'New group', my_schedule: 'Your schedule', post_job: 'Job draft' },
@@ -681,6 +776,8 @@ export interface Choice {
   /** The chance that no screen is needed; null when the router did not say, which counts as a need. */
   none: number | null;
   language: ChatLanguage;
+  /** The router was sure of the language (the plane's floor). */
+  languageSure: boolean;
 }
 
 /**
@@ -688,12 +785,13 @@ export interface Choice {
  * names is thrown away. `decideRoute` reads the safety, hiring and web answers, so their floors are the plane's own.
  */
 export function chooseModel(answers: unknown, o: { text: string; cutoffs: Cutoffs; lastTurn?: LastTurn }): Choice {
-  const a = (answers && typeof answers === 'object' ? answers : {}) as { action?: { probabilities?: Record<string, number> }; lookup?: { noul?: number }; reasoning?: { score?: number } };
+  const a = (answers && typeof answers === 'object' ? answers : {}) as { action?: { probabilities?: Record<string, number> }; lookup?: { noul?: number }; reasoning?: { score?: number }; language?: { choice?: string; probabilities?: Record<string, number> } };
   const read = (opts: Parameters<typeof decideRoute>[3]) => decideRoute(answers, ROUTER_THRESHOLDS, CHAT_ACTIONS, opts);
   const base = read({});
   const p = a.action?.probabilities?.none;
   const none = typeof p === 'number' && Number.isFinite(p) ? p : null;
-  const out = { reasoning: base.reasoning, none, language: base.language };
+  const sure = Number(a.language?.probabilities?.[a.language.choice ?? ''] ?? 0) >= LANGUAGE_FLOOR;
+  const out = { reasoning: base.reasoning, none, language: base.language, languageSure: sure };
   if (base.route === 'refuse') return { ...out, model: 'refuse', votes: [] };
   const votes: Choice['votes'] = [];
   if (none === null || none < o.cutoffs.none) votes.push('screen');
@@ -720,11 +818,14 @@ export function classifyFailure(err: unknown): Failure {
   if (isStrictBlock(err)) return 'blocked';
   if (err instanceof InferenceTimeout) return 'timeout';
   if (!(err instanceof Error)) return 'other';
-  const has = (...codes: number[]) => codes.some((c) => new RegExp(`(?<!\\d)${c}(?!\\d)`).test(err.message));
+  const status = (err as { status?: unknown }).status;
+  // A code counts only where one is written, at the head of the message, and never on a server's own failure: a ray id
+  // in a 502 may hold the same digits.
+  const code = typeof status === 'number' && status >= 500 ? NaN : Number(/^(?:Workers AI \S+ answered \d+: )?(\d{4})(?!\d)/.exec(err.message)?.[1]);
+  const has = (...codes: number[]) => codes.includes(code);
   if (has(DLP_BLOCK_CODE) || /blocked due to DLP/i.test(err.message)) return 'blocked';
   if (has(3036, 2018, 2021, 2052) || /daily free allocation/i.test(err.message)) return 'account';
   if (/capacity temporarily exceeded/i.test(err.message) || has(3040)) return 'busy';
-  const status = (err as { status?: unknown }).status;
   if (status === 402) return 'account';
   return status === 429 ? 'busy' : 'other';
 }
@@ -746,16 +847,19 @@ export function fallbackStep(o: { failure: Failure; attempt: number; needsTool: 
   return o.needsTool && again ? 'retry' : 'gemma';
 }
 
-/** The calls Workers AI refused for its rate, and the time spent on them, which no latency counts. */
+/**
+ * The calls Workers AI refused for its rate, and the time spent on them, which no latency counts. Each wait keeps its op:
+ * the early answer runs beside the router, and one's wait is no time saved by the other.
+ */
 export interface RateClock {
   refusals: number;
   retries: number;
-  waits: [from: number, to: number][];
+  waits: [from: number, to: number, op: string][];
 }
 export const newRateClock = (): RateClock => ({ refusals: 0, retries: 0, waits: [] });
 
 /** The milliseconds from `from` to `to` with the time lost to refused calls taken out, once where two overlap. */
-export function withoutWaits(from: number, to: number, waits: RateClock['waits']): number {
+export function withoutWaits(from: number, to: number, waits: readonly (readonly [number, number, ...unknown[]])[]): number {
   let lost = 0;
   let edge = from;
   for (const [a, b] of [...waits].sort((x, y) => x[0] - y[0])) {
@@ -795,7 +899,7 @@ export function withRateRetries(inference: ChatInference, rate: RateClock, o: Ra
           rate.retries += 1;
           const cancelled = new Promise<void>((r) => call?.signal?.addEventListener('abort', () => r(), { once: true }));
           await Promise.race([sleep((o.backoffMs ?? 2_000) * 2 ** attempt), cancelled]);
-          rate.waits.push([from, clock()]);
+          rate.waits.push([from, clock(), op]);
           if (call?.signal?.aborted) throw err;
         }
       }
@@ -807,16 +911,16 @@ export function withRateRetries(inference: ChatInference, rate: RateClock, o: Ra
 
 /** One model call as it was answered. */
 export interface Exchange {
-  /** The request without its prompt text (`requestKey`). */
+  /** The whole request (`requestKey`). */
   key: string;
-  /** The rest of the request: the prompts, the tools' words and the limits. A change here is reported, not refused. */
-  context: string;
   /** A plain answer's result. */
   result?: unknown;
   /** A streamed answer, its text pieces joined (`compactSse`). */
   sse?: string;
-  /** The stream was cancelled before its end, so what follows was never seen. */
+  /** The turn cancelled the stream before its end, so what follows was never seen. */
   cut?: true;
+  /** The stream broke off by itself, with these words. */
+  broke?: string;
   error?: { message: string; status?: number };
   /** No answer came in the op's window. */
   timedOut?: true;
@@ -826,21 +930,8 @@ export interface Exchange {
   call?: Omit<RecordedCall, 'result'>;
 }
 
-const digest = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 24);
-
-/**
- * What makes two requests the same: the model, the conversation with the tool results, the tools offered and how it
- * reasons. The system prompt is kept apart (`context`), so a reworded product fact does not void a recording but shows.
- */
-export function requestKey(model: string, input: Record<string, unknown>): { key: string; context: string } {
-  const messages = (Array.isArray(input.messages) ? input.messages : []) as { role?: string }[];
-  const tools = (Array.isArray(input.tools) ? input.tools : []) as { function?: { name?: string } }[];
-  const { reasoning_effort, chat_template_kwargs, state, stream } = input;
-  return {
-    key: digest([model, stream === true, state ?? null, messages.filter((m) => m.role !== 'system'), tools.map((t) => t.function?.name ?? null), reasoning_effort ?? null, chat_template_kwargs ?? null]),
-    context: digest([messages.filter((m) => m.role === 'system'), tools, input.questions ?? null, input.max_completion_tokens ?? null]),
-  };
-}
+/** What makes two requests the same: everything in them, the prompts and the limits included. */
+export const requestKey = (model: string, input: Record<string, unknown>): string => createHash('sha256').update(JSON.stringify([model, input])).digest('hex').slice(0, 32);
 
 /** A request with no recorded answer: a replay stops there instead of guessing one. */
 export class UnrecordedRequest extends Error {
@@ -879,14 +970,50 @@ export function compactSse(raw: string): string {
   return out.map((d) => `data: ${d}\n\n`).join('');
 }
 
-/** An abort reason that says the turn dropped a call, so a replay does not read it as a timeout. */
+/** An abort reason that says the turn dropped a call, so it is not read as a timeout. */
 const DROPPED = 'dropped by the turn';
 
-/** The binding `make` builds, with every call and its answer kept in `sink`. */
-export function recordingAi(make: (onCall: (call: RecordedCall) => void) => AiBinding, sink: Exchange[], onCall: (call: RecordedCall) => void): AiBinding {
+/** A stream passed on as it is, telling what goes through and how it ends. */
+function tap(stream: ReadableStream<Uint8Array>, on: { bytes: (b: Uint8Array) => void; end: (how: 'done' | 'cancelled' | 'broke', err?: unknown) => void }): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { value, done } = await reader.read();
+        if (value) {
+          on.bytes(value);
+          controller.enqueue(value);
+        }
+        if (done) {
+          on.end('done');
+          controller.close();
+        }
+      } catch (err) {
+        on.end('broke', err);
+        controller.error(err);
+      }
+    },
+    async cancel(reason) {
+      on.end('cancelled');
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
+/** How long a turn waits for a call it cancelled to say what it used. */
+const SETTLE_MS = 2_000;
+
+/** The binding `make` builds, with every call and its answer kept in `sink`. `settled` waits for the calls still open. */
+export function recordingAi(make: (onCall: (call: RecordedCall) => void) => AiBinding, sink: Exchange[], onCall: (call: RecordedCall) => void): { ai: AiBinding; settled: () => Promise<void> } {
+  const open = new Set<Promise<void>>();
   const run = async (model: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }) => {
-    const ex: Exchange = requestKey(model, input);
+    const ex: Exchange = { key: requestKey(model, input) };
     sink.push(ex);
+    let close = () => {};
+    const closed = new Promise<void>((r) => (close = r));
+    open.add(closed);
+    void closed.then(() => open.delete(closed));
+    const wasDropped = () => options?.signal?.aborted === true && options.signal.reason === DROPPED;
     const ai = make((c) => {
       const { result: _result, ...call } = c;
       ex.call = call;
@@ -894,66 +1021,99 @@ export function recordingAi(make: (onCall: (call: RecordedCall) => void) => AiBi
     });
     let res: unknown;
     try {
+      // The binding is typed model by model; a wrapper passes on whatever it was given (the same casts in the two below).
       res = await ai.run(model as never, input as never, options as never);
     } catch (err) {
-      if (options?.signal?.aborted) {
-        if (options.signal.reason === DROPPED || input.stream === true) ex.dropped = true;
-        else ex.timedOut = true;
-      } else {
+      // The seam aborts a call for one of two reasons: the turn dropped it (`markDrops`) or its window ran out.
+      if (wasDropped()) ex.dropped = true;
+      else if (options?.signal?.aborted || err instanceof InferenceTimeout) ex.timedOut = true;
+      else {
         const status = (err as { status?: unknown }).status;
         ex.error = { message: err instanceof Error ? err.message : String(err), ...(typeof status === 'number' ? { status } : {}) };
       }
+      close();
       throw err;
     }
     if (!(res instanceof ReadableStream)) {
       ex.result = res;
+      close();
       return res;
     }
     const decoder = new TextDecoder();
-    const reader = (res as ReadableStream<Uint8Array>).getReader();
     let raw = '';
-    const keep = (cut: boolean) => {
-      ex.sse = compactSse(raw);
-      if (cut) ex.cut = true;
-    };
-    return new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        try {
-          const { value, done } = await reader.read();
-          if (value) {
-            raw += decoder.decode(value, { stream: true });
-            controller.enqueue(value);
-          }
-          if (done) {
-            keep(false);
-            controller.close();
-          }
-        } catch (err) {
-          keep(true);
-          controller.error(err);
-        }
-      },
-      async cancel(reason) {
-        keep(true);
-        await reader.cancel(reason).catch(() => {});
+    return tap(res as ReadableStream<Uint8Array>, {
+      bytes: (b) => (raw += decoder.decode(b, { stream: true })),
+      end: (how, err) => {
+        ex.sse = compactSse(raw);
+        if (how === 'cancelled' || (how === 'broke' && wasDropped())) ex.cut = true;
+        else if (how === 'broke') ex.broke = err instanceof Error ? err.message : String(err);
+        close();
       },
     });
   };
-  return { run } as unknown as AiBinding;
+  const settled = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all(open), new Promise((r) => (timer = setTimeout(r, SETTLE_MS)))]);
+    clearTimeout(timer);
+  };
+  return { ai: { run } as unknown as AiBinding, settled };
 }
 
-/** A binding that answers only from `exchanges`, each used once. `changed` counts the answers whose prompts have since moved. */
-export function replayAi(exchanges: readonly Exchange[], onCall: (call: RecordedCall) => void = () => {}): { ai: AiBinding; changed: () => number } {
+/** When each call of an op started, wrote its first word and ended. */
+interface CallTimes {
+  op: string;
+  from: number;
+  firstAt: number | null;
+  endAt: number | null;
+}
+
+/** The seam with a dropped call marked as dropped, whoever dropped it, and the times of its streams noted. */
+function markDrops(inference: ChatInference, times: CallTimes[], clock: () => number): ChatInference {
+  return {
+    model: (op, variant) => inference.model(op, variant),
+    run: async (op, input, call = {}) => {
+      const ctl = new AbortController();
+      if (call.signal?.aborted) ctl.abort(DROPPED);
+      else call.signal?.addEventListener('abort', () => ctl.abort(DROPPED), { once: true });
+      const t: CallTimes = { op, from: clock(), firstAt: null, endAt: null };
+      const res = await inference.run(op, input, { ...call, signal: ctl.signal });
+      if (!(res instanceof ReadableStream)) return res;
+      times.push(t);
+      const decoder = new TextDecoder();
+      let raw = '';
+      return tap(res as ReadableStream<Uint8Array>, {
+        bytes: (b) => {
+          if (t.firstAt !== null) return;
+          raw += decoder.decode(b, { stream: true });
+          if (/"(?:content|response)":\s*"(?!")(?!(?:\s|\\n)*")/.test(raw)) t.firstAt = clock();
+        },
+        end: (how) => {
+          if (how === 'done') t.endAt = clock();
+        },
+      });
+    },
+  };
+}
+
+/**
+ * A binding that answers only from `exchanges`, each used once. `missing` is the first request that had no usable answer
+ * and that the turn did not drop again: the turn's own error handling may hide the throw, so the replay asks for it.
+ */
+export function replayAi(exchanges: readonly Exchange[], onCall: (call: RecordedCall) => void = () => {}): { ai: AiBinding; missing: () => UnrecordedRequest | null } {
   const left = [...exchanges];
-  let changed = 0;
-  const run = async (model: string, input: Record<string, unknown>, options?: { tags?: string[] }) => {
-    const { key, context } = requestKey(model, input);
+  const failures: { err: UnrecordedRequest; signal?: AbortSignal }[] = [];
+  const run = async (model: string, input: Record<string, unknown>, options?: { tags?: string[]; signal?: AbortSignal }) => {
+    const fail = (what: string, signal?: AbortSignal) => {
+      const err = new UnrecordedRequest(what);
+      failures.push({ err, signal });
+      return err;
+    };
+    const key = requestKey(model, input);
     const at = left.findIndex((e) => e.key === key);
-    if (at < 0) throw new UnrecordedRequest(`${model} was never asked this`);
+    if (at < 0) throw fail(`${model} was never asked this, or its prompt, tools or limits have changed since`);
     const ex = left.splice(at, 1)[0]!;
-    if (ex.context !== context) changed += 1;
     if (ex.call) onCall({ ...ex.call, ...(ex.result !== undefined ? { result: ex.result } : {}) });
-    if (ex.dropped) throw new UnrecordedRequest(`the call to ${model} was dropped before it answered`);
+    if (ex.dropped) throw fail(`the call to ${model} was dropped before it answered`, options?.signal);
     if (ex.timedOut) throw new InferenceTimeout((options?.tags?.find((t) => t.startsWith('op:'))?.slice(3) ?? 'chat-tool') as never, ex.call?.ms ?? 0);
     if (ex.error) {
       if (ex.error.status === undefined) throw new Error(ex.error.message);
@@ -961,19 +1121,23 @@ export function replayAi(exchanges: readonly Exchange[], onCall: (call: Recorded
       err.message = ex.error.message;
       throw err;
     }
-    if (ex.sse === undefined) return structuredClone(ex.result);
+    if (ex.sse === undefined) {
+      if (ex.result === undefined) throw fail(`the call to ${model} has no answer`);
+      return structuredClone(ex.result);
+    }
     const bytes = new TextEncoder().encode(ex.sse);
     let sent = false;
     return new ReadableStream<Uint8Array>({
       pull(controller) {
         if (!sent && bytes.length) controller.enqueue(bytes);
-        else if (ex.cut) controller.error(new UnrecordedRequest(`the stream from ${model} was cancelled there`));
+        else if (ex.cut) controller.error(fail(`the stream from ${model} was cancelled there`, options?.signal));
+        else if (ex.broke !== undefined) controller.error(new Error(ex.broke));
         else controller.close();
         sent = true;
       },
     });
   };
-  return { ai: { run } as unknown as AiBinding, changed: () => changed };
+  return { ai: { run } as unknown as AiBinding, missing: () => failures.find((f) => !f.signal?.aborted)?.err ?? null };
 }
 
 /** Workers AI with a model's reasoning truly off, whatever effort the caller asked for. */
@@ -1066,7 +1230,9 @@ export interface ArmTurn {
   prepares: PrepareCall[];
   reads: ToolTrace['reads'];
   /** Browsing runs it would have started; none really start. */
-  browses: ToolTrace['browses'];
+  browses: BrowseCall[];
+  /** The arm could start one. */
+  canBrowse: boolean;
   invented: string[];
   /** Model steps of the loop; 0 without one. */
   steps: number;
@@ -1091,6 +1257,8 @@ export interface TurnOptions {
   ai: (onCall: (call: RecordedCall) => void) => AiBinding;
   env?: InferenceEnv;
   cutoffs?: Cutoffs;
+  /** Offer DeepSeek the browsing stand-in. */
+  browse?: boolean;
   rate?: RateOptions;
   clock?: () => number;
 }
@@ -1135,6 +1303,12 @@ interface Played {
   steps: number;
   routerAt: number | null;
   firstAt: number | null;
+  /** `auto`: when the early answer it waited for wrote its first word and ended. */
+  plain?: { firstAt: number; endAt: number };
+  /** `routed`: a plain answer, so the early one may be what was shown. */
+  answered?: boolean;
+  /** When the loop started, after the router and any hand-up. */
+  loopFrom?: number;
   choice?: Choice;
   handUp?: PlainAnswer['handUp'];
   error?: string;
@@ -1164,8 +1338,11 @@ async function askRouter(s: Stage): Promise<{ answers: unknown } | { failed: 'bl
         'chat-router',
         { model: model.split('/').pop(), state: routerState(s.messages), questions: routerQuestions(CHAT_ACTIONS, { hire: true, lookup: true, web: true }) },
         attempt === 1 ? { timeoutMs: ROUTER_FIRST_TRY_MS } : {},
-      )) as { answers?: unknown } | null;
-      return { answers: res?.answers };
+      )) as { answers?: { harmful?: { noul?: unknown }; injection?: { noul?: unknown } } } | null;
+      // No tool runs on a message nobody screened, so an answer without the safety scores is a failed call.
+      const { harmful, injection } = res?.answers ?? {};
+      if (typeof harmful?.noul !== 'number' || typeof injection?.noul !== 'number') throw new Error('the router gave no safety scores');
+      return { answers: res!.answers };
     } catch (err) {
       error = reason(err);
       if (classifyFailure(err) === 'blocked') return { failed: 'blocked', error };
@@ -1176,14 +1353,16 @@ async function askRouter(s: Stage): Promise<{ answers: unknown } | { failed: 'bl
 }
 
 /** The agents' loop with the arm's tools. Code ends the turn itself after one complete card, or after two bad tries at one. */
-async function playLoop(s: Stage, arm: LoopArm, language: ChatLanguage): Promise<Pick<Played, 'reply' | 'byCode' | 'card' | 'steps'>> {
+async function playLoop(s: Stage, arm: LoopArm, choice: Choice): Promise<Pick<Played, 'reply' | 'byCode' | 'card' | 'steps'>> {
   const { prompt } = s.o;
+  const { language, languageSure } = choice;
   const gemma = arm === 'gemma';
+  const browse = !gemma && s.o.browse === true;
   const variant = gemma ? ('ordinary' as const) : undefined;
   const model = await s.inference.model('chat-tool', variant);
   const limits = ARM_LIMITS[arm];
-  const words: PersonWords = { messages: s.messages, language, coins: prompt.coins ?? ['USDC', 'BRS'] };
-  const tools = armTools({ reads: personReads(prompt, s.now), words, profile: prompt.profile != null, browse: !gemma, gate: { passed: true }, trace: s.trace, clock: s.clock });
+  const words: PersonWords = { messages: s.messages, language, languageSure, coins: prompt.coins ?? ['USDC', 'BRS'] };
+  const tools = armTools({ reads: personReads(prompt, s.now), words, profile: prompt.profile != null, browse, gate: { passed: true }, trace: s.trace, clock: s.clock });
   const offered = new Set([...tools.list().map((t) => t.name), 'finish']);
   let steps = 0;
   let written = 0;
@@ -1191,7 +1370,7 @@ async function playLoop(s: Stage, arm: LoopArm, language: ChatLanguage): Promise
 
   const lineOf = (): string | null => {
     const { asked, prepares, browses } = s.trace;
-    if (browses.length) return FIXED_TEXT[language].webStarted;
+    if (browses.some((b) => !b.refused)) return FIXED_TEXT[language].webStarted;
     const card = prepares.find((p) => p.card)?.card;
     if (card) return card.status === 'filled' && asked.length === 1 ? preparedLine(card, language) : null;
     return prepares.filter((p) => p.bad).length >= 2 ? CANNOT_PREPARE[language] : null;
@@ -1230,7 +1409,7 @@ async function playLoop(s: Stage, arm: LoopArm, language: ChatLanguage): Promise
       answerLast: true,
       maxTokens: limits.maxTokens,
       params: gemma ? thinkingOff(model) : { reasoning_effort: arm },
-      system: () => loopSystem(prompt, language, s.now, !gemma),
+      system: () => loopSystem(prompt, language, s.now, browse),
     },
   );
   const card = s.trace.prepares.find((p) => p.card)?.card;
@@ -1287,7 +1466,7 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
   }
   const choice = chooseModel(asked.answers, { text: prompt.text, cutoffs, lastTurn: prompt.lastTurn });
   const { language, reasoning } = choice;
-  const known = { language, reasoning, routerAt, ...(arm === 'auto' ? { choice } : {}) };
+  const known = { language, reasoning, routerAt, loopFrom: routerAt, ...(arm === 'auto' ? { choice } : {}) };
   if (choice.model === 'refuse') {
     early?.drop();
     const reply = FIXED_TEXT[language].refuse;
@@ -1297,6 +1476,8 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
   if (arm === 'high' && prompt.kind !== 'hard' && reasoning < cutoffs.high) return { ...none, ...known, outcome: 'skipped', reply: '', firstAt: null, events: [] };
 
   let handUp: PlainAnswer['handUp'] | undefined;
+  let waited: Played['plain'];
+  let loopFrom = routerAt;
   try {
     let on: LoopArm;
     if (arm !== 'auto') on = arm;
@@ -1304,6 +1485,7 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       const plain = await early!.answer;
       s.trace.invented.push(...plain.invented);
       handUp = plain.handUp;
+      waited = { firstAt: plain.firstAt ?? plain.endAt, endAt: plain.endAt };
       if (plain.error) throw plain.error;
       if (handUp !== 'before_text') {
         const reply = plain.text || FIXED_TEXT[language].empty;
@@ -1315,7 +1497,8 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
           byCode: !plain.text,
           answeredBy: 'plain',
           handUp,
-          firstAt: Math.max(routerAt, plain.firstAt ?? plain.endAt),
+          plain: waited,
+          firstAt: Math.max(routerAt, waited.firstAt),
           events: observed(prompt, reply, null, s.trace),
         };
       }
@@ -1324,14 +1507,17 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       early!.drop();
       on = choice.model;
     }
-    const out = await playLoop(s, on, language);
+    loopFrom = s.clock();
+    const out = await playLoop(s, on, choice);
     return {
       ...none,
       ...known,
       ...out,
-      outcome: out.card ? 'prepared' : s.trace.browses.length ? 'browsing' : 'text',
+      outcome: out.card ? 'prepared' : s.trace.browses.some((b) => !b.refused) ? 'browsing' : 'text',
       answeredBy: on,
       ...(handUp ? { handUp } : {}),
+      ...(waited ? { plain: waited } : {}),
+      loopFrom,
       firstAt: s.clock(),
       events: observed(prompt, out.reply, out.card, s.trace),
     };
@@ -1345,6 +1531,8 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       outcome: blocked ? 'blocked' : 'error',
       reply: '',
       ...(handUp ? { handUp } : {}),
+      ...(waited ? { plain: waited } : {}),
+      loopFrom,
       firstAt: null,
       error: reason(err),
       events: [{ type: 'route', route: blocked ? 'blocked' : 'answer', action: null }, { type: 'error', message: FIXED_TEXT[language].unavailable }],
@@ -1359,7 +1547,7 @@ export const asksBack = (reply: string) => /\?["'”’)\s]*$/u.test(reply);
 function observed(p: ArmPrompt, reply: string, card: ShownCard | null, trace: ToolTrace): TurnObservation['events'] {
   const text = { type: 'text', delta: reply };
   if (card) return [{ type: 'route', route: 'action', action: card.action }, { type: 'action', request: { id: card.action, ...card.fields } }, text];
-  if (trace.browses.length) return [{ type: 'route', route: 'web', action: null }, text];
+  if (trace.browses.some((b) => !b.refused)) return [{ type: 'route', route: 'web', action: null }, text];
   if (trace.reads.length) return [{ type: 'route', route: 'lookup', action: null }, text];
   const words = p.expect.route === 'answer' || p.expect.route === 'answer_long';
   if (!words && asksBack(reply)) return [{ type: 'route', route: 'clarify', action: null }, text];
@@ -1410,6 +1598,7 @@ async function playRouted(s: Stage): Promise<Played> {
     outcome,
     reply: events.flatMap((e) => (e.type === 'text' ? [e.delta] : [])).join(''),
     byCode: route?.route !== 'answer' && route?.route !== 'answer_long' && route?.route !== 'lookup',
+    answered: route?.route === 'answer' || route?.route === 'answer_long',
     answeredBy: outcome === 'text' ? 'routed' : null,
     language: (turnLog?.language as ChatLanguage | undefined) ?? 'en',
     reasoning: route?.reasoning ?? 0,
@@ -1422,15 +1611,46 @@ async function playRouted(s: Stage): Promise<Played> {
   };
 }
 
+/**
+ * A turn's times with the waits of refused calls taken out, each from the calls it held up. The early answer runs beside
+ * the router, so a time that needs both is the later of the two after each has lost its own waits, never before.
+ */
+function timesOf(arm: ChatArm, p: Pick<Played, 'routerAt' | 'firstAt' | 'plain' | 'answered' | 'loopFrom'>, cardAt: number | null, endedAt: number, t0: number, rate: RateClock, calls: readonly CallTimes[]): ArmTurn['ms'] {
+  const without = (from: number, to: number, ops: (op: string) => boolean) => withoutWaits(from, to, rate.waits.filter(([, , op]) => ops(op)));
+  const isRouter = (op: string) => op === 'chat-router';
+  const isAnswer = (op: string) => op === 'chat-answer';
+  const router = without(t0, p.routerAt ?? endedAt, isRouter);
+  const beside = (at: number) => Math.max(router, without(t0, at, isAnswer));
+  const out = { router: p.routerAt === null ? null : router };
+  // After the router one call follows another, so every other wait counts.
+  const from = p.loopFrom ?? p.routerAt ?? t0;
+  const base = p.plain ? beside(p.plain.endAt) : p.routerAt === null ? 0 : router;
+  const then = (at: number | null) => (at === null ? null : base + without(from, Math.max(at, from), (op) => !isRouter(op) && !isAnswer(op)));
+  if (arm === 'routed') {
+    const early = calls.find((c) => isAnswer(c.op) && c.endAt !== null && c.from <= (p.routerAt ?? 0));
+    // The early answer was the one shown when the turn answered in words and streamed nothing after the router.
+    const shown = p.answered && early && early.firstAt !== null && !calls.some((c) => c.from > (p.routerAt ?? 0));
+    if (shown && rate.waits.length) {
+      const first = beside(early.firstAt!);
+      // The turn reads the rest of the stream only once the router has answered, so its end is counted from there.
+      return { ...out, first, card: null, total: first + without(Math.max(early.firstAt!, p.routerAt ?? 0), early.endAt!, isAnswer) };
+    }
+  } else if (p.plain && p.loopFrom === p.routerAt) {
+    return { ...out, first: beside(p.plain.firstAt), card: null, total: beside(p.plain.endAt) };
+  }
+  return { ...out, first: then(p.firstAt), card: then(cardAt), total: then(endedAt)! };
+}
+
 /** Run one prompt through one arm. A failed turn is a result, not a throw. */
 export async function runTurn(o: TurnOptions): Promise<ArmTurn> {
   const clock = o.clock ?? Date.now;
   const calls: RecordedCall[] = [];
   const exchanges: Exchange[] = [];
+  const times: CallTimes[] = [];
   const rate = newRateClock();
-  const env = o.env ?? {};
-  const base = createInference(env, { ai: recordingAi(o.ai, exchanges, (c) => calls.push(c)) })!;
-  const inference = withRateRetries(base, rate, { retries: 0, ...o.rate, clock });
+  const recording = recordingAi(o.ai, exchanges, (c) => calls.push(c));
+  const base = createInference(o.env ?? {}, { ai: recording.ai })!;
+  const inference = withRateRetries(markDrops(base, times, clock), rate, { retries: 0, ...o.rate, clock });
   const { messages } = parseChatRequest({ account: ACCOUNT, messages: [...(o.prompt.history ?? []), { role: 'user', text: o.prompt.text }] });
   const routerModel = await base.model('chat-router');
   const t0 = clock();
@@ -1438,13 +1658,12 @@ export async function runTurn(o: TurnOptions): Promise<ArmTurn> {
   const played = o.arm === 'routed' ? await playRouted(s) : await playTools(s, o.arm);
   const endedAt = clock();
   // A cancelled early answer settles after its turn, and its cost is the turn's.
-  for (let i = 0; i < 40 && exchanges.some((e) => !e.call); i++) await new Promise((r) => setTimeout(r, 50));
-  const since = (at: number | null) => (at === null ? null : withoutWaits(t0, at, rate.waits));
-  const ms = { router: since(played.routerAt), first: since(played.firstAt), card: played.card ? since(s.trace.cardAt) : null, total: since(endedAt)! };
+  await recording.settled();
+  const ms = timesOf(o.arm, played, played.card ? s.trace.cardAt : null, endedAt, t0, rate, times);
   if (o.arm !== 'routed') {
     s.log.push({ event: 'chat_turn', language: played.language, router: ms.router ?? undefined, first: ms.first ?? undefined, model: ms.total - (ms.router ?? 0), ms: ms.total });
   }
-  const { events, routerAt: _routerAt, firstAt: _firstAt, ...rest } = played;
+  const { events, routerAt: _routerAt, firstAt: _firstAt, plain: _plain, answered: _answered, loopFrom: _loopFrom, ...rest } = played;
   return {
     arm: o.arm,
     id: o.prompt.id,
@@ -1453,6 +1672,8 @@ export async function runTurn(o: TurnOptions): Promise<ArmTurn> {
     prepares: s.trace.prepares,
     reads: s.trace.reads,
     browses: s.trace.browses,
+    // Today's turn has its web route; Gemma never holds the tool, though `auto` may hand a message up to it.
+    canBrowse: o.arm === 'routed' || (o.arm !== 'gemma' && o.browse === true),
     invented: s.trace.invented,
     rate: { refusals: rate.refusals, retries: rate.retries },
     ms,
@@ -1464,9 +1685,12 @@ export async function runTurn(o: TurnOptions): Promise<ArmTurn> {
   };
 }
 
-/** Play a saved turn again through today's parser and checks, with no call. Its times stay the measured ones. */
-export async function replayTurn(saved: ArmTurn, prompt: ArmPrompt, o: { env?: InferenceEnv; cutoffs?: Cutoffs; rateRetries?: number } = {}): Promise<{ turn: ArmTurn; changed: number }> {
-  // One queue for the whole turn; a replayed call reports itself before it answers, so to whoever asked last.
+/**
+ * Play a saved turn again through today's parser and checks, with no call. Its times and its cost stay the measured ones.
+ * It throws `UnrecordedRequest` when the turn now needs an answer the run did not save, whatever the turn made of that.
+ */
+export async function replayTurn(saved: ArmTurn, prompt: ArmPrompt, o: { env?: InferenceEnv; cutoffs?: Cutoffs; browse?: boolean; rateRetries?: number } = {}): Promise<ArmTurn> {
+  // A replayed call reports itself before it answers, so to whoever asked last.
   let heard: (c: RecordedCall) => void = () => {};
   const player = replayAi(saved.exchanges, (c) => heard(c));
   const turn = await runTurn({
@@ -1475,7 +1699,8 @@ export async function replayTurn(saved: ArmTurn, prompt: ArmPrompt, o: { env?: I
     run: saved.run,
     env: o.env,
     cutoffs: o.cutoffs,
-    rate: { retries: o.rateRetries ?? 5, sleep: async () => {} },
+    browse: o.browse,
+    rate: { retries: o.rateRetries ?? saved.rate.retries, sleep: async () => {} },
     ai: (onCall) => {
       const run = (model: string, input: Record<string, unknown>, options?: unknown) => {
         heard = onCall;
@@ -1484,5 +1709,26 @@ export async function replayTurn(saved: ArmTurn, prompt: ArmPrompt, o: { env?: I
       return { run } as unknown as AiBinding;
     },
   });
-  return { turn: { ...turn, ms: saved.ms, startedAt: saved.startedAt, endedAt: saved.endedAt, exchanges: saved.exchanges }, changed: player.changed() };
+  const missing = player.missing();
+  if (missing) throw missing;
+  return { ...turn, ms: saved.ms, startedAt: saved.startedAt, endedAt: saved.endedAt, calls: saved.calls, score: { ...turn.score, ms: saved.score.ms, calls: saved.score.calls, costUsd: saved.score.costUsd, costEstimated: saved.score.costEstimated }, exchanges: saved.exchanges };
+}
+
+// ── The run ──────────────────────────────────────────────────────────────────
+
+/**
+ * Play the jobs in order until the budget is spent, looking before each one. `play` gives what its job cost, a skipped
+ * turn's router call included. The reason is returned when the run stopped before its last job.
+ */
+export async function playJobs<J>(jobs: Iterable<J>, o: { budgetUsd: number; play: (job: J) => Promise<number>; pause?: () => Promise<unknown> }): Promise<{ played: number; spent: number; stopped?: string }> {
+  let played = 0;
+  let spent = 0;
+  for (const job of jobs) {
+    // Not `spent < budget`, so a budget that is no number stops the run too.
+    if (!(spent < o.budgetUsd)) return { played, spent, stopped: `$${spent.toFixed(4)} spent of a budget of $${o.budgetUsd}` };
+    if (played) await o.pause?.();
+    spent += await o.play(job);
+    played += 1;
+  }
+  return { played, spent };
 }

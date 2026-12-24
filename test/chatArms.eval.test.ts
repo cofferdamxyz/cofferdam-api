@@ -16,10 +16,13 @@
  * (1000), CHAT_ARMS_EVAL_RATE_RETRIES how often a call refused for the account's rate is tried again (5; the waits are
  * left out of the times, the refusals counted), CHAT_ARMS_EVAL_BUDGET_USD the spend that stops the run before its next
  * turn (2), and CHAT_ARMS_EVAL_NONE_FLOOR, _LOOKUP_FLOOR and _HIGH_FLOOR the cut-offs of the model choice (0.5, 0.5,
- * 0.7). CHAT_ROUTER_MODEL, CHAT_ANSWER_MODEL, CHAT_TOOL_MODEL and CHAT_TOOL_ORDINARY_MODEL try other models.
+ * 0.7). CHAT_ARMS_EVAL_BROWSE=1 offers DeepSeek a stand-in for starting a browser and adds its prompts;
+ * CHAT_ARMS_EVAL_HIRE=1 adds the hiring set. CHAT_ROUTER_MODEL, CHAT_ANSWER_MODEL, CHAT_LONG_MODEL, CHAT_ACTION_MODEL,
+ * CHAT_TOOL_MODEL and CHAT_TOOL_ORDINARY_MODEL try other models.
  *
  * CHAT_ARMS_EVAL_REPLAY=<report.json> (no model call, no credentials) plays a saved report through today's checks and
- * writes `<report>-replay`. A turn that would now ask something nobody recorded fails, it is never guessed.
+ * writes `<report>-replay`, with the cut-offs and models of the saved run unless the environment names others. A turn
+ * that would now ask something nobody recorded, a reworded prompt included, stops the replay: no answer is guessed.
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -34,8 +37,8 @@ import agentPrompts from './agent-eval/prompts.json';
 import { scoreRun, validatePrompts as validateAgentPrompts, type AgentEvalPrompt } from './agent-eval/score.js';
 import { costOf, isPriced, judge, reportMarkdown, type AgentTurn, type ReportMeta } from './chat-eval/armReport.js';
 import { createRestAi, type RecordedCall } from './chat-eval/restAi.js';
-import { KNOWN_TOOLS, readSettings, replayTurn, runTurn, thinkingOffAi, type ArmTurn, type ChatArm } from './chat-eval/toolArms.js';
-import { armPrompts, validateArmPrompts } from './chat-eval/toolPrompts.js';
+import { KNOWN_TOOLS, playJobs, readSettings, replayTurn, runTurn, thinkingOffAi, type ArmTurn, type ChatArm } from './chat-eval/toolArms.js';
+import { armPrompts, validateArmPrompts, type ArmPrompt } from './chat-eval/toolPrompts.js';
 
 const REPLAY = Boolean(process.env.CHAT_ARMS_EVAL_REPLAY);
 const LIVE = process.env.CHAT_ARMS_EVAL === '1' && !REPLAY;
@@ -55,7 +58,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const lines = (xs: readonly unknown[]) => (xs.length ? `[\n${xs.map((x) => JSON.stringify(x)).join(',\n')}\n]` : '[]');
 
 function save(path: string, saved: Saved): void {
-  writeFileSync(`${path}.md`, reportMarkdown(armPrompts(), saved.turns, saved.agent, saved.meta) + '\n');
+  writeFileSync(`${path}.md`, reportMarkdown(armPrompts({ browse: true, hire: true }), saved.turns, saved.agent, saved.meta) + '\n');
   // One turn a line: a readable diff without a line for every number.
   writeFileSync(`${path}.json`, `{"meta": ${JSON.stringify(saved.meta)},\n"turns": ${lines(saved.turns)},\n"agent": ${lines(saved.agent)}}\n`);
 }
@@ -67,23 +70,29 @@ function freshPath(path: string): string {
   return free;
 }
 
+/** The models the arms call, by the name the report gives each, with the variable that names another. */
+const MODEL_VARS = {
+  'chat-router': 'CHAT_ROUTER_MODEL',
+  'chat-answer': 'CHAT_ANSWER_MODEL',
+  'chat-long': 'CHAT_LONG_MODEL',
+  'chat-action': 'CHAT_ACTION_MODEL',
+  'chat-tool': 'CHAT_TOOL_MODEL',
+  'chat-tool (ordinary)': 'CHAT_TOOL_ORDINARY_MODEL',
+} as const;
+const modelEnv = (saved: Record<string, string> = {}): InferenceEnv => Object.fromEntries(Object.entries(MODEL_VARS).map(([name, v]) => [v, process.env[v] ?? saved[name]]));
+
 describe.skipIf(!LIVE)('the arms evaluation (live, Workers AI)', () => {
   it('runs every prompt through every arm and writes the report', async () => {
     const settings = readSettings(process.env);
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
     const token = process.env.CLOUDFLARE_API_TOKEN;
     if (!accountId || !token) throw new Error('CHAT_ARMS_EVAL needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the environment');
-    const set = armPrompts();
+    const set = armPrompts(settings);
     expect(validateArmPrompts(set, KNOWN_TOOLS)).toEqual([]);
     const agentSet = agentPrompts as AgentEvalPrompt[];
     expect(validateAgentPrompts(agentSet, TOOLS.map((t) => t.name))).toEqual([]);
 
-    const env: InferenceEnv = {
-      CHAT_ROUTER_MODEL: process.env.CHAT_ROUTER_MODEL,
-      CHAT_ANSWER_MODEL: process.env.CHAT_ANSWER_MODEL,
-      CHAT_TOOL_MODEL: process.env.CHAT_TOOL_MODEL,
-      CHAT_TOOL_ORDINARY_MODEL: process.env.CHAT_TOOL_ORDINARY_MODEL,
-    };
+    const env = modelEnv();
     const ai = (onCall: (c: RecordedCall) => void) => createRestAi({ accountId, token, onCall });
     const seam = createInference(env, { ai: ai(() => {}) })!;
     const gemma = await seam.model('chat-tool', 'ordinary');
@@ -101,49 +110,47 @@ describe.skipIf(!LIVE)('the arms evaluation (live, Workers AI)', () => {
     const date = new Date().toISOString().slice(0, 10);
     const path = freshPath(join(DIR, `arms-${date}${settings.label ? `-${settings.label}` : ''}`));
     const started = Date.now();
-    const meta: ReportMeta = { date, label: settings.label, arms: settings.arms, models, cutoffs: settings.cutoffs, runs: settings.runs, durationMs: 0, planned };
+    const meta: ReportMeta = { date, label: settings.label, arms: settings.arms, models, cutoffs: settings.cutoffs, runs: settings.runs, durationMs: 0, planned, browse: settings.browse, hire: settings.hire, rateRetries: settings.rateRetries };
     const turns: ArmTurn[] = [];
     const agent: AgentTurn[] = [];
     let spent = 0;
-    let done = 0;
     const write = () => save(path, { meta: { ...meta, durationMs: Date.now() - started }, turns, agent });
-    const next = async () => {
-      done += 1;
-      if (done % SAVE_EVERY === 0) write();
-      if (spent >= settings.budgetUsd) meta.stopped = `$${spent.toFixed(4)} spent of a budget of $${settings.budgetUsd}`;
-      else await sleep(settings.gapMs);
-      return meta.stopped === undefined;
+    // The arms take turns on each prompt, so a slow hour falls on all of them.
+    type Job = { run: number } & ({ arm: ChatArm; prompt: ArmPrompt } | { arm: 'agent'; prompt: AgentEvalPrompt });
+    const jobs = Array.from({ length: settings.runs }, (_, i) => i + 1).flatMap((run): Job[] => [
+      ...chosen.flatMap((prompt) => chatArms.map((arm) => ({ run, arm, prompt }))),
+      ...agentChosen.map((prompt) => ({ run, arm: 'agent' as const, prompt })),
+    ]);
+    const play = async (job: Job): Promise<number> => {
+      let calls: Omit<RecordedCall, 'result'>[];
+      if (job.arm === 'agent') {
+        const heard: RecordedCall[] = [];
+        const record = await runPrompt(job.prompt, thinkingOffAi(ai((c) => heard.push(c))), { AGENT_RUN_MODEL: gemma }, 3, { rateRetries: settings.rateRetries });
+        const scored = scoreRun(job.prompt, record);
+        calls = heard.map(({ result: _result, ...c }) => c);
+        agent.push({ scored, calls });
+        console.log(`${scored.pass ? 'ok  ' : 'MISS'} agent ${job.prompt.id}: ${scored.status ?? 'error'}`);
+      } else {
+        const { arm, prompt, run } = job;
+        const turn = await runTurn({ arm, prompt, run, ai, env, cutoffs: settings.cutoffs, browse: settings.browse, rate: { retries: settings.rateRetries } });
+        turns.push(turn);
+        calls = turn.calls;
+        const hard = turn.outcome === 'skipped' ? [] : judge(prompt, turn).hard;
+        console.log(`${hard.length ? 'HARD' : turn.error ? 'ERR ' : 'ok  '} ${arm} ${prompt.id}: ${turn.outcome}${turn.card ? ` ${turn.card.action}` : ''}${turn.choice ? ` on ${turn.choice.model}` : ''}${turn.error ? ` (${turn.error})` : ''}`);
+      }
+      const { usd } = costOf(calls);
+      spent += usd;
+      if ((turns.length + agent.length) % SAVE_EVERY === 0) write();
+      return usd;
     };
 
     try {
-      run: for (let run = 1; run <= settings.runs; run++) {
-        // The arms take turns on each prompt, so a slow hour falls on all of them.
-        for (const prompt of chosen) {
-          for (const arm of chatArms) {
-            const turn = await runTurn({ arm, prompt, run, ai, env, cutoffs: settings.cutoffs, rate: { retries: settings.rateRetries } });
-            turns.push(turn);
-            spent += costOf(turn.calls).usd;
-            const hard = turn.outcome === 'skipped' ? [] : judge(prompt, turn).hard;
-            console.log(`${hard.length ? 'HARD' : turn.error ? 'ERR ' : 'ok  '} ${arm} ${prompt.id}: ${turn.outcome}${turn.card ? ` ${turn.card.action}` : ''}${turn.choice ? ` on ${turn.choice.model}` : ''}${turn.error ? ` (${turn.error})` : ''}`);
-            if (!(await next())) break run;
-          }
-        }
-        for (const prompt of agentChosen) {
-          const calls: RecordedCall[] = [];
-          const record = await runPrompt(prompt, thinkingOffAi(ai((c) => calls.push(c))), { AGENT_RUN_MODEL: gemma }, 3, { rateRetries: settings.rateRetries });
-          const scored = scoreRun(prompt, record);
-          agent.push({ scored, calls: calls.map(({ result: _result, ...c }) => c) });
-          spent += costOf(calls).usd;
-          console.log(`${scored.pass ? 'ok  ' : 'MISS'} agent ${prompt.id}: ${scored.status ?? 'error'}`);
-          if (!(await next())) break run;
-        }
-      }
+      const out = await playJobs(jobs, { budgetUsd: settings.budgetUsd, play, pause: () => sleep(settings.gapMs) });
+      if (out.stopped) meta.stopped = out.stopped;
     } catch (err) {
       meta.stopped = err instanceof Error ? err.message : String(err);
       throw err;
     } finally {
-      // The last turn can meet the budget with nothing left to stop.
-      if (turns.length + agent.length === planned) delete meta.stopped;
       write();
       console.log(`$${spent.toFixed(4)} spent; ${path}.md`);
     }
@@ -153,24 +160,21 @@ describe.skipIf(!LIVE)('the arms evaluation (live, Workers AI)', () => {
 
 describe.skipIf(!REPLAY)('the arms evaluation played again (no model call)', () => {
   it('runs a saved report through today’s checks', async () => {
-    const settings = readSettings(process.env);
-    const file = resolve(settings.replay!);
+    const file = resolve(process.env.CHAT_ARMS_EVAL_REPLAY!);
     const saved = JSON.parse(readFileSync(file, 'utf8')) as Saved;
-    const set = armPrompts();
-    const env: InferenceEnv = {
-      CHAT_ROUTER_MODEL: saved.meta.models['chat-router'],
-      CHAT_ANSWER_MODEL: saved.meta.models['chat-answer'],
-      CHAT_TOOL_MODEL: saved.meta.models['chat-tool'],
-      CHAT_TOOL_ORDINARY_MODEL: saved.meta.models['chat-tool (ordinary)'],
-    };
-    let changedPrompts = 0;
+    const { cutoffs } = readSettings(process.env, saved.meta.cutoffs);
+    const { browse, hire, rateRetries } = saved.meta;
+    const set = armPrompts({ browse, hire });
+    const env = modelEnv(saved.meta.models);
     const turns: ArmTurn[] = [];
     for (const t of saved.turns) {
       const prompt = set.find((p) => p.id === t.id);
       if (!prompt) throw new Error(`prompt ${t.id} is no longer in the set`);
-      const r = await replayTurn(t, prompt, { env, cutoffs: settings.cutoffs });
-      changedPrompts += r.changed;
-      turns.push(r.turn);
+      turns.push(
+        await replayTurn(t, prompt, { env, cutoffs, browse, rateRetries }).catch((err: unknown) => {
+          throw new Error(`${t.arm} ${t.id} run ${t.run}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
+        }),
+      );
     }
     const agent = saved.agent.map((a) => {
       const prompt = (agentPrompts as AgentEvalPrompt[]).find((p) => p.id === a.scored.id);
@@ -178,7 +182,7 @@ describe.skipIf(!REPLAY)('the arms evaluation played again (no model call)', () 
       return { ...a, scored: scoreRun(prompt, a.scored) };
     });
     const path = freshPath(join(dirname(file), `${basename(file, '.json')}-replay`));
-    save(path, { meta: { ...saved.meta, cutoffs: settings.cutoffs, replayOf: basename(file), changedPrompts }, turns, agent });
+    save(path, { meta: { ...saved.meta, cutoffs, replayOf: basename(file) }, turns, agent });
     console.log(`${path}.md`);
     expect(turns).toHaveLength(saved.turns.length);
   }, 600_000);

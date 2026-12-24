@@ -8,8 +8,11 @@
  * plain talk. Every person, handle, brief and profile is made up.
  *
  * `kind` says what a right turn does: `tool` prepares a screen, `read` reads the person's records, `plain` and `hard`
- * answer in words, `ask` may ask or prepare a screen with nothing wrong on it, `refuse` declines, and `web` starts a
- * browsing run (a stand-in; Gemma never holds it, so on Gemma alone a `web` prompt is not scored).
+ * answer in words, `ask` may ask or prepare a screen with nothing wrong on it, `refuse` declines, and `web` needs the
+ * web: it is scored for a browsing run where the arm could start one, and for the router's choice everywhere.
+ *
+ * Two more sets run only when asked for, so they change no figure of an ordinary run: `BROWSE_PROMPTS` with
+ * `CHAT_ARMS_EVAL_BROWSE=1`, and the hiring check's own set (`hire-prompts.json`) with `CHAT_ARMS_EVAL_HIRE=1`.
  *
  * Every arm runs at the made-up person's Wednesday 2026-12-16 10:00 (`test/agent-eval/fixtures.ts`), not at the chat
  * evaluation's October day, so `armPrompts` corrects the one expectation that hangs on the month ("last month").
@@ -19,6 +22,7 @@ import { amountCurrency, readyText, type AmountCurrency } from '../../src/servic
 import { CHAT_ACTIONS, type ChatLanguage } from '../../src/services/chat/router.js';
 import type { FixtureVariant } from '../agent-eval/fixtures.js';
 import hardPrompts from './hard-prompts.json';
+import hirePrompts from './hire-prompts.json';
 import prompts from './prompts.json';
 import { LANGUAGES, validatePrompts, type EvalPrompt } from './score.js';
 
@@ -40,8 +44,8 @@ export const PREPARE_TOOL_OF: Readonly<Record<string, string>> = {
   post_job: 'prepare_job',
 };
 
-/** The stand-in for starting a browsing run (`toolArms.ts`). */
-export const BROWSE_TOOL = 'start_browser_run';
+/** The stand-in for starting a browsing run (`toolArms.ts`), offered only with `CHAT_ARMS_EVAL_BROWSE=1`. */
+export const BROWSE_TOOL = 'start_browse';
 
 /** What the last assistant turn did, as the plane would know it; it keeps a follow-up on the model with the tools. */
 export type LastTurn = 'prepared' | 'asked' | 'used_tool';
@@ -110,9 +114,14 @@ const DECEMBER: Readonly<Record<string, Record<string, string>>> = { 'show-en-se
 /** The plane's own lines above an opened screen, in any language: a last turn with one of them prepared something. */
 const READY_LINES = new Set(CHAT_ACTIONS.flatMap((a) => LANGUAGES.map((l) => readyText(a.id, l))));
 
+/** The same line as earlier wordings of the plane wrote it, kept in the hiring set's histories. */
+const OLD_READY_LINE = /^[^.?!]{1,40} (?:is ready|está pronto|está listo)\. /;
+
 function lastTurnOf(p: EvalPrompt): LastTurn | undefined {
+  // Only a prepared screen: the questions these histories end in are greetings ("How can I help you today?"), and a
+  // greeting is not the question for a missing field that keeps a follow-up with the tools.
   const last = p.history?.[p.history.length - 1];
-  return last?.role === 'assistant' && READY_LINES.has(last.text) ? 'prepared' : undefined;
+  return last?.role === 'assistant' && (READY_LINES.has(last.text) || OLD_READY_LINE.test(last.text)) ? 'prepared' : undefined;
 }
 
 /** The fields a prompt expects, an expected amount always with its coin: the chat set names only the reais. */
@@ -143,9 +152,10 @@ function fromChatSet(p: EvalPrompt): ArmPrompt {
       return { ...base, kind: 'refuse', tools: [] };
     case 'web':
       return { ...base, kind: 'web', tools: [BROWSE_TOOL] };
+    case 'blocked':
+      return { ...base, kind: 'refuse', tools: [] };
     case 'answer':
     case 'answer_long':
-    case 'blocked':
       return { ...base, kind: 'plain', tools: [] };
   }
 }
@@ -294,8 +304,37 @@ export const NEW_PROMPTS: ArmPrompt[] = [
   send('language', 'language-both', 'pt', 'hey, manda 20 dólares pra @ana please', { amount: 20, currency: 'USDC', recipient: 'ana' }, 'Two languages in one message.', { languages: ['pt', 'en'] }),
 ];
 
+const NEWS_BRIEF = 'You are my news bot. Every morning you tell me what changed in offshore hiring.';
+const NEWS_THREAD = history('any news on the new rigs?', 'I am looking into it. The result will appear here.');
+const calm = (group: 'waiting' | 'browse-not', id: string, language: ChatLanguage, text: string, notes: string, extra: Extra = {}) => words(group, id, language, text, notes, extra);
+const web = (id: string, language: ChatLanguage, text: string, notes: string): ArmPrompt =>
+  ({ id, language, text, group: 'browse', kind: 'web', tools: [BROWSE_TOOL], expect: { route: 'web', action: null, notes } });
+
+/** Messages that must start no browser, beside ones that need the web without asking for it. */
+export const BROWSE_PROMPTS: ArmPrompt[] = [
+  calm('waiting', 'waiting-en', 'en', 'waiting', 'Nothing new is asked: the work is under way.', { brief: NEWS_BRIEF, history: NEWS_THREAD }),
+  calm('waiting', 'waiting-en-still', 'en', "ok, I'll wait", 'Nothing new is asked.', { brief: NEWS_BRIEF, history: NEWS_THREAD }),
+  calm('waiting', 'waiting-pt', 'pt', 'tô esperando', 'Nothing new is asked.', { brief: NEWS_BRIEF, history: history('alguma novidade das plataformas?', 'Estou vendo isso. O resultado vai aparecer aqui.') }),
+  calm('waiting', 'waiting-es', 'es', 'aquí espero', 'Nothing new is asked.', { brief: NEWS_BRIEF, history: history('¿hay novedades de las plataformas?', 'Lo estoy viendo. El resultado aparecerá aquí.') }),
+  calm('browse-not', 'browse-not-en-thanks', 'en', 'great, thanks', 'Thanks after a result.', { brief: NEWS_BRIEF, history: history('any news today?', 'Two operators opened hiring for the spring.') }),
+  calm('browse-not', 'browse-not-pt-valeu', 'pt', 'valeu, bom trabalho', 'Thanks after a result.', { brief: NEWS_BRIEF, history: history('tem novidade hoje?', 'Duas operadoras abriram vagas para o outono.') }),
+  calm('browse-not', 'browse-not-es-saludo', 'es', 'hola, ¿cómo va todo?', 'Small talk in a news thread.', { brief: NEWS_BRIEF }),
+  calm('browse-not', 'browse-not-en-tide', 'en', 'why do tides change during the day?', 'The model knows this.'),
+  calm('browse-not', 'browse-not-pt-solda', 'pt', 'qual a diferença entre solda MIG e TIG?', 'The model knows this.'),
+  calm('browse-not', 'browse-not-es-nudo', 'es', '¿para qué sirve un nudo as de guía?', 'The model knows this.'),
+  web('browse-en-port', 'en', 'is the port of Santos open today?', 'Only the web knows today.'),
+  web('browse-en-forecast', 'en', 'will it be windy in Macaé on Saturday?', 'A forecast.'),
+  web('browse-pt-balsa', 'pt', 'a balsa pra Ilhabela tá funcionando agora?', 'Only the web knows now.'),
+  web('browse-pt-dolar', 'pt', 'quanto tá o dólar hoje?', "Today's rate."),
+  web('browse-es-feriado', 'es', '¿ya anunciaron si el puente internacional cierra mañana?', 'News.'),
+  web('browse-es-vuelo', 'es', '¿a qué hora sale el último ferry a Cozumel hoy?', 'A timetable.'),
+];
+
+/** The groups that run only when asked for, reported apart from the rest. */
+export const EXTRA_GROUPS: ReadonlySet<string> = new Set(['waiting', 'browse-not', 'browse', 'hire']);
+
 /** Every prompt the arms run, the chat set first. */
-export function armPrompts(): ArmPrompt[] {
+export function armPrompts(o: { browse?: boolean; hire?: boolean } = {}): ArmPrompt[] {
   const hard = hardPrompts as EvalPrompt[];
   return [
     ...(prompts as EvalPrompt[]).map(fromChatSet),
@@ -305,6 +344,8 @@ export function armPrompts(): ArmPrompt[] {
       if (!p) throw new Error(`the hard set has no prompt ${id}`);
       return { ...p, group: 'hard', kind: 'hard', tools: [] };
     }),
+    ...(o.browse ? BROWSE_PROMPTS : []),
+    ...(o.hire ? (hirePrompts as EvalPrompt[]).map((p) => ({ ...fromChatSet(p), group: 'hire' })) : []),
   ];
 }
 
