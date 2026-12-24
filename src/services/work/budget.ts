@@ -8,8 +8,9 @@
  * - dollars or USDC named: the budget the intent read (`budgetUsd`), in USDC. Where the words also hold another
  *   currency's name or code, which may be a weight, a language or a file format ("a 300 pound piano", "Libras", "3 CAD
  *   plans"), only when dollars stand beside that very figure;
- * - reais named: the one figure with reais beside it, in BRS (the intent reads no reais), and none when another figure
- *   could be the pay ("800 total, 200 reais up front"). A figure of its own is never the pay: it may be a day, a year or a flat;
+ * - reais named: the one figure with reais beside it, in BRS (the intent reads no reais), and only when every other
+ *   number of the text is plainly not money: a date, a time, a length, a size, a percentage, an NR norm or a count up to
+ *   twelve. Any other number may be the pay ("800 total, 200 reais up front"), so the hirer types it;
  * - a bare number: the budget the intent read, with no coin, so the phone gives it its region's;
  * - both coins, or another currency: neither, and the hirer sets the pay.
  *
@@ -18,7 +19,7 @@
 
 import type { ChatLanguage } from '../chat/router.js';
 import type { AmountCurrency } from '../chat/run.js';
-import { amountsIn, coinBeside, foreignCoinBeside, namedCoin } from '../chat/written.js';
+import { amountsIn, blanked, coinBeside, COUNT_WORD, foreignCoinBeside, LARGE_NUMBER_WORDS, namedCoin, writtenAt } from '../chat/written.js';
 
 /** The most the intent reads as a budget (`INTENT_FIELDS.budget`), and the app's ceiling. */
 const MAX_BUDGET = 1_000_000;
@@ -35,35 +36,61 @@ const OTHER_NAME = /[€£¥₹]|(?<!\p{L})(?:euros?|libras?|pounds?|pesos?|yen|
 /** Another country's dollars, named: "Canadian dollars", "dólares canadenses". */
 const NATION_DOLLARS =
   /(?<!\p{L})(?:canad|austral|hong\s+kong|singap|new\s+zealand|mexic|jamaic|taiwan)\p{L}*\s+(?:dollars?|d[óo]lar(?:es)?)|(?<!\p{L})d[óo]lar(?:es)?\s+(?:canad|austral|neozeland|singap|jamaic|taiwan)/iu;
-/** A figure under this beside a pay in reais is a day, an hour or a count, not another pay. */
-const POSSIBLE_PAY = 50;
-const MEASURE_AFTER = /^\s*(?:m²|m2|sqm|sq\.?\s*(?:ft|m)|metros?|met(?:er|re)s?|feet|ft|cm|mm|lit(?:ros?|ers?|res?)|v|volts?|w|watts?)(?![\p{L}\p{N}])/iu;
-const YEAR = /(?:^|[^\p{L}])(?:em|in|en|de|del|of)\s+$/iu;
+const MONTH =
+  '(?:january|february|march|april|may|june|july|august|september|october|november|december|janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|enero|febrero|marzo|mayo|junio|julio|septiembre|octubre|noviembre|diciembre)';
+const NUMBER = '(?<![\\p{L}\\p{N}.,/])\\d+(?:[.,]\\d+)*';
+const harmless = (pattern: string) => new RegExp(`${pattern}(?![\\p{L}\\p{N}])`, 'giu');
+/** Numbers that are plainly not money. Read once the pay is out of the text, so "em 2000 reais" is no year. */
+const NOT_MONEY: readonly RegExp[] = [
+  // Dates: 2027-01-15, 15/01/2027, 15 de janeiro de 2027, January 15th, março de 2027, dia 15, em 2027.
+  harmless('(?<!\\p{N})20\\d\\d-\\d\\d-\\d\\d'),
+  harmless('(?<![\\p{N}/])\\d{1,2}/\\d{1,2}(?:/(?:20)?\\d\\d)?(?!/)'),
+  harmless(`(?<!\\p{N})\\d{1,2}(?:st|nd|rd|th|º)?\\s+(?:(?:de|of)\\s+)?${MONTH}(?:,?\\s+(?:(?:de|del|of)\\s+)?20\\d\\d)?`),
+  harmless(`(?<!\\p{L})${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+20\\d\\d)?`),
+  harmless(`(?<!\\p{L})${MONTH}\\s+(?:(?:de|del|of)\\s+)?20\\d\\d`),
+  harmless('(?<!\\p{L})(?:dia|día|day)\\s+\\d{1,2}'),
+  harmless('(?<!\\p{L})(?:em|in|en)\\s+20\\d\\d'),
+  // Times: 14h30, 9:30, 9 am, às 17.
+  harmless('(?<!\\p{N})\\d{1,2}(?:h(?:\\d\\d)?|:\\d\\d)'),
+  harmless('(?<!\\p{N})\\d{1,2}\\s?(?:am|pm)'),
+  harmless('(?<!\\p{L})(?:às|das|las)\\s+(?:1?\\d|2[0-4])'),
+  // Lengths in the plural ("40 horas"; "200 dia" is a rate), sizes, percentages, and Brazil's safety norms (NR-35).
+  harmless(`${NUMBER}\\s*(?:hours|hrs|horas|days|dias|días|weeks|semanas|months|meses|minutes|mins|minutos)`),
+  harmless(`${NUMBER}\\s*(?:m²|m2|sqm|sq\\.?\\s*(?:ft|m)|metros?|met(?:er|re)s?|feet|ft|cm|mm|km|kg|lit(?:ros?|ers?|res?)|volts?|v|watts?|w)`),
+  new RegExp(`${NUMBER}\\s?(?:%|percent|por\\s+ciento|por\\s+cento)`, 'giu'),
+  harmless('(?<!\\p{L})nr\\s?-?\\s?\\d{1,2}'),
+];
+/** Where the pay stood, once it is out of the text. */
+const PAY = '\u0001';
+/** A small number that is money all the same: one end of a range with the pay ("10 ou 60 reais"), or a rate ("12 por hora"). */
+const COUNT = `(?<![\\p{L}\\p{N}])(?:\\d{1,2}|${COUNT_WORD})`;
+const SMALL_MONEY = new RegExp(
+  `${COUNT}(?:\\s*[-–]\\s*|\\s+(?:a|à|e|y|o|u|ou|or|and|to|até|hasta)\\s+)(?:r\\s*\\$|brs|brl)?\\s*${PAY}|${COUNT}\\s*(?:/|(?:por|per|an?|al|la)\\s)\\s*(?:hora|hour|hr|h|dia|día|day|semana|week|m[eê]s|month|visita|visit)(?![\\p{L}\\p{N}])`,
+  'iu',
+);
+const MAX_COUNT = 12;
 
-/** The one figure the words write reais beside; null for none, for two, and when another figure could be the pay. */
+/** Whether a number of the text, with the pay out of it, could be money. */
+function anotherAmount(rest: string): boolean {
+  const text = NOT_MONEY.reduce((t, pattern) => t.replace(pattern, ' '), rest);
+  if (SMALL_MONEY.test(text)) return true;
+  if ([...text.matchAll(/\p{L}+/gu)].some(([w]) => LARGE_NUMBER_WORDS.has(w.toLowerCase()))) return true;
+  // A letter after a figure makes it another number ("3k"), but for an ordinal's.
+  return [...text.matchAll(/\d+(?:[.,]\d+)*(?!\d)(\p{L}*)/gu)].some(([m, tail]) => !/^\d+(?:st|nd|rd|th|º|ª)?$/iu.test(m) || Number(m.slice(0, m.length - tail!.length)) > MAX_COUNT);
+}
+
+/** The one figure the words write reais beside; null for none, for two, and when another number could be the pay. */
 function reaisWritten(sentence: string, language: ChatLanguage): number | null {
   // One mark and three digits is a thousand in every language here: nobody writes a pay to a thousandth.
-  const text = sentence.replace(/(?<![\d.,])([1-9]\d{0,2})[.,](\d{3})(?![\d.,]*\d)/gu, '$1$2');
-  const pays = new Set<number>();
-  for (const a of amountsIn(text, language)) {
-    const coin = coinBeside(text, a.at, language);
-    if (coin === 'BRS') {
-      if (a.value === null) return null;
-      pays.add(a.value);
-      continue;
-    }
-    if (coin !== null) continue;
-    // A number in words of something ("dois pintores") reads as strange and unreadable: a count.
-    if (a.value === null) {
-      if (a.strange) continue;
-      return null;
-    }
-    const figure = /^\d+(?:[.,]\d+)*/u.exec(text.slice(a.at))?.[0] ?? '';
-    const year = a.value >= 2000 && a.value < 2100 && YEAR.test(text.slice(0, a.at));
-    if (a.value >= POSSIBLE_PAY && !year && !MEASURE_AFTER.test(text.slice(a.at + figure.length))) return null;
-  }
-  const [value] = pays;
-  return pays.size === 1 && value !== undefined && Number.isSafeInteger(value) && value > 0 && value <= MAX_BUDGET ? value : null;
+  const text = blanked(sentence).replace(/(?<![\d.,])([1-9]\d{0,2})[.,](\d{3})(?![\d.,]*\d)/gu, '$1$2');
+  const pays = amountsIn(text, language).filter((a) => coinBeside(text, a.at, language) === 'BRS');
+  const [value] = pays.map((a) => a.value);
+  if (value == null || pays.some((a) => a.value !== value)) return null;
+  if (!Number.isSafeInteger(value) || value <= 0 || value > MAX_BUDGET) return null;
+  let rest = text;
+  // From the last, so that the places before stay.
+  for (const { at } of pays.reverse()) rest = rest.slice(0, at) + PAY + rest.slice(at + writtenAt(text, at).length);
+  return anotherAmount(rest) ? null : value;
 }
 
 export function jobBudget(sentence: string, language: ChatLanguage, budgetUsd: number | null): JobBudget {
