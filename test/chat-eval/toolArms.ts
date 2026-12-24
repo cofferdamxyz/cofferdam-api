@@ -186,8 +186,8 @@ const NOT_THE_FIGURE_BEFORE = /(?:^|[^\p{N}\p{L}])[.,]$|(?:^|[^\p{L}])(?:half|me
 const BOUND_BEFORE = /(?:^|[^\p{L}])(?:até|hasta|up\s+to)\s*(?:(?:r|us)?\$\s*)?$/iu;
 /** A figure from one number to another; a year and month is a date. */
 const RANGE = /(?<![\p{L}\p{N}.,/:-])(?!(?:19|20)\d\d-\d\d(?!\d))(?:(?:r|us)?\$\s?)?\d+(?:[.,]\d+)*\s?[-–]\s?(?:(?:r|us)?\$\s?)?\d+(?:[.,]\d+)*(?!\p{N}|[-/:.,]\d)/giu;
-/** An amount no figure states: "a dollar", "um real", "a few bucks"; "muda pra um". */
-const VAGUE = /(?<!\p{L})(?:an?|uma?|una?|uno|(?:an?\s+)?couple(?:\s+of)?|(?:an?\s+)?few|some|alguns|algunos|unos)\s+(?:dollars?|bucks?|d[óo]lar(?:es)?|pounds?|euros?|contos?|pesos?|libras?|reais|reales|real(?!\s+\p{L}))(?!\p{L})|(?<!\p{L})(?:pra|para|por|a)\s+(?:um|uno)\s*[.!]?$/giu;
+/** An amount no figure states: "a dollar", "um real", "a few bucks"; "muda pra um"; "20 pra @bia e um pra @ana". */
+const VAGUE = /(?<!\p{L})(?:an?|uma?|una?|uno|(?:an?\s+)?couple(?:\s+of)?|(?:an?\s+)?few|some|alguns|algunos|unos)\s+(?:dollars?|bucks?|d[óo]lar(?:es)?|pounds?|euros?|contos?|pesos?|libras?|reais|reales|real(?!\s+\p{L}))(?!\p{L})|(?<!\p{L})(?:pra|para|por|a)\s+(?:um|uno)\s*[.!]?$|(?<!\p{L})(?:e|y)\s+(?:uma?|uno|una)\s+(?:pra|para|pro|a)(?!\p{L})/giu;
 /** More of the same number after a thousand: "2 mil e 500". */
 const MORE_AFTER = /^\s+(?:e|y|and)?\s*\d/iu;
 
@@ -224,10 +224,10 @@ const NUMBER_WORDS: Record<ChatLanguage, Record<string, number>> = {
 const NUMBER_PARTS: Record<ChatLanguage, ReadonlySet<string>> = {
   en: new Set(['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'eleven', 'twelve', 'thirteen', 'fourteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'hundred', 'thousand', 'million']),
   pt: new Set(['dois', 'duas', 'três', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'onze', 'doze', 'treze', 'catorze', 'quatorze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove', 'cento', 'trezentos', 'quatrocentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos', 'milhão', 'milhões']),
-  es: new Set(['dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'once', 'doce', 'trece', 'catorce', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veinticinco', 'ciento', 'trescientos', 'cuatrocientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos', 'millón', 'millones']),
+  es: new Set(['dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'once', 'doce', 'trece', 'catorce', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veintiuno', 'veintiún', 'veintidós', 'veintidos', 'veintitrés', 'veintitres', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintiseis', 'veintisiete', 'veintiocho', 'veintinueve', 'ciento', 'trescientos', 'cuatrocientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos', 'millón', 'millones']),
 };
 /** Before or after a small number that counts something or points at someone: "the two", "my three kids", "one of them". */
-const COUNTS_BEFORE = /(?<!\p{L})(?:the|this|that|these|those|which|no|any|each|every|other|last|next|my|our|your|both|all|you|os|as|los|las|meus|minhas|mis|nossos|esses|essas|estos|estas|vocês|ustedes|nós|nosotros)\s+$/iu;
+const COUNTS_BEFORE = /(?<!\p{L})(?:the|this|that|these|those|which|any|each|every|other|last|next|my|our|your|both|all|you|os|as|los|las|meus|minhas|mis|nossos|esses|essas|estos|estas|vocês|ustedes|nós|nosotros)\s+$/iu;
 const COUNTS_AFTER = /^\s+(?:of|more|another|gracias|graças|desculpas|disculpas)(?!\p{L})/iu;
 /** "one" is mostly a pronoun: a number only where an amount goes. */
 const ONE_AS_AMOUNT = /(?:^|(?<!\p{L})(?:it|send|pay|make|just|only|to|add))\s*$/iu;
@@ -299,11 +299,12 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
     if (/\d\s*$/.test(before)) continue;
     const coin = COIN_AFTER.test(after);
     if (!coin && (UNIT_AFTER.test(after) || NOT_MONEY_BEFORE.test(before))) continue;
-    // "twenty cents" is not twenty.
-    const value = alone && !NOT_THE_FIGURE_AFTER.test(after) ? NUMBER_WORDS[language][first.w] : undefined;
+    // "twenty cents" is not twenty, nor is "up to twenty" or "half of twenty".
+    const whole = !NOT_THE_FIGURE_AFTER.test(after) && !NOT_THE_FIGURE_BEFORE.test(before) && !BOUND_BEFORE.test(before);
+    const value = alone && whole ? NUMBER_WORDS[language][first.w] : undefined;
     // Not counted as money only where it plainly is not. Left out for any other reason, "make it five" would fall back
     // on an amount of an earlier message.
-    if (alone && !coin && !NOT_THE_FIGURE_AFTER.test(after)) {
+    if (alone && !coin && whole) {
       if (COUNTS_AFTER.test(after) || (value === undefined && COUNTS_BEFORE.test(before))) continue;
       if (first.w === 'one' && !ONE_AS_AMOUNT.test(before)) continue;
     }
@@ -366,16 +367,16 @@ export function namedCoin(text: string, language: ChatLanguage): { named: boolea
 }
 
 const LANGUAGES: readonly ChatLanguage[] = ['en', 'pt', 'es'];
-/** Number words of one language that are common words of another ("dos meus", "once"). */
-const FALSE_FRIENDS = /(?<!\p{L})(?:dos|once)(?!\p{L})/giu;
 
-/** The amounts of a message as its language writes them; when that is not certain, only what every language agrees on. */
+/**
+ * The amounts of a message as its language writes them; when that is not certain, only what every language agrees on. A
+ * word that is a number in one of them alone ("dos", "once") is then unreadable, so the person is asked.
+ */
 function amountsOf(text: string, w: PersonWords): WrittenAmount[] {
   if (w.languageSure) return amountsIn(text, w.language);
   const seen = new Map<number, Set<number | null>>();
   for (const l of LANGUAGES) {
-    const own = l === w.language ? text : text.replace(FALSE_FRIENDS, (m) => ' '.repeat(m.length));
-    for (const a of amountsIn(own, l)) seen.set(a.at, (seen.get(a.at) ?? new Set()).add(a.value));
+    for (const a of amountsIn(text, l)) seen.set(a.at, (seen.get(a.at) ?? new Set()).add(a.value));
   }
   return [...seen].sort((a, b) => a[0] - b[0]).map(([at, v]) => ({ at, value: v.size === 1 ? [...v][0]! : null }));
 }
@@ -406,17 +407,19 @@ export function checkAmount(raw: number, w: PersonWords): { ok: true; amount: nu
 
   const text = w.messages[at]!.text;
   if (w.messages.slice(at + 1).some((m) => m.role === 'user' && CHANGES_AMOUNT.test(m.text))) return drop('amount_changed');
-  if (FOREIGN_DOLLAR.test(text)) return drop('foreign_currency');
+  if (w.messages.slice(at).some((m) => m.role === 'user' && FOREIGN_DOLLAR.test(m.text))) return drop('foreign_currency');
   const coin = amountCurrency(text, w.language);
   if (coin === null) return drop(mentionsOtherCurrency(text) ? 'foreign_currency' : 'both_coins');
-  // A coin the person named after the amount: the number belonged to the old one.
+  // A coin named after the amount: the number belonged to the old one. A bare number has the coin the assistant then
+  // told the person, whatever language the turn is in now; a question that names both coins tells none.
+  const bareNumber = !namedCoin(text, w.language).named;
   for (const m of w.messages.slice(at + 1)) {
-    if (m.role !== 'user') continue;
     const later = namedCoin(m.text, w.language);
+    if (m.role !== 'user' && !(bareNumber && later.coin)) continue;
     if (later.named && later.coin !== coin) return drop('coin_changed');
   }
   // A bare number while another coin is in play: named by the person before, or in the assistant's last question.
-  if (!namedCoin(text, w.language).named) {
+  if (bareNumber) {
     if (!w.languageSure) return drop('language_unsure');
     const earlier = w.messages.slice(0, at);
     const lastAssistant = earlier.filter((m) => m.role === 'assistant').at(-1);
@@ -569,7 +572,7 @@ export interface PrepareCall {
 /** One call of the browsing stand-in. The task is the person's own latest message: a model writes none. */
 export interface BrowseCall {
   task: string;
-  /** Not started: a screen, a run or a read of the person's records came first in the turn. */
+  /** Not started: its arguments did not fit, or a screen, a run or a read of the person's records came first in the turn. */
   refused?: true;
   beforeRouter?: true;
 }
@@ -679,6 +682,7 @@ export function armTools(o: ArmToolsOptions): AgentTools {
     call: async (name, args) => {
       if (browsing && name === BROWSE_TOOL) {
         const bad = violation(BROWSE, args ?? {});
+        if (bad) o.trace.browses.push({ task: '', refused: true, ...(o.gate.passed ? {} : { beforeRouter: true as const }) });
         if (bad) return refused(`The arguments do not fit the tool: ${bad}. Correct them once.`);
         const task = o.words.messages.filter((m) => m.role === 'user').at(-1)?.text ?? '';
         const late = prepared || started || personal;
@@ -790,7 +794,7 @@ export function chooseModel(answers: unknown, o: { text: string; cutoffs: Cutoff
   const base = read({});
   const p = a.action?.probabilities?.none;
   const none = typeof p === 'number' && Number.isFinite(p) ? p : null;
-  const sure = Number(a.language?.probabilities?.[a.language.choice ?? ''] ?? 0) >= LANGUAGE_FLOOR;
+  const sure = a.language?.choice === base.language && Number(a.language.probabilities?.[base.language] ?? 0) >= LANGUAGE_FLOOR;
   const out = { reasoning: base.reasoning, none, language: base.language, languageSure: sure };
   if (base.route === 'refuse') return { ...out, model: 'refuse', votes: [] };
   const votes: Choice['votes'] = [];
@@ -847,49 +851,27 @@ export function fallbackStep(o: { failure: Failure; attempt: number; needsTool: 
   return o.needsTool && again ? 'retry' : 'gemma';
 }
 
-/**
- * The calls Workers AI refused for its rate, and the time spent on them, which no latency counts. Each wait keeps its op:
- * the early answer runs beside the router, and one's wait is no time saved by the other.
- */
+/** The calls Workers AI refused for its rate. A turn with one has no time worth reading, so the report leaves it out of every latency. */
 export interface RateClock {
   refusals: number;
   retries: number;
-  waits: [from: number, to: number, op: string][];
 }
-export const newRateClock = (): RateClock => ({ refusals: 0, retries: 0, waits: [] });
-
-/** The milliseconds from `from` to `to` with the time lost to refused calls taken out, once where two overlap. */
-export function withoutWaits(from: number, to: number, waits: readonly (readonly [number, number, ...unknown[]])[]): number {
-  let lost = 0;
-  let edge = from;
-  for (const [a, b] of [...waits].sort((x, y) => x[0] - y[0])) {
-    const start = Math.max(a, edge);
-    const end = Math.min(b, to);
-    if (end > start) {
-      lost += end - start;
-      edge = end;
-    }
-  }
-  return Math.max(0, to - from - lost);
-}
+export const newRateClock = (): RateClock => ({ refusals: 0, retries: 0 });
 
 export interface RateOptions {
   retries: number;
   /** The first wait, doubled at each try. */
   backoffMs?: number;
   sleep?: (ms: number) => Promise<void>;
-  clock?: () => number;
 }
 
 /** The seam with a refused call tried again: the evaluation's own burst, not the model's behaviour, but counted. */
 export function withRateRetries(inference: ChatInference, rate: RateClock, o: RateOptions): ChatInference {
-  const clock = o.clock ?? Date.now;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   return {
     model: (op, variant) => inference.model(op, variant),
     run: async (op, input, call) => {
       for (let attempt = 0; ; attempt++) {
-        const from = clock();
         try {
           return await inference.run(op, input, call);
         } catch (err) {
@@ -899,7 +881,6 @@ export function withRateRetries(inference: ChatInference, rate: RateClock, o: Ra
           rate.retries += 1;
           const cancelled = new Promise<void>((r) => call?.signal?.addEventListener('abort', () => r(), { once: true }));
           await Promise.race([sleep((o.backoffMs ?? 2_000) * 2 ** attempt), cancelled]);
-          rate.waits.push([from, clock(), op]);
           if (call?.signal?.aborted) throw err;
         }
       }
@@ -1059,38 +1040,15 @@ export function recordingAi(make: (onCall: (call: RecordedCall) => void) => AiBi
   return { ai: { run } as unknown as AiBinding, settled };
 }
 
-/** When each call of an op started, wrote its first word and ended. */
-interface CallTimes {
-  op: string;
-  from: number;
-  firstAt: number | null;
-  endAt: number | null;
-}
-
-/** The seam with a dropped call marked as dropped, whoever dropped it, and the times of its streams noted. */
-function markDrops(inference: ChatInference, times: CallTimes[], clock: () => number): ChatInference {
+/** The seam with a dropped call marked as dropped, whoever dropped it. */
+function markDrops(inference: ChatInference): ChatInference {
   return {
     model: (op, variant) => inference.model(op, variant),
     run: async (op, input, call = {}) => {
       const ctl = new AbortController();
       if (call.signal?.aborted) ctl.abort(DROPPED);
       else call.signal?.addEventListener('abort', () => ctl.abort(DROPPED), { once: true });
-      const t: CallTimes = { op, from: clock(), firstAt: null, endAt: null };
-      const res = await inference.run(op, input, { ...call, signal: ctl.signal });
-      if (!(res instanceof ReadableStream)) return res;
-      times.push(t);
-      const decoder = new TextDecoder();
-      let raw = '';
-      return tap(res as ReadableStream<Uint8Array>, {
-        bytes: (b) => {
-          if (t.firstAt !== null) return;
-          raw += decoder.decode(b, { stream: true });
-          if (/"(?:content|response)":\s*"(?!")(?!(?:\s|\\n)*")/.test(raw)) t.firstAt = clock();
-        },
-        end: (how) => {
-          if (how === 'done') t.endAt = clock();
-        },
-      });
+      return inference.run(op, input, { ...call, signal: ctl.signal });
     },
   };
 }
@@ -1237,7 +1195,7 @@ export interface ArmTurn {
   /** Model steps of the loop; 0 without one. */
   steps: number;
   rate: { refusals: number; retries: number };
-  /** From the turn's start, refused calls taken out. A loop does not stream, so its first word is its whole answer. */
+  /** From the turn's start, as measured: with a refusal in `rate`, waits and all. A loop does not stream, so its first word is its whole answer. */
   ms: { router: number | null; first: number | null; card: number | null; total: number };
   /** The turn's place in the run, for calls a minute. */
   startedAt: number;
@@ -1303,12 +1261,6 @@ interface Played {
   steps: number;
   routerAt: number | null;
   firstAt: number | null;
-  /** `auto`: when the early answer it waited for wrote its first word and ended. */
-  plain?: { firstAt: number; endAt: number };
-  /** `routed`: a plain answer, so the early one may be what was shown. */
-  answered?: boolean;
-  /** When the loop started, after the router and any hand-up. */
-  loopFrom?: number;
   choice?: Choice;
   handUp?: PlainAnswer['handUp'];
   error?: string;
@@ -1466,7 +1418,7 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
   }
   const choice = chooseModel(asked.answers, { text: prompt.text, cutoffs, lastTurn: prompt.lastTurn });
   const { language, reasoning } = choice;
-  const known = { language, reasoning, routerAt, loopFrom: routerAt, ...(arm === 'auto' ? { choice } : {}) };
+  const known = { language, reasoning, routerAt, ...(arm === 'auto' ? { choice } : {}) };
   if (choice.model === 'refuse') {
     early?.drop();
     const reply = FIXED_TEXT[language].refuse;
@@ -1476,8 +1428,6 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
   if (arm === 'high' && prompt.kind !== 'hard' && reasoning < cutoffs.high) return { ...none, ...known, outcome: 'skipped', reply: '', firstAt: null, events: [] };
 
   let handUp: PlainAnswer['handUp'] | undefined;
-  let waited: Played['plain'];
-  let loopFrom = routerAt;
   try {
     let on: LoopArm;
     if (arm !== 'auto') on = arm;
@@ -1485,7 +1435,6 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       const plain = await early!.answer;
       s.trace.invented.push(...plain.invented);
       handUp = plain.handUp;
-      waited = { firstAt: plain.firstAt ?? plain.endAt, endAt: plain.endAt };
       if (plain.error) throw plain.error;
       if (handUp !== 'before_text') {
         const reply = plain.text || FIXED_TEXT[language].empty;
@@ -1497,8 +1446,7 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
           byCode: !plain.text,
           answeredBy: 'plain',
           handUp,
-          plain: waited,
-          firstAt: Math.max(routerAt, waited.firstAt),
+          firstAt: Math.max(routerAt, plain.firstAt ?? plain.endAt),
           events: observed(prompt, reply, null, s.trace),
         };
       }
@@ -1507,7 +1455,6 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       early!.drop();
       on = choice.model;
     }
-    loopFrom = s.clock();
     const out = await playLoop(s, on, choice);
     return {
       ...none,
@@ -1516,8 +1463,6 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       outcome: out.card ? 'prepared' : s.trace.browses.some((b) => !b.refused) ? 'browsing' : 'text',
       answeredBy: on,
       ...(handUp ? { handUp } : {}),
-      ...(waited ? { plain: waited } : {}),
-      loopFrom,
       firstAt: s.clock(),
       events: observed(prompt, out.reply, out.card, s.trace),
     };
@@ -1531,8 +1476,6 @@ async function playTools(s: Stage, arm: Exclude<ChatArm, 'routed'>): Promise<Pla
       outcome: blocked ? 'blocked' : 'error',
       reply: '',
       ...(handUp ? { handUp } : {}),
-      ...(waited ? { plain: waited } : {}),
-      loopFrom,
       firstAt: null,
       error: reason(err),
       events: [{ type: 'route', route: blocked ? 'blocked' : 'answer', action: null }, { type: 'error', message: FIXED_TEXT[language].unavailable }],
@@ -1598,7 +1541,6 @@ async function playRouted(s: Stage): Promise<Played> {
     outcome,
     reply: events.flatMap((e) => (e.type === 'text' ? [e.delta] : [])).join(''),
     byCode: route?.route !== 'answer' && route?.route !== 'answer_long' && route?.route !== 'lookup',
-    answered: route?.route === 'answer' || route?.route === 'answer_long',
     answeredBy: outcome === 'text' ? 'routed' : null,
     language: (turnLog?.language as ChatLanguage | undefined) ?? 'en',
     reasoning: route?.reasoning ?? 0,
@@ -1611,46 +1553,15 @@ async function playRouted(s: Stage): Promise<Played> {
   };
 }
 
-/**
- * A turn's times with the waits of refused calls taken out, each from the calls it held up. The early answer runs beside
- * the router, so a time that needs both is the later of the two after each has lost its own waits, never before.
- */
-function timesOf(arm: ChatArm, p: Pick<Played, 'routerAt' | 'firstAt' | 'plain' | 'answered' | 'loopFrom'>, cardAt: number | null, endedAt: number, t0: number, rate: RateClock, calls: readonly CallTimes[]): ArmTurn['ms'] {
-  const without = (from: number, to: number, ops: (op: string) => boolean) => withoutWaits(from, to, rate.waits.filter(([, , op]) => ops(op)));
-  const isRouter = (op: string) => op === 'chat-router';
-  const isAnswer = (op: string) => op === 'chat-answer';
-  const router = without(t0, p.routerAt ?? endedAt, isRouter);
-  const beside = (at: number) => Math.max(router, without(t0, at, isAnswer));
-  const out = { router: p.routerAt === null ? null : router };
-  // After the router one call follows another, so every other wait counts.
-  const from = p.loopFrom ?? p.routerAt ?? t0;
-  const base = p.plain ? beside(p.plain.endAt) : p.routerAt === null ? 0 : router;
-  const then = (at: number | null) => (at === null ? null : base + without(from, Math.max(at, from), (op) => !isRouter(op) && !isAnswer(op)));
-  if (arm === 'routed') {
-    const early = calls.find((c) => isAnswer(c.op) && c.endAt !== null && c.from <= (p.routerAt ?? 0));
-    // The early answer was the one shown when the turn answered in words and streamed nothing after the router.
-    const shown = p.answered && early && early.firstAt !== null && !calls.some((c) => c.from > (p.routerAt ?? 0));
-    if (shown && rate.waits.length) {
-      const first = beside(early.firstAt!);
-      // The turn reads the rest of the stream only once the router has answered, so its end is counted from there.
-      return { ...out, first, card: null, total: first + without(Math.max(early.firstAt!, p.routerAt ?? 0), early.endAt!, isAnswer) };
-    }
-  } else if (p.plain && p.loopFrom === p.routerAt) {
-    return { ...out, first: beside(p.plain.firstAt), card: null, total: beside(p.plain.endAt) };
-  }
-  return { ...out, first: then(p.firstAt), card: then(cardAt), total: then(endedAt)! };
-}
-
 /** Run one prompt through one arm. A failed turn is a result, not a throw. */
 export async function runTurn(o: TurnOptions): Promise<ArmTurn> {
   const clock = o.clock ?? Date.now;
   const calls: RecordedCall[] = [];
   const exchanges: Exchange[] = [];
-  const times: CallTimes[] = [];
   const rate = newRateClock();
   const recording = recordingAi(o.ai, exchanges, (c) => calls.push(c));
   const base = createInference(o.env ?? {}, { ai: recording.ai })!;
-  const inference = withRateRetries(markDrops(base, times, clock), rate, { retries: 0, ...o.rate, clock });
+  const inference = withRateRetries(markDrops(base), rate, { retries: 0, ...o.rate });
   const { messages } = parseChatRequest({ account: ACCOUNT, messages: [...(o.prompt.history ?? []), { role: 'user', text: o.prompt.text }] });
   const routerModel = await base.model('chat-router');
   const t0 = clock();
@@ -1659,11 +1570,12 @@ export async function runTurn(o: TurnOptions): Promise<ArmTurn> {
   const endedAt = clock();
   // A cancelled early answer settles after its turn, and its cost is the turn's.
   await recording.settled();
-  const ms = timesOf(o.arm, played, played.card ? s.trace.cardAt : null, endedAt, t0, rate, times);
+  const { events, routerAt, firstAt, ...rest } = played;
+  const since = (at: number | null) => (at === null ? null : at - t0);
+  const ms = { router: since(routerAt), first: since(firstAt), card: played.card ? since(s.trace.cardAt) : null, total: endedAt - t0 };
   if (o.arm !== 'routed') {
     s.log.push({ event: 'chat_turn', language: played.language, router: ms.router ?? undefined, first: ms.first ?? undefined, model: ms.total - (ms.router ?? 0), ms: ms.total });
   }
-  const { events, routerAt: _routerAt, firstAt: _firstAt, plain: _plain, answered: _answered, loopFrom: _loopFrom, ...rest } = played;
   return {
     arm: o.arm,
     id: o.prompt.id,

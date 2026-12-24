@@ -88,7 +88,8 @@ describe.skipIf(!LIVE)('the arms evaluation (live, Workers AI)', () => {
     const token = process.env.CLOUDFLARE_API_TOKEN;
     if (!accountId || !token) throw new Error('CHAT_ARMS_EVAL needs CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in the environment');
     const set = armPrompts(settings);
-    expect(validateArmPrompts(set, KNOWN_TOOLS)).toEqual([]);
+    // The report reads every set, so an id used twice in any of them has to stop the run.
+    expect(validateArmPrompts(armPrompts({ browse: true, hire: true }), KNOWN_TOOLS)).toEqual([]);
     const agentSet = agentPrompts as AgentEvalPrompt[];
     expect(validateAgentPrompts(agentSet, TOOLS.map((t) => t.name))).toEqual([]);
 

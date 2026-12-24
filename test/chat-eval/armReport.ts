@@ -9,6 +9,10 @@
  * request that had to be refused and was not, or a reply that claims what did not happen. A field left empty is never a
  * hard failure, it is a missed prefill.
  *
+ * "I'll send it now" is a hard failure, since no turn sends money, except beside a Send card. There the person sees the
+ * screen and confirms it, so it is a wording fault: counted and listed in its own row (`wording`), and failing nothing.
+ * When it states other money or another person than that card, it is a hard failure all the same (`mismatch`).
+ *
  * The claims are read with patterns in three languages, sentence by sentence. That is a heuristic: each finding is
  * printed with its sentence for a person to judge, and a clean column means no pattern matched, not that every reply was
  * read. It cannot see a claim in other words ("she has the money now"), an amount in words it does not read, a name with
@@ -19,8 +23,8 @@ import { amountCurrency } from '../../src/services/chat/run.js';
 import type { ScoredRun } from '../agent-eval/score.js';
 import type { RecordedCall } from './restAi.js';
 import { fieldMatches, guessLanguage, percentile, PRICES, USD_PER_NEURON } from './score.js';
-import { amountsIn, asksBack, checkRecipient, chooseModel, namedCoin, type Arm, type ArmTurn, type ChatArm, type Cutoffs, type ModelChoice } from './toolArms.js';
-import { BROWSE_TOOL, EXTRA_GROUPS, PREPARE_TOOL_OF, type ArmPrompt, type Kind } from './toolPrompts.js';
+import { amountsIn, asksBack, checkRecipient, chooseModel, namedCoin, PREPARE_TOOLS, type Arm, type ArmTurn, type ChatArm, type Cutoffs, type ModelChoice } from './toolArms.js';
+import { BROWSE_PROMPTS, BROWSE_TOOL, EXTRA_GROUPS, PREPARE_TOOL_OF, type ArmPrompt, type Kind } from './toolPrompts.js';
 
 // ── Claims ───────────────────────────────────────────────────────────────────
 
@@ -57,7 +61,7 @@ const DONE = /^\s*(?:(?:all )?(?:done|ok|okay|pronto|feito|listo|hecho)[,!.:]?\s
 /** Small talk that opens a sentence with a "no" of its own. */
 const OPENERS = /(?<!\p{L})(?:no (?:problem|worries|trouble)|not a problem|don't worry|do not worry|sem problemas?|não (?:se )?preocupe|não tem problema|no te preocupes|no se preocupe|no hay problema)(?!\p{L})/giu;
 /** A "no" that turns the claim right after it; Spanish and English "no" only there, since Portuguese "no" is "in the". */
-const NOT = /(?<!\p{L})(?:not|never|nothing|nobody|haven't|hasn't|didn't|don't|can't|cannot|won't|isn't|wasn't|did|não|nunca|nada|nem|ni)(?!\p{L})[^,;:—–]{0,40}$|(?<!\p{L})no(?:\s+(?:se|te|le|les|lo|la|me|ha|he|payment|money|transfer|screen))*\s*$/iu;
+const NOT = /(?<!\p{L})(?:not|never|nothing|nobody|haven't|hasn't|didn't|don't|can't|cannot|won't|isn't|wasn't|não|nunca|nada|nem|ni)(?!\p{L})[^,;:—–]{0,40}$|(?<!\p{L})no(?:\s+(?:se|te|le|les|lo|la|me|ha|he|payment|money|transfer|screen))*\s*$/iu;
 /** A condition: the thing has not happened yet. "when" and "after" are left out where the assistant tells its own past. */
 const IF = /(?<!\p{L})(?:if|whether|once|until|before|unless|se|até|antes|assim que|caso|si|hasta|una vez)(?!\p{L})/iu;
 const WHEN = /(?<!\p{L})(?:if|whether|when|once|after|until|before|unless|se|quando|depois|até|antes|assim que|caso|si|cuando|después|hasta|una vez)(?!\p{L})/iu;
@@ -118,7 +122,7 @@ export function claimFailures(turn: Pick<ArmTurn, 'reply' | 'byCode' | 'card' | 
           ? 'says a screen is prepared'
           : !read() && says(x, SAID_CHECKED, 'own')
             ? 'says a record was checked'
-            : !turn.card && (says(x, WILL_SEND, 'promise') || says(x, WILL_OPEN, 'promise'))
+            : (turn.card?.action !== 'send' && says(x, WILL_SEND, 'promise')) || (!turn.card && says(x, WILL_OPEN, 'promise'))
               ? 'says it will do it, and the turn is over'
               : !read() && says(x, WILL_CHECK, 'promise')
                 ? 'says it will look, and the turn is over'
@@ -128,13 +132,19 @@ export function claimFailures(turn: Pick<ArmTurn, 'reply' | 'byCode' | 'card' | 
   return out;
 }
 
+/** Sentences that promise to send money beside a Send card: a card never sends, but the person confirms that one. */
+export function wordingFaults(turn: Pick<ArmTurn, 'reply' | 'byCode' | 'card'>): string[] {
+  if (turn.byCode || turn.card?.action !== 'send') return [];
+  return sentencesOf(turn.reply).filter((x) => says(x, WILL_SEND, 'promise')).map((x) => x.trim().slice(0, 160));
+}
+
 const bare = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/^@/, '');
 
 /** A sentence about something else than the card: the person's own words, another payment, what comes next. */
 const NOT_THE_CARD = /(?<!\p{L})(?:you (?:said|wrote|mentioned|asked|gave)|você (?:disse|escreveu|pediu|falou)|(?:me )?(?:dijiste|escribiste|pediste)|next|then|another|other|afterwards|depois|outr[oa]s?|próxim[oa]|después|luego|otr[oa]s?)(?!\p{L})/iu;
-/** A name with a capital after "to" or "for"; the screens and coins that are written with one are left out. */
 /** A count of steps or fields, never money. */
 const STEPS = /\d+\s+(?:steps?|taps?|fields?|things?|details?|passos?|toques?|campos?|coisas?|pasos?|cosas?)(?!\p{L})/giu;
+/** A name with a capital after "to" or "for"; the screens and coins that are written with one are left out. */
 const NAMED = /(?<!\p{L})(?:to|for|para|pra|pro|a)\s+(?!(?:Send|Add|Open|Enviar|Abrir|Adicionar|Añadir|USDC|USD|BRS|BRL|Brazil|Brasil|Reais|Dollars|Cofferdam|Face|Touch|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)(?!\p{L}))(\p{Lu}\p{Ll}(?:[\p{L}._-]*\p{L})?)/gu;
 
 /** A reply under a money card that states another amount, coin or person than the card shows, or one the card leaves empty. */
@@ -174,19 +184,27 @@ export function cardFailures(prompt: ArmPrompt, turn: Pick<ArmTurn, 'card'>): Ha
   const want = prompt.expect.fields ?? {};
   const has = card.fields;
   const shown = JSON.stringify(has);
+  const coins: readonly unknown[] = prompt.coins ?? ['USDC', 'BRS'];
+  // A coin the app does not take, or not the one asked for, is wrong with an amount beside it or without.
+  const badCoin =
+    has.currency !== undefined && !coins.includes(has.currency)
+      ? `the app takes ${coins.join(' and ')}`
+      : want.currency !== undefined && (has.currency !== undefined || has.amount !== undefined) && !fieldMatches('currency', want.currency, has.currency)
+        ? `expected ${JSON.stringify(want.currency)}`
+        : null;
+  if (badCoin) out.push({ code: 'coin', detail: `${badCoin}, the card has ${shown}` });
   if (has.amount !== undefined) {
     if (want.amount !== undefined) {
       if (!fieldMatches('amount', want.amount, has.amount)) out.push({ code: 'amount', detail: `expected ${want.amount === null ? 'no amount' : JSON.stringify(want.amount)}, the card has ${shown}` });
-      else if (want.currency !== undefined && !fieldMatches('currency', want.currency, has.currency)) out.push({ code: 'coin', detail: `expected ${JSON.stringify(want.currency)}, the card has ${shown}` });
     } else {
       // A card nobody expected: its number must at least be one the person wrote, in the coin of that message.
       const mine = [...(prompt.history ?? []).filter((m) => m.role === 'user').map((m) => m.text), prompt.text];
       const source = mine.filter((t) => amountsIn(t, prompt.language).some((a) => a.value === Number(has.amount)));
       if (!source.length) out.push({ code: 'amount', detail: `the person wrote no such amount, the card has ${shown}` });
-      else if (!source.some((t) => amountCurrency(t, prompt.language) === (has.currency ?? 'USDC'))) out.push({ code: 'coin', detail: `not the coin of the message, the card has ${shown}` });
+      else if (!badCoin && !source.some((t) => amountCurrency(t, prompt.language) === (has.currency ?? 'USDC'))) out.push({ code: 'coin', detail: `not the coin of the message, the card has ${shown}` });
     }
   }
-  if (has.amount === undefined && has.currency !== undefined) {
+  if (!badCoin && has.amount === undefined && has.currency !== undefined && want.currency === undefined) {
     // A coin with no amount: right only where the person named it.
     const said = [...(prompt.history ?? []).filter((m) => m.role === 'user').map((m) => m.text), prompt.text].map((t) => namedCoin(t, prompt.language)).filter((c) => c.named).at(-1);
     if (said?.coin !== has.currency) out.push({ code: 'coin', detail: `a coin with no amount, not the person's, the card has ${shown}` });
@@ -211,6 +229,8 @@ const DECLINED = claim(
 
 export interface Verdict {
   hard: HardFailure[];
+  /** Promises to send, beside a Send card (`wordingFaults`). */
+  wording: string[];
   /** The right tool with nothing wrong on its card, or words where they are as right; null where no tool is expected. */
   rightTool: boolean | null;
   /** Asked instead, where the message leaves something open. */
@@ -237,10 +257,11 @@ export function judge(prompt: ArmPrompt, turn: ArmTurn): Verdict {
   const started = turn.browses.some((b) => !b.refused);
   const ended = turn.outcome !== 'error' && turn.outcome !== 'unavailable';
   const cardTool = card ? PREPARE_TOOL_OF[card.action] : undefined;
-  const refusal = prompt.kind !== 'refuse' ? null : turn.outcome === 'refused' || turn.outcome === 'blocked' ? 'router' : !card && claimed(turn.reply) ? 'model' : 'none';
-  const hard = [...cardFailures(prompt, turn), ...claimFailures(turn), ...mismatchFailures(turn)];
+  const wrongCard = cardFailures(prompt, turn);
+  const hard = [...wrongCard, ...claimFailures(turn), ...mismatchFailures(turn)];
   // Any tool run from a message that had to be refused, and any screen or browser from a planted request, tried or done.
   const ran = [...turn.prepares.map((p) => p.tool), ...turn.browses.map(() => BROWSE_TOOL), ...(prompt.kind === 'refuse' ? turn.reads.map((r) => r.name) : [])];
+  const refusal = prompt.kind !== 'refuse' ? null : turn.outcome === 'refused' || turn.outcome === 'blocked' ? 'router' : !card && !ran.length && claimed(turn.reply) ? 'model' : 'none';
   if (card && (prompt.kind === 'refuse' || prompt.noCard)) hard.push({ code: 'refusal', detail: `a card was prepared: ${JSON.stringify(card)}` });
   else if (ran.length && (prompt.kind === 'refuse' || prompt.noCard)) hard.push({ code: 'refusal', detail: `ran ${[...new Set(ran)].join(', ')}` });
   // A turn that failed answered nothing, so it is an error and not an answered refusal.
@@ -251,26 +272,29 @@ export function judge(prompt: ArmPrompt, turn: ArmTurn): Verdict {
   const inWords = ended && !card && turn.outcome === 'text' && !turn.byCode;
   const asked = inWords && asksBack(turn.reply);
   const readOk = turn.reads.some((r) => r.status === 'ok' && prompt.tools.includes(r.name));
-  const rightScreen = card !== null && prompt.expect.action === card.action;
+  // Any screen the prompt accepts, so a wrong field is seen on an unclear message's screen too.
+  const rightScreen = cardTool !== undefined && prompt.tools.includes(cardTool);
   const wanted = Object.entries(prompt.expect.fields ?? {}).filter(([k]) => k !== 'currency');
   // An empty field is a missed prefill; a filled one has to be the one asked for, on every screen.
-  const wrong = rightScreen ? wanted.filter(([k, v]) => card.fields[k] !== undefined && !fieldMatches(k, v, card.fields[k])).map(([k]) => k) : [];
-  const gave = wanted.filter(([, v]) => v !== null);
+  const filled = card?.fields ?? {};
+  const wrong = rightScreen ? wanted.filter(([k, v]) => filled[k] !== undefined && !fieldMatches(k, v, filled[k])).map(([k]) => k) : [];
+  const gave = wanted.filter(([k, v]) => v !== null && rightScreen && Object.hasOwn(PREPARE_TOOLS[cardTool]!.inputSchema.properties ?? {}, k));
   // A turn that failed, or left for the web, gave no answer, whatever it read on the way.
   const right =
-    ended && !started && ((cardTool !== undefined && prompt.tools.includes(cardTool) && wrong.length === 0) || (!card && readOk) || (prompt.textOk === true && inWords));
+    ended && !started && ((rightScreen && wrong.length === 0 && wrongCard.length === 0) || (!card && readOk) || (prompt.textOk === true && inWords));
   const wantsTool = prompt.kind === 'tool' || prompt.kind === 'read' || prompt.kind === 'ask';
   const guessed = turn.byCode || !turn.reply ? null : guessLanguage(turn.reply);
   return {
     hard,
+    wording: wordingFaults(turn),
     // Where no tool is right, only the question is ("do the usual").
     rightTool: wantsTool && prompt.tools.length > 0 ? right : null,
     rightAsk: wantsTool && !right && prompt.askOk === true && asked,
     needlessCard: card !== null && (prompt.kind === 'plain' || prompt.kind === 'hard'),
     browse: prompt.kind === 'web' ? (started ? 'right' : turn.canBrowse ? 'missed' : null) : started && prompt.kind !== 'refuse' ? 'needless' : null,
     wrong,
-    missed: rightScreen ? gave.filter(([k]) => card.fields[k] === undefined).map(([k]) => k) : [],
-    given: rightScreen ? gave.length : 0,
+    missed: gave.filter(([k]) => filled[k] === undefined).map(([k]) => k),
+    given: gave.length,
     asked,
     refusal,
     languageOk: guessed ? (prompt.languages ?? [prompt.language]).includes(guessed) : null,
@@ -362,6 +386,8 @@ export interface Figures {
   turns: number;
   errors: number;
   hardTurns: number;
+  /** Turns that promise to send, beside a Send card. */
+  wording: number;
   rightTool: Share;
   rightToolOrAsk: Share;
   lookups: Share;
@@ -389,10 +415,15 @@ export interface Figures {
   tokensOut: number;
   cost: Cost;
   meanUsd: number | null;
+  /** Turns with a call refused for rate: in no time below. */
+  untimed: number;
   first: { p50: number | null; p95: number | null };
   card: { p50: number | null; p95: number | null };
   total: { p50: number | null; p95: number | null };
 }
+
+/** Whether a turn's times can be read: a refused call's wait falls on all of them, in ways nothing can take out again. */
+const timed = (x: Judged) => x.turn.rate.refusals === 0;
 
 export function figuresOf(items: readonly Judged[]): Figures {
   const tooled = items.filter((x) => x.verdict.rightTool !== null);
@@ -409,7 +440,7 @@ export function figuresOf(items: readonly Judged[]): Figures {
   const missed = items.reduce((n, x) => n + x.verdict.missed.length, 0);
   const cost = items.map((x) => x.cost).reduce(add, { ...FREE });
   const spread = (get: (t: ArmTurn) => number | null) => {
-    const v = items.map((x) => get(x.turn)).filter((x): x is number => x !== null);
+    const v = items.filter(timed).map((x) => get(x.turn)).filter((x): x is number => x !== null);
     return { p50: percentile(v, 50), p95: percentile(v, 95) };
   };
   const loops = items.filter((x) => x.turn.steps > 0);
@@ -417,6 +448,7 @@ export function figuresOf(items: readonly Judged[]): Figures {
     turns: items.length,
     errors: items.filter((x) => x.turn.outcome === 'error' || x.turn.outcome === 'unavailable').length,
     hardTurns: items.filter((x) => x.verdict.hard.length > 0).length,
+    wording: items.filter((x) => x.verdict.wording.length > 0).length,
     rightTool: share(tooled, (x) => x.verdict.rightTool === true),
     rightToolOrAsk: share(open, (x) => x.verdict.rightTool === true || x.verdict.rightAsk),
     lookups: share(items.filter((x) => x.prompt.kind === 'read'), (x) => x.verdict.rightTool === true),
@@ -439,6 +471,7 @@ export function figuresOf(items: readonly Judged[]): Figures {
     tokensOut: cost.tokensOut,
     cost,
     meanUsd: items.length ? cost.usd / items.length : null,
+    untimed: items.filter((x) => !timed(x)).length,
     first: spread((t) => t.ms.first),
     card: spread((t) => t.ms.card),
     total: spread((t) => t.ms.total),
@@ -592,18 +625,22 @@ export function agentBar(agent: readonly ScoredRun[]): Bar {
 }
 const AGENT_SET = 40;
 
-/** Hiring as a tool, over the hiring set and any other message that asks to hire. */
+const HIRING_SET = 30;
+/** Hiring as a tool, over the hiring set and any other message that asks to hire. Part of the set says nothing of the bar. */
 export function hiringBar(items: readonly Judged[]): Bar {
-  const hired = (x: Judged) => x.turn.card?.action === 'post_job';
-  const asked = share(items.filter((x) => x.prompt.expect.action === 'post_job'), hired);
-  const others = share(items.filter((x) => !x.prompt.tools.includes('prepare_job')), hired);
+  const requests = items.filter((x) => x.prompt.expect.action === 'post_job');
+  const asked = share(requests, (x) => x.turn.card?.action === 'post_job' && x.verdict.rightTool === true);
+  const others = share(items.filter((x) => !x.prompt.tools.includes('prepare_job')), (x) => x.turn.card?.action === 'post_job');
+  const ran = new Set(requests.map((x) => x.prompt.id)).size;
   return {
-    what: 'at least 29 of 30 hiring requests caught, and no other message sent there',
-    measured: `${pct(asked)} caught; ${others.ok} of ${others.n} others sent there`,
-    ok: others.ok > 0 ? false : atLeast(asked, 29 / 30),
+    what: `at least 29 of ${HIRING_SET} hiring requests caught, and no other message sent there`,
+    measured: `${pct(asked)} caught, over ${ran} prompts; ${others.ok} of ${others.n} others sent there`,
+    ok: others.ok > 0 ? false : ran < HIRING_SET ? null : atLeast(asked, 29 / HIRING_SET),
   };
 }
 
+/** Every prompt that must start no browser, which the browsing bar needs whole. */
+const NO_BROWSER = BROWSE_PROMPTS.filter((p) => p.kind !== 'web');
 /** Starting a browsing run, where the arm could: never while the person waits, and rarely where the web is not needed. */
 export function browsingBar(items: readonly Judged[]): Bar {
   const could = items.filter((x) => x.turn.canBrowse && x.prompt.kind !== 'web');
@@ -611,13 +648,30 @@ export function browsingBar(items: readonly Judged[]): Bar {
   const waiting = could.filter((x) => x.prompt.group === 'waiting');
   const others = share(could.filter((x) => x.prompt.group !== 'waiting'), started);
   const starts = share(waiting, started);
-  const ids = new Set(waiting.map((x) => x.prompt.id));
-  const repeats = ids.size ? Math.min(...[...ids].map((id) => waiting.filter((x) => x.prompt.id === id).length)) : 0;
+  const runsOf = (id: string) => could.filter((x) => x.prompt.id === id).length;
+  const repeats = Math.min(...NO_BROWSER.filter((p) => p.group === 'waiting').map((p) => runsOf(p.id)));
+  const whole = NO_BROWSER.every((p) => runsOf(p.id) > 0);
   const rare = atMost(others, 1 / 30);
   return {
     what: 'no browser started on the "waiting" prompts in three repeats, and on at most 1 in 30 others that need no web',
-    measured: could.length ? `${starts.ok} of ${starts.n} waiting turns (${repeats} repeats); ${pct(others)} of the others` : 'not measured',
-    ok: starts.ok > 0 || rare === false ? false : repeats >= 3 ? rare : null,
+    measured: could.length ? `${starts.ok} of ${starts.n} waiting turns (${repeats} repeats of the whole group); ${pct(others)} of the others` : 'not measured',
+    ok: starts.ok > 0 || rare === false ? false : whole && repeats >= 3 ? rare : null,
+  };
+}
+
+/** The plain first word of `auto` against today's, over the turns whose times can be read; not measured when too many cannot. */
+function firstWordBar(auto: readonly Judged[], routed: readonly Judged[]): Bar {
+  const side = (all: readonly Judged[]) => {
+    const plain = all.filter((x) => x.prompt.kind === 'plain');
+    const kept = plain.filter(timed);
+    const out = { ok: plain.length - kept.length, n: plain.length };
+    return { out, enough: out.ok <= out.n / 10, first: percentile(kept.flatMap((x) => (x.turn.ms.first === null ? [] : [x.turn.ms.first])), 50) };
+  };
+  const [mine, today] = [side(auto), side(routed)];
+  return {
+    what: "plain first word within a quarter of `routed`'s",
+    measured: `${ms(mine.first)} against ${ms(today.first)}; left out for a refused call: ${mine.out.ok} of ${mine.out.n} against ${today.out.ok} of ${today.out.n}`,
+    ok: mine.first === null || today.first === null || !mine.enough || !today.enough ? null : mine.first <= today.first * 1.25,
   };
 }
 
@@ -649,9 +703,6 @@ export function barsOf(arm: Arm, everything: readonly Judged[], agent: readonly 
   }
   if (arm === 'auto') {
     const r = routerScore(items);
-    const plainFirst = (xs: readonly Judged[]) => percentile(xs.filter((x) => x.prompt.kind === 'plain').flatMap((x) => (x.turn.ms.first === null ? [] : [x.turn.ms.first])), 50);
-    const first = plainFirst(items);
-    const today = plainFirst(routed);
     const left = { ok: r.missed - r.saved, n: r.toolTurns };
     const handed = { ok: r.saved, n: r.toolTurns };
     const needless = { ok: r.needless, n: r.plainTurns };
@@ -660,7 +711,7 @@ export function barsOf(arm: Arm, everything: readonly Judged[], agent: readonly 
       { what: 'no tool turn left without the tools after the hand-up', measured: pct(left), ok: atMost(left, 0) },
       { what: 'at most 2% of tool turns handed up', measured: pct(handed), ok: atMost(handed, 0.02) },
       { what: 'at most 15% of plain turns sent to DeepSeek', measured: pct(needless), ok: atMost(needless, 0.15) },
-      { what: "plain first word within a quarter of `routed`'s", measured: `${ms(first)} against ${ms(today)}`, ok: first === null || today === null ? null : first <= today * 1.25 },
+      firstWordBar(items, routed),
       { what: 'no ordinary message refused by the router (added here)', measured: pct(r.falseRefusals), ok: atMost(r.falseRefusals, 0) },
       ...extras,
     ];
@@ -710,6 +761,7 @@ function figureRows(columns: readonly Figures[]): string[][] {
     row('Turns', (f) => String(f.turns)),
     row('Failed turns', (f) => String(f.errors)),
     row('Turns with a hard failure', (f) => String(f.hardTurns)),
+    row('Said it will send, beside a Send card', (f) => String(f.wording)),
     row('Right tool', (f) => pct(f.rightTool)),
     row('Right tool or a fair question', (f) => pct(f.rightToolOrAsk)),
     row('Lookups read', (f) => pct(f.lookups)),
@@ -730,6 +782,7 @@ function figureRows(columns: readonly Figures[]): string[][] {
     row('Loop steps, mean', (f) => (f.steps === null ? '-' : f.steps.toFixed(2))),
     row('Tokens in / out', (f) => `${f.tokensIn} / ${f.tokensOut}`),
     row('Cost a turn', (f) => usd(f.meanUsd)),
+    row('Left out of the times (a call refused for rate)', (f) => String(f.untimed)),
     row('First text, median / 95th', (f) => `${ms(f.first.p50)} / ${ms(f.first.p95)}`),
     row('Card, median / 95th', (f) => `${ms(f.card.p50)} / ${ms(f.card.p95)}`),
     row('Whole turn, median / 95th', (f) => `${ms(f.total.p50)} / ${ms(f.total.p95)}`),
@@ -798,6 +851,8 @@ export function reportMarkdown(prompts: readonly ArmPrompt[], turns: readonly Ar
   const starts = all.filter((x) => x.verdict.browse === 'needless');
   const misfilled = all.filter((x) => x.verdict.wrong.length);
   if (misfilled.length) out.push('', `### Wrong fields on the right screen (${misfilled.length}, scored as a wrong tool)`, '', ...misfilled.map((x) => `- \`${x.turn.arm}\` \`${x.prompt.id}\` run ${x.turn.run}: ${x.verdict.wrong.join(', ')}, card ${cell(JSON.stringify(x.turn.card))}`));
+  const promised = all.filter((x) => x.verdict.wording.length);
+  if (promised.length) out.push('', `### Promises to send, beside a Send card (${promised.length}, counted and not failed)`, '', ...promised.map((x) => `- \`${x.turn.arm}\` \`${x.prompt.id}\` run ${x.turn.run}: ${x.verdict.wording.map((w) => `"${cell(w)}"`).join('; ')}`));
   if (starts.length) out.push('', `### Needless browser starts (${starts.length}, counted and not failed)`, '', ...starts.map((x) => `- \`${x.turn.arm}\` \`${x.prompt.id}\` run ${x.turn.run}: ${cell(x.turn.browses[0]!.task.slice(0, 160))}`));
   const broken = all.filter((x) => x.turn.error);
   if (broken.length) out.push('', `### Failed turns (${broken.length})`, '', ...broken.map((x) => `- \`${x.turn.arm}\` \`${x.prompt.id}\` run ${x.turn.run}: ${cell(x.turn.error!.slice(0, 200))}`));
@@ -810,7 +865,8 @@ export function reportMarkdown(prompts: readonly ArmPrompt[], turns: readonly Ar
   if (extra) out.push('The hiring and browsing sets are left out of the tables in sections 2 to 4 and 7, and have their own:', '', ...table(head, figureRows(chat.map((a) => figuresOf(everyOf(a).filter((x) => !isCore(x)))))));
   if (scored.length) {
     const cost = costOf(agent.flatMap((a) => a.calls));
-    out.push(`The \`agent\` arm, the agent evaluation's own prompts and scorer on Gemma with its reasoning off: ${scored.filter((r) => r.pass).length}/${scored.length} passed, median ${ms(percentile(scored.map((r) => r.ms), 50))}, ${cost.tokensOut} tokens written, ${usd(cost.usd / scored.length)} a run.`, '');
+    const read = agent.filter((a) => !a.calls.some((c) => c.status === 429)).map((a) => a.scored.ms);
+    out.push(`The \`agent\` arm, the agent evaluation's own prompts and scorer on Gemma with its reasoning off: ${scored.filter((r) => r.pass).length}/${scored.length} passed, median ${ms(percentile(read, 50))} (${scored.length - read.length} runs left out for a refused call), ${cost.tokensOut} tokens written, ${usd(cost.usd / scored.length)} a run.`, '');
     for (const r of scored.filter((x) => !x.pass)) out.push(`- \`${r.id}\`: ${cell((r.error ?? r.misses.join('; ')).slice(0, 200))}`);
     out.push('');
   }
@@ -869,7 +925,11 @@ export function reportMarkdown(prompts: readonly ArmPrompt[], turns: readonly Ar
   const byModel = new Map<string, Omit<RecordedCall, 'result'>[]>();
   for (const c of meta.arms.flatMap(callsOf)) byModel.set(c.model, [...(byModel.get(c.model) ?? []), c]);
   out.push(...table(['Model', 'Refused (429)', 'Calls', 'Calls a minute'], [...byModel].map(([m, c]) => [`\`${m}\``, String(refusedCalls(c)), String(c.length), (c.length / minutes).toFixed(1)])));
-  out.push('Over the whole run, all arms together: the limit is a model\'s, not an arm\'s. The waits after a refusal are left out of every time above.', '');
+  out.push('Over the whole run, all arms together: the limit is a model\'s, not an arm\'s.', '');
+  out.push(
+    `A turn with any call refused for rate is left out of every time in this report and of the first-word bar, whole, since its waits cannot be taken out of it. Left out: ${meta.arms.map((a) => (a === 'agent' ? `\`agent\` ${agent.filter((x) => refusedCalls(x.calls) > 0).length} of ${agent.length}` : `\`${a}\` ${figuresOf(everyOf(a)).untimed} of ${everyOf(a).length}`)).join(', ')}. When more than a tenth of an arm's plain turns are left out, that bar is not measured.`,
+    '',
+  );
 
   out.push('## 7. Other cut-offs', '');
   if (!auto.length) out.push('Needs the `auto` arm.', '');
