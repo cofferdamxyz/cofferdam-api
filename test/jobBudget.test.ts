@@ -111,6 +111,19 @@ describe('jobBudget: the pay and the coin the words name', () => {
     ['Ajudante, pago de 30 a 120 reais', 'pt'],
     ['Ajudante, entre 10 e R$ 60', 'pt'],
     ['Ajudante, dez ou 60 reais', 'pt'],
+    // A total in thousands, whatever the space before its word.
+    ['Painter, 2 grand total, 200 reais upfront', 'en'],
+    ['Painter, two grand total, 200 reais upfront', 'en'],
+    ['Pintor, 3 k total, 200 reais adiantado', 'pt'],
+    // A rate after its day, which is no date, and a number no month has.
+    ['Pedreiro, por dia 80, 50 reais de transporte', 'pt'],
+    ['Pedreiro, por dia 20, 50 reais de transporte', 'pt'],
+    ['Pedreiro, por dia: 10, 50 reais de transporte', 'pt'],
+    ['Painter, per day 80, 50 reais for lunch', 'en'],
+    ['Albañil, al día 80, 50 reales de transporte', 'es'],
+    ['Pedreiro, dia 80, 50 reais de transporte', 'pt'],
+    ['Pedreiro em março 80 por dia, 50 reais de transporte', 'pt'],
+    ['Diarista, 40/50 a hora, 20 reais de passagem', 'pt'],
   ] as const)('leaves the pay in reais empty when another number could be it: %s', (text, language) => {
     expect(jobBudget(text, language, null)).toEqual({ amount: null, currency: 'BRS' });
   });
@@ -127,6 +140,13 @@ describe('jobBudget: the pay and the coin the words name', () => {
     ['Garçom por 6 horas, R$ 300', 'pt', 300],
     ['Pintor, R$ 400. Repito: 400 reais', 'pt', 400],
     ['Pintor, mil reais', 'pt', 1000],
+    ['Pintor no dia 31, 400 reais', 'pt', 400],
+    ['Pintor dia 05, 400 reais', 'pt', 400],
+    ['Pintor em 31 de março, 400 reais', 'pt', 400],
+    ['A painter on 12/31, 400 reais', 'en', 400],
+    ['Move a grand piano for 400 reais', 'en', 400],
+    ['Every day 2 painters, 400 reais', 'en', 400],
+    ['Garçom todo dia 10 horas, 400 reais', 'pt', 400],
   ] as const)('reads the pay beside a date, a time, a size or a small count: %s', (text, language, amount) => {
     expect(jobBudget(text, language, null)).toEqual({ amount, currency: 'BRS' });
   });

@@ -39,16 +39,19 @@ const NATION_DOLLARS =
 const MONTH =
   '(?:january|february|march|april|may|june|july|august|september|october|november|december|janeiro|fevereiro|março|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro|enero|febrero|marzo|mayo|junio|julio|septiembre|octubre|noviembre|diciembre)';
 const NUMBER = '(?<![\\p{L}\\p{N}.,/])\\d+(?:[.,]\\d+)*';
+/** A day of a month: "80" after "dia" or "março" is a rate. */
+const DAY = '(?:0?[1-9]|[12]\\d|3[01])';
 const harmless = (pattern: string) => new RegExp(`${pattern}(?![\\p{L}\\p{N}])`, 'giu');
 /** Numbers that are plainly not money. Read once the pay is out of the text, so "em 2000 reais" is no year. */
 const NOT_MONEY: readonly RegExp[] = [
   // Dates: 2027-01-15, 15/01/2027, 15 de janeiro de 2027, January 15th, março de 2027, dia 15, em 2027.
   harmless('(?<!\\p{N})20\\d\\d-\\d\\d-\\d\\d'),
-  harmless('(?<![\\p{N}/])\\d{1,2}/\\d{1,2}(?:/(?:20)?\\d\\d)?(?!/)'),
-  harmless(`(?<!\\p{N})\\d{1,2}(?:st|nd|rd|th|º)?\\s+(?:(?:de|of)\\s+)?${MONTH}(?:,?\\s+(?:(?:de|del|of)\\s+)?20\\d\\d)?`),
-  harmless(`(?<!\\p{L})${MONTH}\\s+\\d{1,2}(?:st|nd|rd|th)?(?:,?\\s+20\\d\\d)?`),
+  harmless(`(?<![\\p{N}/])${DAY}/${DAY}(?:/(?:20)?\\d\\d)?(?!/)`),
+  harmless(`(?<!\\p{N})${DAY}(?:st|nd|rd|th|º)?\\s+(?:(?:de|of)\\s+)?${MONTH}(?:,?\\s+(?:(?:de|del|of)\\s+)?20\\d\\d)?`),
+  harmless(`(?<!\\p{L})${MONTH}\\s+${DAY}(?:st|nd|rd|th)?(?:,?\\s+20\\d\\d)?`),
   harmless(`(?<!\\p{L})${MONTH}\\s+(?:(?:de|del|of)\\s+)?20\\d\\d`),
-  harmless('(?<!\\p{L})(?:dia|día|day)\\s+\\d{1,2}'),
+  // Never a rate's: "por dia 20".
+  harmless(`(?<!\\p{L})(?<!(?<!\\p{L})(?:por|per|cada|each|every|al|ao)\\s+)(?:dia|día|day)\\s+${DAY}`),
   harmless('(?<!\\p{L})(?:em|in|en)\\s+20\\d\\d'),
   // Times: 14h30, 9:30, 9 am, às 17.
   harmless('(?<!\\p{N})\\d{1,2}(?:h(?:\\d\\d)?|:\\d\\d)'),
@@ -62,10 +65,13 @@ const NOT_MONEY: readonly RegExp[] = [
 ];
 /** Where the pay stood, once it is out of the text. */
 const PAY = '\u0001';
-/** A small number that is money all the same: one end of a range with the pay ("10 ou 60 reais"), or a rate ("12 por hora"). */
+/**
+ * A small number that is money all the same: one end of a range with the pay ("10 ou 60 reais"), a rate ("12 por hora",
+ * "por dia 10"), or thousands ("2 grand", "3 k").
+ */
 const COUNT = `(?<![\\p{L}\\p{N}])(?:\\d{1,2}|${COUNT_WORD})`;
 const SMALL_MONEY = new RegExp(
-  `${COUNT}(?:\\s*[-–]\\s*|\\s+(?:a|à|e|y|o|u|ou|or|and|to|até|hasta)\\s+)(?:r\\s*\\$|brs|brl)?\\s*${PAY}|${COUNT}\\s*(?:/|(?:por|per|an?|al|la)\\s)\\s*(?:hora|hour|hr|h|dia|día|day|semana|week|m[eê]s|month|visita|visit)(?![\\p{L}\\p{N}])`,
+  `${COUNT}(?:\\s*[-–]\\s*|\\s+(?:a|à|e|y|o|u|ou|or|and|to|até|hasta)\\s+)(?:r\\s*\\$|brs|brl)?\\s*${PAY}|${COUNT}\\s*(?:/|(?:por|per|an?|al|la)\\s)\\s*(?:hora|hour|hr|h|dia|día|day|semana|week|m[eê]s|month|visita|visit)(?![\\p{L}\\p{N}])|(?<!\\p{L})(?:por|per|al)\\s+(?:dia|día|day)[\\s:]+${COUNT}(?![\\p{L}\\p{N}])|${COUNT}(?:\\s?k|\\s*(?:mil|thousand|grand))(?![\\p{L}\\p{N}])`,
   'iu',
 );
 const MAX_COUNT = 12;
