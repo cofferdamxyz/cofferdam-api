@@ -47,9 +47,12 @@ const CODES: ReadonlySet<string> = new Set([
   'eth', 'ether', 'btc', 'bitcoin', 'usdt', 'eurc',
 ]);
 
-/** Whether a text writes the code of a currency the chat has no coin for (ISO 4217's codes, and the common tokens'). */
-function foreignCode(text: string): boolean {
-  const mixed = /\p{Ll}/u.test(text);
+/**
+ * Whether a text writes the code of a currency the chat has no coin for (ISO 4217's codes, and the common tokens').
+ * `beside`: the text is the one word beside a figure, where capitals alone make a word a code ("400 MAD").
+ */
+function foreignCode(text: string, beside = false): boolean {
+  const mixed = beside || /\p{Ll}/u.test(text);
   return [...blanked(text).matchAll(/(?<![\p{L}\p{N}_])\p{L}{3,7}(?![\p{L}\p{N}_])/gu)].some(([w]) => {
     const code = w.toLowerCase();
     return CODES.has(code) && (!CODE_WORDS.has(code) || (mixed && w === w.toUpperCase()));
@@ -60,7 +63,7 @@ function foreignCode(text: string): boolean {
 export function foreignCoinBeside(text: string): boolean {
   if (FOREIGN_DOLLAR.test(text)) return true;
   const beside = blanked(text).matchAll(/(?<![\p{L}\p{N}_])(\p{L}{3,7})\s?(?=\d)|(?<=\d\s?)(\p{L}{3,7})(?![\p{L}\p{N}_])/gu);
-  return [...beside].some((m) => foreignCode(m[1] ?? m[2]!));
+  return [...beside].some((m) => foreignCode(m[1] ?? m[2]!, true));
 }
 
 /** Whether what follows a number names a currency the chat does not know. */
@@ -127,6 +130,13 @@ const NUMBER_PARTS: Record<ChatLanguage, ReadonlySet<string>> = {
   pt: new Set(['dois', 'duas', 'três', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'onze', 'doze', 'treze', 'catorze', 'quatorze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove', 'cento', 'trezentos', 'quatrocentos', 'seiscentos', 'setecentos', 'oitocentos', 'novecentos', 'milhão', 'milhões']),
   es: new Set(['dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'once', 'doce', 'trece', 'catorce', 'dieciséis', 'diecisiete', 'dieciocho', 'diecinueve', 'veintiuno', 'veintiún', 'veintidós', 'veintidos', 'veintitrés', 'veintitres', 'veinticuatro', 'veinticinco', 'veintiséis', 'veintiseis', 'veintisiete', 'veintiocho', 'veintinueve', 'ciento', 'trescientos', 'cuatrocientos', 'seiscientos', 'setecientos', 'ochocientos', 'novecientos', 'millón', 'millones']),
 };
+/** A count's words, up to twelve. */
+const COUNT_WORDS = 'one two three four five six seven eight nine ten eleven twelve dois duas três tres quatro cinco seis sete oito nove dez onze doze dos cuatro siete ocho nueve diez once doce'.split(' ');
+/** Every language's words of a number over twelve, or of a part of one. */
+export const LARGE_NUMBER_WORDS: ReadonlySet<string> = new Set(
+  [...Object.values(NUMBER_WORDS).flatMap((w) => Object.keys(w)), ...Object.values(NUMBER_PARTS).flatMap((w) => [...w])].filter((w) => !COUNT_WORDS.includes(w)),
+);
+export const COUNT_WORD = `(?:${COUNT_WORDS.join('|')})`;
 /** Before or after a small number that counts something or points at someone: "the two", "my three kids", "one of them". */
 const COUNTS_BEFORE = /(?<!\p{L})(?:the|this|that|these|those|which|any|each|every|other|last|next|my|our|your|both|all|you|os|as|los|las|meus|minhas|mis|nossos|esses|essas|estos|estas|vocês|ustedes|nós|nosotros)\s+$/iu;
 const COUNTS_AFTER = /^\s+(?:of|more|another|gracias|graças|desculpas|disculpas)(?!\p{L})/iu;
@@ -135,7 +145,7 @@ const ONE_AS_AMOUNT = /(?:^|(?<!\p{L})(?:it|send|pay|make|just|only|to|add))\s*$
 const JOINERS: ReadonlySet<string> = new Set(['e', 'y', 'and']);
 
 /** The text with links, handles and the phone's placeholders blanked at the same length: their digits are no amount. */
-function blanked(text: string): string {
+export function blanked(text: string): string {
   // Full-width digits are digits: one character for one, so every place stays.
   return text.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/https?:\/\/\S+|\[[A-Z]+_\d+\]|@[\p{L}\p{N}._-]+|\S+@\S+/gu, (m) => ' '.repeat(m.length));
 }
@@ -214,15 +224,21 @@ export function amountsIn(text: string, language: ChatLanguage): WrittenAmount[]
   return out.sort((a, b) => a.at - b.at);
 }
 
+/** An amount as it is written, from its first character: the figure or the word, and its thousand. */
+export const writtenAt = (text: string, at: number): string => {
+  const figure = /^(?:\d+(?:[.,]\d+)*|\p{L}+)/u.exec(text.slice(at))?.[0] ?? '';
+  return figure + (THOUSAND_AFTER.exec(text.slice(at + figure.length))?.[0] ?? '');
+};
+
 /** The coin written beside the figure at `at` of `amountsIn`; 'other' for another currency, null for a bare figure. */
 export function coinBeside(text: string, at: number, language: ChatLanguage): AmountCurrency | 'other' | null {
   const t = blanked(text);
   const before = t.slice(0, at);
-  let after = t.slice(at).replace(/^(?:\d+(?:[.,]\d+)*|\p{L}+)/u, '');
-  after = after.replace(THOUSAND_AFTER, '');
+  // "23:30 R$250": the mark belongs to the figure after it.
+  const after = t.slice(at + writtenAt(t, at).length).replace(/^\s*(?:r\s?|us?)?\$\s*(?=\d)/iu, ' ; ');
   const next = /^\s?(\p{L}{3,7})(?![\p{L}\p{N}_])/u.exec(after);
   if (new RegExp(`${FOREIGN_DOLLAR.source}\\s*$`, 'iu').test(before) || /[€£¥₹]\s*$/u.test(before)) return 'other';
-  if ((next && foreignCode(next[1]!)) || new RegExp(`^\\s*${NATION.source}`, 'iu').test(after)) return 'other';
+  if ((next && foreignCode(next[1]!, true)) || new RegExp(`^\\s*${NATION.source}`, 'iu').test(after)) return 'other';
   const real = language === 'en' ? 'reals' : 'reals?';
   const brs = new RegExp(`^\\s*(?:r\\s?\\$|(?:reais|reales|${real}|brs|brl|contos?)(?![${L}\\p{N}]))`, 'iu');
   if (/(?:(?<!\p{L})r\s*\$|(?<!\p{L})(?:brs|brl))\s*$/iu.test(before) || brs.test(after)) return 'BRS';

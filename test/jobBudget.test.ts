@@ -85,4 +85,62 @@ describe('jobBudget: the pay and the coin the words name', () => {
   ] as const)('drops a figure whose own coin is another: %s', (text, language) => {
     expect(jobBudget(text, language, 400)).toEqual({ amount: null, currency: null });
   });
+
+  it.each([
+    // A deposit or an extra is not the pay, however the total beside it is written.
+    ['Pintor amanhã, R$ 300-400, R$ 100 de sinal', 'pt'],
+    ['Pintor, 800 euros total, 200 reais adiantado', 'pt'],
+    ['Pintor, total de 2000, 200 reais de sinal', 'pt'],
+    ['Pintor, pagamento de 2050, sendo 500 reais adiantados', 'pt'],
+    ['Diarista, 40 por hora, 200 reais de material', 'pt'],
+    ['Diarista, 12 por hora, 200 reais de material', 'pt'],
+    ['Diarista, 10/hora, 200 reais de material', 'pt'],
+    ['Pedreiro, 200 dia, 50 reais de transporte', 'pt'],
+    ['Painter, 40/hour, 200 reais for paint', 'en'],
+    ['Pintor, oitocentos total, 200 reais adiantado', 'pt'],
+    ['Pintor, até 800 total, 200 reais adiantado', 'pt'],
+    ['Pintor, 3k total, 200 reais adiantado', 'pt'],
+    ['Pintor, 3 mil total, 200 reais adiantado', 'pt'],
+    ['Painter, eight hundred total, 200 reais upfront', 'en'],
+    ['Pintor, 45 agora e 300 reais depois', 'pt'],
+    // The number words of another language than the one the caller gave.
+    ['Pintor, oitocentos no total, 200 reais adiantado', 'en'],
+    // A range in words, whatever its size.
+    ['Ajudante, entre 40 e 60 reais', 'pt'],
+    ['Ajudante, 40 ou 60 reais', 'pt'],
+    ['Ajudante, pago de 30 a 120 reais', 'pt'],
+    ['Ajudante, entre 10 e R$ 60', 'pt'],
+    ['Ajudante, dez ou 60 reais', 'pt'],
+  ] as const)('leaves the pay in reais empty when another number could be it: %s', (text, language) => {
+    expect(jobBudget(text, language, null)).toEqual({ amount: null, currency: 'BRS' });
+  });
+
+  it.each([
+    ['Dois pintores no dia 20, das 9 às 17h, 400 reais', 'pt', 400],
+    ['Pintor em 15/01/2027, 14h30, R$ 400', 'pt', 400],
+    ['Pintor em 2027 por 400 reais', 'pt', 400],
+    ['A painter on January 15th at 9:30 am for 400 reais', 'en', 400],
+    ['Eletricista com NR-35, R$ 400', 'pt', 400],
+    ['Garçom, 18:30 às 23:30 R$250', 'pt', 250],
+    ['Pintor dia 15 R$ 400', 'pt', 400],
+    ['Pintor, 400 reais, 50% adiantado', 'pt', 400],
+    ['Garçom por 6 horas, R$ 300', 'pt', 300],
+    ['Pintor, R$ 400. Repito: 400 reais', 'pt', 400],
+    ['Pintor, mil reais', 'pt', 1000],
+  ] as const)('reads the pay beside a date, a time, a size or a small count: %s', (text, language, amount) => {
+    expect(jobBudget(text, language, null)).toEqual({ amount, currency: 'BRS' });
+  });
+
+  it.each([
+    ['plumber, $400 MAD', 'en'],
+    ['plumber, 400 MAD', 'en'],
+    ['plomero, 400 PEN', 'es'],
+    ['PLUMBER, 400 TRY', 'en'],
+  ] as const)('is empty for a currency whose code is also a word: %s', (text, language) => {
+    expect(jobBudget(text, language, 400)).toEqual({ amount: null, currency: null });
+  });
+  it('keeps the pay beside a word that is no code', () => {
+    expect(jobBudget('plumber, $400 all in', 'en', 400)).toEqual({ amount: 400, currency: 'USDC' });
+    expect(jobBudget('plumber, 400 try tomorrow', 'en', 400)).toEqual({ amount: 400, currency: null });
+  });
 });
