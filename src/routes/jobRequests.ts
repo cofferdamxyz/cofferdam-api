@@ -12,7 +12,8 @@
  * - `POST /v1/jobs/request/status` (the hirer): the job as it stands; once the window chose, the chosen worker's account
  *   and inbox for the award (`awardJobEscrow` on the phone), until Base shows the award, which is written into the
  *   worker's schedule (`services/work/jobAward.ts`) and then deletes them. The hirer is answered `awarded` either way
- *   and learns nothing of the worker's schedule.
+ *   and learns nothing of the worker's schedule. While that write fails the job is still chosen here, so a later read
+ *   that Base does not answer says `chosen` again, and one after the job's 24 hours says `closed`.
  * - `POST /v1/work/offers`, `/offers/accept`, `/offers/decline` (the worker): the offers for the account's Work
  *   pseudonym, derived per request, polled by the phone, each by an opaque offer id (never the escrow, whose funder is
  *   the hirer's account); an accept holds the session's account and the inbox it names; a decline inside the window
@@ -238,7 +239,9 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
           // Before the close below: an award the schedule did not take leaves the job chosen for the minute job.
           const landed = await landAward(c.env, jobs, jobId, e, () => accountRootOf(c.env, admitted.account), deps.now(), deps);
           if (!landed.ok) workLog({ event: 'job_award', outcome: 'unwritten', reason: landed.reason });
-          return c.json({ ok: true, state: 'awarded' }, 200);
+          if (!landed.ok || landed.outcome !== 'closed') return c.json({ ok: true, state: 'awarded' }, 200);
+          // The job closed while Base was asked: nothing was written.
+          workLog({ event: 'job_award', outcome: 'closed' });
         }
         if (e.awardedWorker !== ZERO || e.state !== 'Funded') {
           await jobs.close(jobId, deps.now());

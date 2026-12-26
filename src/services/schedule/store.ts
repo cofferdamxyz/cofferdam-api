@@ -16,7 +16,7 @@
  * - **The log** (§2.5). Each entry carries `seq`, `prev` (the SHA-256 of the entry before it; the first's is the hash
  *   of the base Assignment), its own hash, the kind, the target, the effect, the author's side and the time. Entries
  *   are never edited or deleted: a proposal and its answer are separate entries (`accept`, `reject`), and undoing one
- *   is a later `supersede`. An entry is in effect when the Assignment is the worker's own (`self`), or when the other
+ *   is a later `supersede`. Only an offer that never became firm goes with its whole log, when another replaces it. An entry is in effect when the Assignment is the worker's own (`self`), or when the other
  *   side accepted it, and no `supersede` withdrew it.
  * - **The check** (§3.1, §3.2). An accept, a busy self entry and an accepted plan are refused when their committed
  *   intervals overlap another firm Assignment's (`accepted` or `active`, or a self entry marked busy); offers hold no
@@ -526,11 +526,17 @@ export type AwardIssuer = OfferIssuer & { ref: string };
 
 const spans = (list: readonly { start: number; end: number }[]): string => list.map((i) => `${i.start}-${i.end}`).join();
 
-/** Whether a stored offer, with the changes in effect on it, says the draft's own time, place and mode. */
+/**
+ * Whether a stored offer, with the changes in effect on it, says the draft's own time, place, mode and rules. Never while
+ * a change is open on it, from either side: answered after the award, it would alter what both agreed to.
+ */
 function saysTheSame(sql: ScheduleSql, row: Row, draft: AssignmentDraft): boolean {
   if (row.place !== draft.place || row.mode !== draft.mode) return false;
+  const [a, b] = [row.schedule, draft.schedule];
+  if (a.pattern.kind !== b.pattern.kind || (a.timing ?? 'exact') !== (b.timing ?? 'exact') || (a.exclusive ?? false) !== (b.exclusive ?? false)) return false;
   try {
-    const { overrides } = effective(row.issuer, readLog(sql, row.id));
+    const { overrides, pending } = effective(row.issuer, readLog(sql, row.id));
+    if (pending.length) return false;
     const theirs = expand(row.schedule, overrides, EVERYTHING);
     const ours = expand(draft.schedule, [], EVERYTHING);
     return spans(theirs.blocks) === spans(ours.blocks) && spans(committedIntervals(row.schedule, theirs)) === spans(committedIntervals(draft.schedule, ours));
@@ -546,9 +552,10 @@ function saysTheSame(sql: ScheduleSql, row: Row, draft: AssignmentDraft): boolea
  *
  * Written once per issuer and `ref`, whatever became of it: an Assignment that was ever firm (accepted, active,
  * completed, cancelled or terminated) answers its id and stays as it is, so a late repeat never brings an ended job
- * back. An offer still open becomes the accepted Assignment. It keeps its own rules only when they say the same time,
- * place and mode; else it takes the draft's, since the issuer wrote the offer alone and the worker agreed to the draft.
- * An offer that died (declined, withdrawn, expired) never became a commitment and gives way, as in `addOffer`.
+ * back. An offer still open becomes the accepted Assignment, its id, zone and sealed detail kept, when it says the same
+ * (`saysTheSame`). Else it gives way whole, its detail and log too, to a new Assignment under a new id: the issuer wrote
+ * it alone and the worker agreed to the draft. So does an offer that died (declined, withdrawn, expired), as in
+ * `addOffer`.
  */
 export function recordAward(sql: ScheduleSql, draft: AssignmentDraft, issuer: AwardIssuer, id: string, now: number): ScheduleResult<{ id: string; written: boolean; clashes: ClashView[] }> {
   const rows = sql.exec('SELECT * FROM assignments WHERE issuer_key = ? AND job_ref = ? ORDER BY created_at', issuer.key, issuer.ref).toArray().map(rowOf);
@@ -557,19 +564,18 @@ export function recordAward(sql: ScheduleSql, draft: AssignmentDraft, issuer: Aw
   const bad = checkSchedule(draft.schedule);
   if (bad) return { ok: false, error: 'bad_schedule', message: bad };
   const offer = rows.find((r) => r.state === 'offered');
-  const as = offer?.id ?? id;
-  if (offer && saysTheSame(sql, offer, draft)) {
-    setState(sql, offer.id, 'accepted', now);
+  const kept = offer && saysTheSame(sql, offer, draft) ? offer.id : null;
+  if (kept) {
+    setState(sql, kept, 'accepted', now);
   } else {
     for (const r of rows) {
       sql.exec('DELETE FROM log WHERE assignment_id = ?', r.id);
       sql.exec('DELETE FROM assignments WHERE id = ?', r.id);
     }
-    const detail = draft.detail ?? offer?.detail ?? null;
     insert(
       sql,
       {
-        id: as,
+        id,
         issuer: issuer.kind,
         issuerKey: issuer.key,
         schedule: draft.schedule,
@@ -577,13 +583,14 @@ export function recordAward(sql: ScheduleSql, draft: AssignmentDraft, issuer: Aw
         place: draft.place,
         busy: false,
         state: 'accepted',
-        detail,
-        detailHash: detail ? detailHashOf(detail) : null,
+        detail: draft.detail ?? null,
+        detailHash: draft.detail ? detailHashOf(draft.detail) : null,
       },
       now,
       issuer.ref,
     );
   }
+  const as = kept ?? id;
   return { ok: true, id: as, written: true, clashes: clashesWith(sql, as, committedIntervals(draft.schedule, expand(draft.schedule, [], EVERYTHING))) };
 }
 

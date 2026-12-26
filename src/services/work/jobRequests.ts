@@ -423,7 +423,12 @@ export class D1JobRequestStore {
     return job ? { termsHash: job.terms_hash } : null;
   }
 
-  /** Every job waiting for its hirer's award, with when it was chosen; ordered, so a rotation over it is stable. */
+  /** The job's state as it is stored, unsettled; null for a job that is not there. */
+  async stateOf(jobId: string): Promise<string | null> {
+    return (await this.job(jobId))?.state ?? null;
+  }
+
+  /** Every job waiting for its hirer's award, with when it was chosen; ordered, so `dueAwards` can split it over two runs. */
   async chosenJobs(): Promise<{ jobId: string; chosenAt: number }[]> {
     const { results } = await this.db
       .prepare(`SELECT job_id, chosen_at FROM job_requests WHERE state = 'chosen' AND chosen_at IS NOT NULL ORDER BY job_id`)
