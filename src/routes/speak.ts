@@ -23,7 +23,7 @@
  *    named `chat-speak` with no turns (`capEstimate` keeps it out of the cost of a chat turn). Voice may spend at most
  *    half of the account's monthly allowance (`plans.ts` `monthlyCapMicro`: Free's `CHAT_MONTHLY_USD_CAP`, a
  *    paid plan's own), and never past the whole cap: past either, `402 voice_allowance`. The plane's
- *    month past `AI_MONTHLY_BUDGET_USD` answers `503 ai_budget_reached`. Unlike the chat's turn, an unreadable or
+ *    month past the brake of the account's side (`chatUsageStore.ts` `globalBudget`) answers `503 ai_budget_reached`. Unlike the chat's turn, an unreadable or
  *    unbound meter refuses (`503 meter_unavailable`): the refusal costs nothing, the phone speaks.
  *  - **Privacy:** the text never reaches a log line or a store; the strict gateway keeps no log and skips its cache,
  *    and its DLP block answers `422 strict_blocked`. The answer carries `cache-control: no-store`.
@@ -34,12 +34,12 @@ import { getAddress } from 'viem';
 
 import type { Env } from '../env.js';
 import { rootRefusal } from '../services/accountSuccession.js';
-import { accountCapMicro } from '../services/agents/plans.js';
+import { accountAllowance } from '../services/agents/plans.js';
 import { type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { type AuthorityMemo } from '../services/chat/authorityMemo.js';
 import { isStrictBlock } from '../services/chat/run.js';
-import { monthOf, monthResetsAt, parseUsdMicro, type ChatUsageDelta, type ChatUsageStore } from '../services/chatUsageStore.js';
+import { createGlobalSpend, globalBudget, monthOf, monthResetsAt, type ChatUsageDelta, type ChatUsageStore } from '../services/chatUsageStore.js';
 import { InferenceTimeout, MODEL_PRICES, modelCostMicroUsd, type Inference } from '../services/inference/index.js';
 import {
   GEMINI_AUDIO,
@@ -251,14 +251,8 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
     return null;
   }
 
-  let globalSpend: { month: string; microUsd: number; until: number } | null = null;
-  /** The plane-wide spend this month, read at most every `GLOBAL_SPEND_TTL_MS` per isolate (throws when unreadable). */
-  async function spentThisMonth(store: ChatUsageStore, month: string, now: number): Promise<number> {
-    if (globalSpend && globalSpend.month === month && globalSpend.until > now) return globalSpend.microUsd;
-    const row = await store.readGlobal(month);
-    globalSpend = { month, microUsd: row?.estimatedMicroUsd ?? 0, until: now + GLOBAL_SPEND_TTL_MS };
-    return globalSpend.microUsd;
-  }
+  /** The plane-wide spend a budget holds, read at most every `GLOBAL_SPEND_TTL_MS` per isolate (throws when unreadable). */
+  const spentThisMonth = createGlobalSpend(GLOBAL_SPEND_TTL_MS);
 
   routes.post('/', async (c) => {
     let body: unknown;
@@ -304,20 +298,20 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
     if (!store) return c.json({ ok: false, error: 'meter_unavailable' }, 503);
     const now = deps.now();
     const month = monthOf(now);
-    const cap = await accountCapMicro(c.env, account);
-    const budget = parseUsdMicro(c.env.AI_MONTHLY_BUDGET_USD);
+    const { cap, side } = await accountAllowance(c.env, account);
+    const budget = globalBudget(c.env, side);
     let usage: Awaited<ReturnType<ChatUsageStore['read']>>;
     let spent: number;
     try {
-      [usage, spent] = await Promise.all([store.read(account, month), budget != null ? spentThisMonth(store, month, now) : 0]);
+      [usage, spent] = await Promise.all([store.read(account, month), budget.limit != null ? spentThisMonth(store, month, now, budget) : 0]);
     } catch (err) {
       log({ event: 'speak_meter_unreadable', reason: err instanceof Error ? err.name : 'unknown' });
       return c.json({ ok: false, error: 'meter_unavailable' }, 503);
     }
     const resetsAt = monthResetsAt(now);
     const retryAfter = String(Math.max(1, Math.ceil((resetsAt.getTime() - now) / 1000)));
-    if (budget != null && spent >= budget) {
-      log({ event: 'speak_budget_reached', month });
+    if (budget.limit != null && spent >= budget.limit) {
+      log({ event: 'speak_budget_reached', month, side });
       c.header('retry-after', retryAfter);
       return c.json({ ok: false, error: 'ai_budget_reached', resetsAt: resetsAt.toISOString() }, 503);
     }
@@ -343,7 +337,7 @@ export function createSpeakRoutes(deps: SpeakRouteDeps = defaultSpeakRouteDeps) 
       modelMicroUsd: cost,
       at: now,
     };
-    const meter = () => background(c, Promise.all([store.record(account, month, delta), store.recordGlobal(month, delta)]));
+    const meter = () => background(c, Promise.all([store.record(account, month, delta), store.recordGlobal(month, delta, side)]));
 
     if (gemini) {
       const run = (deps.gatewayRun ?? strictGatewayRun)(c.env);

@@ -24,7 +24,7 @@ vi.mock('cloudflare:workers', () => ({
 import { AgentDO, DISABLED_RETRY_MS } from '../src/services/agents/agentDO.js';
 import { buildRunCard, RUN_CARD_LIMITS } from '../src/services/agents/card.js';
 import { AgentCore, RUN_LEASE_MS, type ExecuteInput, type ExecuteResult } from '../src/services/agents/core.js';
-import { createExecutor } from '../src/services/agents/execute.js';
+import { createExecutor, envBrowseSlots, envExecutor, envReservations } from '../src/services/agents/execute.js';
 import { capResult, LoopGuard, MAX_IDENTICAL_CALLS, MAX_TOOL_RESULT_CHARS } from '../src/services/agents/guards.js';
 import { createRunMeter, estimateRunMicroUsd, runDelta, type ReservationPort } from '../src/services/agents/meter.js';
 import { AGENT_PLANS } from '../src/services/agents/plans.js';
@@ -394,16 +394,16 @@ class MemoryUsage implements ChatUsageStore {
   async record(a: string, m: string, d: ChatUsageDelta) {
     this.add(a.toLowerCase(), m, d);
   }
-  async recordGlobal(m: string, d: ChatUsageDelta) {
-    this.add('global', m, d);
+  async recordGlobal(m: string, d: ChatUsageDelta, side: 'free' | 'paid' = 'free') {
+    this.add(side === 'paid' ? 'global:paid' : 'global', m, d);
   }
   async read(a: string) {
     if (this.fail) throw new Error('down');
     return this.rows.get(a.toLowerCase()) ?? null;
   }
-  async readGlobal() {
+  async readGlobal(_m: string, side: 'free' | 'paid' = 'free') {
     if (this.fail) throw new Error('down');
-    return this.rows.get('global') ?? null;
+    return this.rows.get(side === 'paid' ? 'global:paid' : 'global') ?? null;
   }
 }
 
@@ -452,6 +452,99 @@ describe('the meter', () => {
     expect(usage.rows.get('global')).toMatchObject({ estimatedMicroUsd: 1_100 });
     expect(heldMicroUsd(hold.sql, 'account') + heldMicroUsd(hold.sql, 'global')).toBe(0);
     expect(runDelta({ model: DEEPSEEK, calls: 1, tokensIn: 1_000, tokensOut: 100, neurons: null }, 0)).toMatchObject({ model: 'agent-run', estimatedMicroUsd: 420 });
+  });
+
+  it('holds and settles a run on its own side, or on both together while they share a limit', async () => {
+    // One step of DeepSeek holds 2,400 micro-dollars.
+    const spent = (micro: number) => ({ turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd: micro, model: null, modelMicroUsd: 0, at: 0 });
+    const run = async (limits: { budget: number; side: 'free' | 'paid'; budgetRows: ('free' | 'paid')[] }, free: number, paid: number) => {
+      const usage = new MemoryUsage();
+      await usage.recordGlobal('2026-12', spent(free), 'free');
+      await usage.recordGlobal('2026-12', spent(paid), 'paid');
+      const m = createRunMeter({ account: ROOT as `0x${string}`, month: '2026-12', now: () => Date.UTC(2026, 11, 14), limits: { cap: null, ...limits }, usage, hold: memoryHold(), log: () => {} });
+      const r = await m.reserve('r1', DEEPSEEK, 3);
+      if (r.ok) await m.settle('r1', { model: DEEPSEEK, calls: 1, tokensIn: 100, tokensOut: 10, neurons: 100 });
+      return [r.ok, usage.rows.get('global')!.estimatedMicroUsd, usage.rows.get('global:paid')!.estimatedMicroUsd];
+    };
+    const paid = { budget: 10_000, side: 'paid' as const, budgetRows: ['paid' as const] };
+    const free = { budget: 10_000, side: 'free' as const, budgetRows: ['free' as const] };
+    expect(await run(paid, 10_000, 7_600)).toEqual([true, 10_000, 8_700]);
+    expect(await run(paid, 0, 7_601)).toEqual([false, 0, 7_601]);
+    expect(await run(free, 7_600, 10_000)).toEqual([true, 8_700, 10_000]);
+    expect(await run(free, 7_601, 0)).toEqual([false, 7_601, 0]);
+    const shared = ['free' as const, 'paid' as const];
+    expect(await run({ ...paid, budgetRows: shared }, 4_000, 3_600)).toEqual([true, 4_000, 4_700]);
+    expect(await run({ ...paid, budgetRows: shared }, 4_000, 3_601)).toEqual([false, 4_000, 3_601]);
+    expect(await run({ ...free, budgetRows: shared }, 4_000, 3_601)).toEqual([false, 4_000, 3_601]);
+  });
+
+  it('holds the plane’s reservations in one hub while the sides share a limit, then one a side; browser slots in one always', async () => {
+    const asked: string[] = [];
+    const hub = {
+      reserve: async () => true,
+      release: async () => {},
+      acquireBrowse: async () => ({ ok: true }),
+      releaseBrowse: async () => {},
+    };
+    const env = (over: Record<string, string>) =>
+      ({ AGENT_HUB_DO: { getByName: (n: string) => (asked.push(n), hub) }, AI_MONTHLY_BUDGET_USD: '500', ...over }) as never;
+    const names = async (over: Record<string, string>) => {
+      asked.length = 0;
+      const port = envReservations(env(over), ROOT)!;
+      await port.reserve('global', 'r', 1, null, 0, 0);
+      await port.release('global', 'r');
+      await port.reserve('account', 'r', 1, null, 0, 0);
+      return [...asked];
+    };
+    const PAID = { DEV_PRO_ROOTS: ROOT };
+    const both = { AI_MONTHLY_PAID_BUDGET_USD: '7' };
+    expect(await names({})).toEqual(['plane:global', 'plane:global', ROOT]);
+    expect(await names(PAID)).toEqual(['plane:global', 'plane:global', ROOT]);
+    expect(await names(both)).toEqual(['plane:global', 'plane:global', ROOT]);
+    expect(await names({ ...both, ...PAID })).toEqual(['plane:global:paid', 'plane:global:paid', ROOT]);
+    asked.length = 0;
+    await envBrowseSlots(env({ ...both, ...PAID }), ROOT, 'a', AGENT_PLANS.pro)!.acquire('r', 0, 1);
+    expect(asked).toEqual([ROOT, 'plane:global']);
+  });
+
+  it('runs an agent of the env on its account’s side: the rows read, the hub that holds and the row recorded', async () => {
+    const run = async (over: Record<string, string>, spent: Record<string, number>) => {
+      const recorded: string[] = [];
+      const held: string[] = [];
+      const env = {
+        ENVIRONMENT: 'development',
+        AI: { run: async () => ({ choices: [{ message: { content: 'All good.' } }], usage: { prompt_tokens: 100, completion_tokens: 10, neurons: 100 } }) },
+        CHAT_USAGE_DO: {
+          getByName: (n: string) => ({
+            record: async () => void recorded.push(n),
+            read: async (month: string) => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd: spent[n] ?? 0, lastTurnAt: 0, models: [] }),
+          }),
+        },
+        AGENT_HUB_DO: {
+          getByName: (n: string) => ({
+            reserve: async (_s: string, _id: string, micro: number, limit: number | null, used: number) => (held.push(n), limit == null || used + micro <= limit),
+            release: async () => {},
+          }),
+        },
+        AI_MONTHLY_BUDGET_USD: '500',
+        ...over,
+      };
+      const out = await envExecutor(env as never, ROOT, 'a1', () => {}, () => {})(input());
+      // The two rows are written at once, in no order.
+      return { ok: out.ok, held, recorded: recorded.sort() };
+    };
+    const PAID = { DEV_PRO_ROOTS: ROOT };
+    const both = { AI_MONTHLY_PAID_BUDGET_USD: '7' };
+    const full = { 'plane:global': 500_000_000 };
+    expect(await run({ ...both, ...PAID }, full)).toEqual({ ok: true, held: ['plane:global:paid', ROOT], recorded: [ROOT, 'plane:global:paid'] });
+    expect(await run(both, full)).toEqual({ ok: false, held: ['plane:global'], recorded: [] });
+    expect(await run(both, { 'plane:global:paid': 7_000_000 })).toEqual({ ok: true, held: ['plane:global', ROOT], recorded: [ROOT, 'plane:global'] });
+    expect(await run({ ...both, ...PAID }, { 'plane:global:paid': 7_000_000 })).toEqual({ ok: false, held: ['plane:global:paid'], recorded: [] });
+    // No paid amount: 300 + 200 reach the one total, for a paid account too.
+    const shared = { 'plane:global': 300_000_000, 'plane:global:paid': 200_000_000 };
+    expect(await run(PAID, shared)).toEqual({ ok: false, held: ['plane:global'], recorded: [] });
+    expect(await run({}, shared)).toEqual({ ok: false, held: ['plane:global'], recorded: [] });
+    expect(await run(PAID, {})).toEqual({ ok: true, held: ['plane:global', ROOT], recorded: [ROOT, 'plane:global:paid'] });
   });
 
   it('fails closed when the meter cannot be read', async () => {

@@ -411,12 +411,19 @@ export interface Env {
   DEV_PRO_ROOTS?: string;
   /**
    * Global brake: the most the plane spends on hosted AI in a UTC month, in
-   * US dollars, as estimated by the usage meter's plane-wide row. Every
-   * hosted op counts toward it (the chat today, cloud document extraction
-   * when it lands); past it, `POST /v1/chat` answers 503 `ai_budget_reached`.
-   * Unset means no brake.
+   * US dollars, as estimated by the usage meter's plane-wide rows. Every
+   * hosted op counts toward it; past it, a call answers 503
+   * `ai_budget_reached`. It holds free and paid use together while
+   * `AI_MONTHLY_PAID_BUDGET_USD` is unset, and free use alone once that is
+   * set. Unset means no brake.
    */
   AI_MONTHLY_BUDGET_USD?: string;
+  /**
+   * Paid use's own monthly brake, in US dollars (workspace decision 0112 rule
+   * 11). Unset, empty, zero or not a number: paid use stays with free use
+   * under `AI_MONTHLY_BUDGET_USD` (`services/chatUsageStore.ts` `globalBudget`).
+   */
+  AI_MONTHLY_PAID_BUDGET_USD?: string;
 
   // ── Cofferdam Work (workspace docs/product/engine.md) ───────────
   /**

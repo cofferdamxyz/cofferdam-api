@@ -37,7 +37,11 @@ const FREE_ROOT = '0x' + 'cd'.repeat(20);
 /** A usage store in memory: the deltas recorded, and a month's spend to start from. */
 class MemoryUsage implements ChatUsageStore {
   readonly records: { scope: string; delta: ChatUsageDelta }[] = [];
-  constructor(private readonly spent = 0) {}
+  readonly sides: string[] = [];
+  constructor(
+    private readonly spent = 0,
+    private readonly plane: { free: number; paid: number } = { free: 0, paid: 0 },
+  ) {}
   private row(micro: number): ChatMonthUsage {
     return { month: '2026-12', turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd: micro, lastTurnAt: 0, models: [] };
   }
@@ -48,12 +52,13 @@ class MemoryUsage implements ChatUsageStore {
   read() {
     return Promise.resolve(this.row(this.spent));
   }
-  recordGlobal(_m: string, delta: ChatUsageDelta) {
+  recordGlobal(_m: string, delta: ChatUsageDelta, side: 'free' | 'paid' = 'free') {
+    this.sides.push(side);
     this.records.push({ scope: 'plane:global', delta });
     return Promise.resolve();
   }
-  readGlobal() {
-    return Promise.resolve(this.row(0));
+  readGlobal(_m: string, side: 'free' | 'paid' = 'free') {
+    return Promise.resolve(this.row(this.plane[side]));
   }
 }
 
@@ -238,6 +243,20 @@ describe('web_read', () => {
     const records = (usage as MemoryUsage).records;
     expect(records.map((x) => x.scope.toLowerCase())).toEqual([OWNER_ROOT.toLowerCase(), 'plane:global']);
     for (const { delta } of records) expect(delta).toMatchObject({ turns: 0, model: 'web-read', browserSeconds: 4, estimatedMicroUsd: 100, modelMicroUsd: 100 });
+  });
+
+  it('counts a read on the owner’s side and stops at that side’s amount, or at the one total without a paid amount', async () => {
+    const read = async (env: Partial<Env>, free: number, paid: number) => {
+      const usage = new MemoryUsage(0, { free, paid });
+      const { r, browser } = await call('https://weather.example/today', { usage, env: { AI_MONTHLY_BUDGET_USD: '500', ...env } });
+      expect(browser.calls).toHaveLength(r.status === 'ok' ? 1 : 0);
+      return { status: r.status, sides: usage.sides };
+    };
+    // The owner is on Pro (`DEV_PRO_ROOTS`); a Free account is never offered the tool.
+    expect(await read({ AI_MONTHLY_PAID_BUDGET_USD: '7' }, 500_000_000, 6_999_999)).toEqual({ status: 'ok', sides: ['paid'] });
+    expect(await read({ AI_MONTHLY_PAID_BUDGET_USD: '7' }, 0, 7_000_000)).toEqual({ status: 'error', sides: [] });
+    expect(await read({}, 300_000_000, 199_999_999)).toEqual({ status: 'ok', sides: ['paid'] });
+    expect(await read({}, 300_000_000, 200_000_000)).toEqual({ status: 'error', sides: [] });
   });
 
   it('defuses a page that imitates the frame', async () => {

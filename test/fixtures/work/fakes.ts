@@ -3,7 +3,7 @@
 
 /** Fakes for the Work pipeline tests: the inference seam keyed by op, and an in-memory usage meter. */
 
-import { GLOBAL_USAGE_NAME, type ChatMonthUsage, type ChatUsageDelta, type ChatUsageStore } from '../../../src/services/chatUsageStore.js';
+import { GLOBAL_PAID_USAGE_NAME, GLOBAL_USAGE_NAME, type ChatMonthUsage, type ChatUsageDelta, type ChatUsageStore } from '../../../src/services/chatUsageStore.js';
 import { OPS, type Inference, type InferenceCall, type InferenceOp } from '../../../src/services/inference/index.js';
 import type { IndexMatch, IndexVector, VectorIndex } from '../../../src/services/work/registry.js';
 
@@ -41,6 +41,8 @@ export interface Recorded {
   account: string;
   month: string;
   delta: ChatUsageDelta;
+  /** The plane-wide row a 'global' record went to. */
+  side?: 'free' | 'paid';
 }
 
 /** The meter in memory, with rows a test can preset. */
@@ -64,12 +66,12 @@ export function memoryUsageStore(rows: Map<string, ChatMonthUsage> = new Map()) 
     async read(account, month) {
       return rows.get(`${account.toLowerCase()}:${month}`) ?? null;
     },
-    async recordGlobal(month, delta) {
-      recorded.push({ account: 'global', month, delta });
-      add(`${GLOBAL_USAGE_NAME}:${month}`, month, delta);
+    async recordGlobal(month, delta, side = 'free') {
+      recorded.push({ account: 'global', month, delta, side });
+      add(`${side === 'paid' ? GLOBAL_PAID_USAGE_NAME : GLOBAL_USAGE_NAME}:${month}`, month, delta);
     },
-    async readGlobal(month) {
-      return rows.get(`${GLOBAL_USAGE_NAME}:${month}`) ?? null;
+    async readGlobal(month, side = 'free') {
+      return rows.get(`${side === 'paid' ? GLOBAL_PAID_USAGE_NAME : GLOBAL_USAGE_NAME}:${month}`) ?? null;
     },
   };
   return { store, recorded, rows };

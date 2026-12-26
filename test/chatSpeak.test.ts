@@ -42,8 +42,9 @@ function row(estimatedMicroUsd: number, voiceMicroUsd = 0): ChatMonthUsage {
   };
 }
 
-function fakeStore(rows: { account?: ChatMonthUsage; global?: ChatMonthUsage } = {}, opts: { fail?: boolean } = {}) {
+function fakeStore(rows: { account?: ChatMonthUsage; global?: ChatMonthUsage; paid?: ChatMonthUsage } = {}, opts: { fail?: boolean } = {}) {
   const recorded: { who: Address | 'global'; delta: ChatUsageDelta }[] = [];
+  const sides: string[] = [];
   const store: ChatUsageStore = {
     async record(account, _m, delta) {
       recorded.push({ who: account, delta });
@@ -52,16 +53,17 @@ function fakeStore(rows: { account?: ChatMonthUsage; global?: ChatMonthUsage } =
       if (opts.fail) throw new Error('object unreachable');
       return rows.account ?? null;
     },
-    async recordGlobal(_m, delta) {
+    async recordGlobal(_m, delta, side = 'free') {
       recorded.push({ who: 'global', delta });
+      sides.push(side);
     },
-    async readGlobal(m) {
+    async readGlobal(m, side = 'free') {
       if (opts.fail) throw new Error('object unreachable');
       expect(m).toBe(month);
-      return rows.global ?? null;
+      return (side === 'paid' ? rows.paid : rows.global) ?? null;
     },
   };
-  return { store, recorded, name: GLOBAL_USAGE_NAME };
+  return { store, recorded, sides, name: GLOBAL_USAGE_NAME };
 }
 
 function fakeInference(behaviour: (input: Record<string, unknown>) => unknown = () => new Response(MP3).body) {
@@ -273,6 +275,24 @@ describe('POST /v1/chat/speak', () => {
     expect(res.status).toBe(503);
     expect(((await res.json()) as { error: string }).error).toBe('ai_budget_reached');
     expect(calls).toHaveLength(0);
+  });
+
+  it('counts and stops free and paid use apart once paid use has an amount, and together until then', async () => {
+    const PAID = { DEV_PRO_ROOTS: fxAccount.toLowerCase() };
+    const say = async (env: Record<string, unknown>, free: number, paid: number) => {
+      const s = fakeStore({ global: row(free), paid: row(paid) });
+      const res = await app({ AI_MONTHLY_BUDGET_USD: '500', ...env }, { usageStore: () => s.store }).speak(EN);
+      return { status: res.status, sides: s.sides };
+    };
+    const both = { AI_MONTHLY_PAID_BUDGET_USD: '7' };
+    expect(await say(both, 500_000_000, 0)).toEqual({ status: 503, sides: [] });
+    expect(await say({ ...both, ...PAID }, 500_000_000, 0)).toEqual({ status: 200, sides: ['paid'] });
+    expect(await say(both, 0, 7_000_000)).toEqual({ status: 200, sides: ['free'] });
+    expect(await say({ ...both, ...PAID }, 0, 7_000_000)).toEqual({ status: 503, sides: [] });
+    // No paid amount: 300 + 200 reach the one total for both.
+    expect((await say({}, 300_000_000, 200_000_000)).status).toBe(503);
+    expect((await say(PAID, 300_000_000, 200_000_000)).status).toBe(503);
+    expect(await say(PAID, 300_000_000, 199_999_999)).toEqual({ status: 200, sides: ['paid'] });
   });
 
   it('fails closed when the meter cannot be read or is unbound', async () => {

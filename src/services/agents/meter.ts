@@ -11,7 +11,8 @@
  *    model with no price is refused (`unpriced_model`).
  *  - **The reservation** is per step: `reserve` holds the first step; `reserveStep`, before each later step, raises the
  *    run's hold to what it has spent so far plus the next step's estimate. It is held in the account's `AgentHubDO`
- *    and, for the plane, in the hub named `plane:global`, each one check-and-insert inside its object, so two runs at
+ *    and, for the plane, in the hub `globalHubName` gives (`plane:global`, one for both sides while they share a limit;
+ *    a hub of its own for paid use once it has one), each one check-and-insert inside its object, so two runs at
  *    once cannot both pass on the same room. A reservation lives `RESERVATION_TTL_MS` at most, so one a crash left
  *    behind frees itself.
  *  - **The arithmetic for Free** (`CHAT_MONTHLY_USD_CAP` 0.06, 60,000 micro-dollars; DeepSeek V4.1 Flash 1214 at
@@ -20,11 +21,12 @@
  *    the 31st still finds its 2,400 of room. Reserving the whole run up front (three steps, 7,200 at today's estimate,
  *    9,720 at the old one) stopped the routine some days before the month's end. The chat shares the allowance, so a
  *    person who also chats can run out sooner; the test "fits a daily routine in Free's month" holds the figures.
- *  - **Refusals**, before any model call: the plane's month past `AI_MONTHLY_BUDGET_USD` with what is reserved answers
+ *  - **Refusals**, before any model call: the plane's month past its brake for the account's side
+ *    (`chatUsageStore.ts` `globalBudget`) with what is reserved answers
  *    `503 ai_budget_reached`; the account's past its plan's monthly allowance (`plans.ts` `monthlyCapMicro`: Free's
  *    `CHAT_MONTHLY_USD_CAP`, Pro's $2, Max's $8, Ultra's $30; the one allowance, "AI and automation")
  *    `429 fair_use_cap`. A meter that cannot be read refuses (`503 meter_unavailable`): policy fails closed.
- *  - **Settling** records the run to the existing `ChatUsageDO` meter, the account's row and `plane:global`, as a
+ *  - **Settling** records the run to the existing `ChatUsageDO` meter, the account's row and its side's plane-wide row, as a
  *    model row named `agent-run` with no turns (`capEstimate` keeps it out of the cost of a chat turn), priced call by
  *    call (`run.ts` `callMicroUsd`: a call's neurons when it reported some, else its tokens; zero neurons with tokens
  *    is priced by its tokens), then both reservations are released.
@@ -32,12 +34,12 @@
  *    off): `reserveBrowser` adds the run's whole browser time at `BROWSER_MICRO_USD_PER_SECOND` (Browser Run's $0.09 a
  *    browser-hour) to the run's hold before the browser opens, under the same two checks; later steps keep it in the
  *    hold. `settle` with the seconds the browser was open records them as a row of their own, `browser-run`, no turns,
- *    with `browserSeconds` (`chatUsageStore.ts`), to the account and `plane:global`, then releases the hold.
+ *    with `browserSeconds` (`chatUsageStore.ts`), to the account and its side's plane-wide row, then releases the hold.
  */
 
 import type { Address } from 'viem';
 
-import { MICRO_USD_PER_NEURON, monthResetsAt, type ChatUsageDelta, type ChatUsageStore } from '../chatUsageStore.js';
+import { globalSpent, MICRO_USD_PER_NEURON, monthResetsAt, type ChatUsageDelta, type ChatUsageStore, type GlobalBudget, type UsageSide } from '../chatUsageStore.js';
 import { MODEL_PRICES, modelCostMicroUsd } from '../inference/index.js';
 import { AGENT_MAX_TOKENS, AGENT_STEP_INPUT_TOKENS, type AgentRunUsage } from './run.js';
 
@@ -58,6 +60,13 @@ export function browserDelta(seconds: number, at: number): ChatUsageDelta {
 
 /** The hub that holds the plane's reservations; accounts' hubs are named by address, so it cannot collide. */
 export const GLOBAL_HUB_NAME = 'plane:global';
+/** The hub of paid use's reservations, once paid use has a limit of its own. */
+export const GLOBAL_PAID_HUB_NAME = 'plane:global:paid';
+
+/** The hub a budget's reservations are held in: one for everybody while both sides share a limit, else the side's. */
+export function globalHubName(budget: Pick<GlobalBudget, 'side' | 'rows'>): string {
+  return budget.rows.length === 1 && budget.side === 'paid' ? GLOBAL_PAID_HUB_NAME : GLOBAL_HUB_NAME;
+}
 
 /** The worst-case cost of one step in micro-dollars, or null when the model has no price. */
 export function estimateStepMicroUsd(model: string, inputTokens: number = AGENT_STEP_INPUT_TOKENS, maxTokens: number = AGENT_MAX_TOKENS): number | null {
@@ -104,8 +113,12 @@ export type MeterRefusal = { ok: false; status: 429 | 503; error: 'fair_use_cap'
 export interface MeterLimits {
   /** The account's monthly allowance in micro-dollars (`plans.ts` `monthlyCapMicro`), or null. */
   cap: number | null;
-  /** `AI_MONTHLY_BUDGET_USD` in micro-dollars, or null. */
+  /** The plane's brake in micro-dollars (`GlobalBudget.limit`), or null. */
   budget: number | null;
+  /** The side the run counts in; absent, free. */
+  side?: UsageSide;
+  /** The plane-wide rows held against `budget` (`GlobalBudget.rows`); absent, the side's own. */
+  budgetRows?: readonly UsageSide[];
 }
 
 export interface RunMeter {
@@ -135,6 +148,8 @@ export function createRunMeter(opts: {
   log: (fields: Record<string, unknown>) => void;
 }): RunMeter {
   const { account, month, limits, usage, hold, log } = opts;
+  const side = limits.side ?? 'free';
+  const budget = { limit: limits.budget, rows: limits.budgetRows ?? [side] };
   /** Each run's hold, as last reserved, so raising it does not count the run's own hold twice. */
   const held = new Map<string, number>();
   /** The part of each run's hold that is its model's, and the part that is its browser's (a browsing run only). */
@@ -146,7 +161,7 @@ export function createRunMeter(opts: {
     let used: number;
     try {
       [spent, used] = await Promise.all([
-        limits.budget != null ? usage.readGlobal(month).then((r) => r?.estimatedMicroUsd ?? 0) : Promise.resolve(0),
+        limits.budget != null ? globalSpent(usage, month, budget) : Promise.resolve(0),
         limits.cap != null ? usage.read(account, month).then((r) => r?.estimatedMicroUsd ?? 0) : Promise.resolve(0),
       ]);
     } catch (err) {
@@ -203,7 +218,7 @@ export function createRunMeter(opts: {
         const deltas: ChatUsageDelta[] = [];
         if (run && run.calls > 0) deltas.push(runDelta(run, opts.now()));
         if (browserSeconds > 0) deltas.push(browserDelta(browserSeconds, opts.now()));
-        for (const delta of deltas) await Promise.all([usage.record(account, month, delta), usage.recordGlobal(month, delta)]);
+        for (const delta of deltas) await Promise.all([usage.record(account, month, delta), usage.recordGlobal(month, delta, side)]);
       } catch (err) {
         log({ event: 'agent_meter_settle_failed', reason: err instanceof Error ? err.name : 'error' });
       } finally {

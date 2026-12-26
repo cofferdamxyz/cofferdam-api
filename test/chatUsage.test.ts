@@ -13,6 +13,8 @@ import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import { FIXED_TEXT, headerLanguage, runChat, type ChatEvent, type ChatInference, type ChatTurnUsage } from '../src/services/chat/run.js';
 import {
   capEstimate,
+  createGlobalSpend,
+  globalBudget,
   GLOBAL_USAGE_NAME,
   migrateUsageTables,
   monthOf,
@@ -94,6 +96,7 @@ function fakeStore(initial: Record<string, ChatMonthUsage> = {}) {
   const recorded: { account: Address | 'global'; month: string; delta: ChatUsageDelta }[] = [];
   const reads: string[] = [];
   const globalReads: string[] = [];
+  const sides: string[] = [];
   // Totals only: the split per model is the SQL's, tested on its own below.
   const add = (key: string, month: string, delta: ChatUsageDelta) => {
     const r = rows.get(key) ?? { month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd: 0, lastTurnAt: 0, models: [] };
@@ -117,16 +120,17 @@ function fakeStore(initial: Record<string, ChatMonthUsage> = {}) {
       reads.push(month);
       return rows.get(`${account.toLowerCase()}:${month}`) ?? null;
     },
-    async recordGlobal(month, delta) {
+    async recordGlobal(month, delta, side = 'free') {
       recorded.push({ account: 'global', month, delta });
-      add(`${GLOBAL_USAGE_NAME}:${month}`, month, delta);
+      sides.push(side);
+      add(`${side === 'paid' ? 'plane:global:paid' : 'plane:global'}:${month}`, month, delta);
     },
-    async readGlobal(month) {
-      globalReads.push(month);
-      return rows.get(`${GLOBAL_USAGE_NAME}:${month}`) ?? null;
+    async readGlobal(month, side = 'free') {
+      globalReads.push(`${side} ${month}`);
+      return rows.get(`${side === 'paid' ? 'plane:global:paid' : 'plane:global'}:${month}`) ?? null;
     },
   };
-  return { store, recorded, reads, globalReads };
+  return { store, recorded, reads, globalReads, sides };
 }
 
 describe('MODEL_PRICES', () => {
@@ -573,7 +577,74 @@ describe('the chat meter on the routes', () => {
     const { store, globalReads } = fakeStore();
     const send = app({ ENVIRONMENT: 'staging', AI_MONTHLY_BUDGET_USD: '500' }, { usageStore: () => store });
     for (let i = 0; i < 3; i++) await (await send.chat(bearer)).text();
-    expect(globalReads).toEqual([month]);
+    // One limit for both sides: the two rows, once each.
+    expect(globalReads).toEqual([`free ${month}`, `paid ${month}`]);
+  });
+
+  describe('free and paid use (decision 0112 rule 11)', () => {
+    const PAID = { DEV_PRO_ROOTS: fxAccount.toLowerCase() };
+    const row = (micro: number): ChatMonthUsage => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd: micro, lastTurnAt: now, models: [] });
+    const rows = (free: number, paid: number) => ({ [`plane:global:${month}`]: row(free), [`plane:global:paid:${month}`]: row(paid) });
+    const status = async (env: Record<string, unknown>, free: number, paid: number) =>
+      (await app({ ENVIRONMENT: 'staging', AI_MONTHLY_BUDGET_USD: '500', ...env }, { usageStore: () => fakeStore(rows(free, paid)).store }).chat(bearer)).status;
+
+    it('holds both sides together against today’s one amount while paid use has none', async () => {
+      for (const env of [{}, { AI_MONTHLY_PAID_BUDGET_USD: '' }, { AI_MONTHLY_PAID_BUDGET_USD: '0' }, { AI_MONTHLY_PAID_BUDGET_USD: 'US$9' }]) {
+        // 300 + 200 = 500 stops both; 300 + 199.999999 stops neither.
+        expect(await status(env, 300_000_000, 200_000_000)).toBe(503);
+        expect(await status({ ...env, ...PAID }, 300_000_000, 200_000_000)).toBe(503);
+        expect(await status(env, 300_000_000, 199_999_999)).toBe(200);
+        expect(await status({ ...env, ...PAID }, 300_000_000, 199_999_999)).toBe(200);
+      }
+    });
+
+    it('holds each side to its own amount once paid use has one', async () => {
+      const both = { AI_MONTHLY_PAID_BUDGET_USD: '7' };
+      // Free used up: a free account stops, a paid one goes on.
+      expect(await status(both, 500_000_000, 6_999_999)).toBe(503);
+      expect(await status({ ...both, ...PAID }, 500_000_000, 6_999_999)).toBe(200);
+      // Paid used up: the other way round.
+      expect(await status(both, 499_999_999, 7_000_000)).toBe(200);
+      expect(await status({ ...both, ...PAID }, 499_999_999, 7_000_000)).toBe(503);
+    });
+
+    it('records a turn on the account’s side only, whether or not the paid amount is set', async () => {
+      for (const over of [{}, { AI_MONTHLY_PAID_BUDGET_USD: '7' }]) {
+        const free = fakeStore();
+        await (await app({ ENVIRONMENT: 'staging', ...over }, { usageStore: () => free.store }).chat(bearer)).text();
+        expect(free.sides).toEqual(['free']);
+        const paid = fakeStore();
+        await (await app({ ENVIRONMENT: 'staging', ...PAID, ...over }, { usageStore: () => paid.store }).chat(bearer)).text();
+        expect(paid.sides).toEqual(['paid']);
+        expect(paid.recorded.map((r) => r.account.toLowerCase())).toEqual([fxAccount.toLowerCase(), 'global']);
+      }
+    });
+
+    it('keeps the last read of each side apart', async () => {
+      const { store, globalReads } = fakeStore(rows(500_000_000, 0));
+      const both = { AI_MONTHLY_BUDGET_USD: '500', AI_MONTHLY_PAID_BUDGET_USD: '7' };
+      const spent = createGlobalSpend(30_000);
+      expect(await spent(store, month, now, globalBudget(both, 'free'))).toBe(500_000_000);
+      expect(await spent(store, month, now, globalBudget(both, 'paid'))).toBe(0);
+      expect(await spent(store, month, now + 29_999, globalBudget(both, 'free'))).toBe(500_000_000);
+      expect(globalReads).toEqual([`free ${month}`, `paid ${month}`]);
+      await spent(store, month, now + 30_000, globalBudget(both, 'free'));
+      expect(globalReads).toHaveLength(3);
+    });
+
+    it('lets a turn through when a row cannot be read, unless the other one alone is over', async () => {
+      const broken = (free: number): ChatUsageStore => ({
+        ...fakeStore().store,
+        readGlobal: async (_m, side) => {
+          if (side === 'paid') throw new Error('object unreachable');
+          return row(free);
+        },
+      });
+      const send = async (free: number) =>
+        (await app({ ENVIRONMENT: 'staging', AI_MONTHLY_BUDGET_USD: '500' }, { usageStore: () => broken(free) }).chat(bearer)).status;
+      expect(await send(499_999_999)).toBe(200);
+      expect(await send(500_000_000)).toBe(503);
+    });
   });
 
   it('checks the cap only after the gate', async () => {

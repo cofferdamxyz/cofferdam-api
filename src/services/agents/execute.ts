@@ -29,11 +29,11 @@ import { defaultToolDeps, list, toolOf } from '../../tools/gateway.js';
 import { agentSession } from '../../tools/sessions.js';
 import { webToolsFor } from '../web/gate.js';
 import type { ToolDeps, ToolOwner, ToolResult } from '../../tools/types.js';
-import { DurableChatUsageStore, monthOf, parseUsdMicro, type ChatUsageStore } from '../chatUsageStore.js';
+import { DurableChatUsageStore, globalBudget, monthOf, type ChatUsageStore, type GlobalBudget, type UsageSide } from '../chatUsageStore.js';
 import { createInference, type Inference } from '../inference/index.js';
 import type { ExecuteInput, ExecuteResult } from './core.js';
-import { createRunMeter, GLOBAL_HUB_NAME, type ReservationPort } from './meter.js';
-import { monthlyCapMicro, planFor, type AgentPlan } from './plans.js';
+import { createRunMeter, GLOBAL_HUB_NAME, globalHubName, type ReservationPort } from './meter.js';
+import { monthlyCapMicro, planFor, sideOf, type AgentPlan } from './plans.js';
 import { BROWSE_RUN_SAFE_TOOLS, runAgent, type AgentRunUsage, type AgentTools } from './run.js';
 import { BrowseRun, PLANE_BROWSERS_AT_ONCE, type BrowseHandle, type BrowseSlots } from '../browse/agentBrowse.js';
 import { browseFlags, browserFor } from '../browse/browserEnv.js';
@@ -113,6 +113,9 @@ export interface ExecutorDeps {
   log: (fields: Record<string, unknown>) => void;
   cap: number | null;
   budget: number | null;
+  /** The side the run counts in and the plane-wide rows held against `budget` (`MeterLimits`); absent, free alone. */
+  side?: UsageSide;
+  budgetRows?: readonly UsageSide[];
   /** False outside development without the strict gateway: no run then (the Work routes' rule). */
   strictGateway: boolean;
   /**
@@ -165,7 +168,7 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
       account: getAddress(owner),
       month: monthOf(deps.now()),
       now: deps.now,
-      limits: { cap: deps.cap, budget: deps.budget },
+      limits: { cap: deps.cap, budget: deps.budget, side: deps.side, budgetRows: deps.budgetRows },
       usage: deps.usage,
       hold: deps.hold,
       log: deps.log,
@@ -229,11 +232,11 @@ export function createExecutor(owner: string, deps: ExecutorDeps): (input: Execu
   };
 }
 
-/** The env's reservation holder: the account's hub and the plane's. */
-export function envReservations(env: Env, owner: string): ReservationPort | null {
+/** The env's reservation holder: the account's hub and the plane's for the budget (`globalHubName`). */
+export function envReservations(env: Env, owner: string, budget: GlobalBudget = globalBudget(env, sideOf(env, owner))): ReservationPort | null {
   const ns = env.AGENT_HUB_DO;
   if (!ns) return null;
-  const hub = (scope: 'account' | 'global') => ns.getByName(scope === 'global' ? GLOBAL_HUB_NAME : owner.toLowerCase());
+  const hub = (scope: 'account' | 'global') => ns.getByName(scope === 'global' ? globalHubName(budget) : owner.toLowerCase());
   return {
     reserve: (scope, id, microUsd, limit, used, now) => hub(scope).reserve(scope, id, microUsd, limit, used, now),
     release: (scope, id) => hub(scope).release(scope, id),
@@ -243,7 +246,7 @@ export function envReservations(env: Env, owner: string): ReservationPort | null
 /**
  * The env's browse slots (C5.1, C5.2): the account's hub (browsers at once, the day's caps, the run's limits clamped to
  * the day) and then the plane's (`PLANE_BROWSERS_AT_ONCE`, swept by its alarm for the kill switch); a refusal at the
- * plane gives the account's slot back.
+ * plane gives the account's slot back. The plane's slots are one count for everybody, whatever side pays.
  */
 export function envBrowseSlots(env: Env, owner: string, agent: string, plan: AgentPlan): BrowseSlots | null {
   const ns = env.AGENT_HUB_DO;
@@ -382,16 +385,20 @@ export function envExecutor(
   const now = () => Date.now();
   const person = owner ? toolOwnerOf(owner) : null;
   const executor = codeModeOn(env, 'agent-run') ? envCodeExecutor(env, RpcTarget) : null;
+  // One reading of the side and its brake for the whole run (`AgentDO` primed the plan).
+  const budget = globalBudget(env, sideOf(env, owner));
   return createExecutor(owner, {
     inference: createInference(env),
     usage: env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO) : null,
-    hold: envReservations(env, owner),
+    hold: envReservations(env, owner, budget),
     tools: registryTools(env, defaultToolDeps(waitUntil), agentId, now, person, executor),
     owner: person,
     now,
     log,
     cap: monthlyCapMicro(env, owner),
-    budget: parseUsdMicro(env.AI_MONTHLY_BUDGET_USD),
+    budget: budget.limit,
+    side: budget.side,
+    budgetRows: budget.rows,
     strictGateway: env.ENVIRONMENT === 'development' || Boolean(env.AI_GATEWAY_ID),
     browse: envBrowseProvider(env, owner, agentId, log, hooks),
     ...(hooks.stopped ? { stopped: hooks.stopped } : {}),

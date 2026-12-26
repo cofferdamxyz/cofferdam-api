@@ -24,9 +24,10 @@
  *     chat sessions of one person share it), else on the grant's subject; an anonymous grant is limited by the
  *     connector per IP and globally;
  *  8. for a `model` tool: the plane-wide brake `tools:global` on `WORK_RL`, the strict gateway outside development and
- *     the plane's AI budget (`AI_MONTHLY_BUDGET_USD`), before any model call; a `none` tool skips both;
- *  9. the runner; its model calls are metered to `plane:global` and, with an owner, to the person's account, whatever
- *     the outcome (TODO(B5): a company grant's meter once the ledger has one);
+ *     the plane's AI budget for the owner's side (`chatUsageStore.ts` `globalBudget`), before any model call; a `none`
+ *     tool skips both;
+ *  9. the runner; its model calls are metered to that side's plane-wide row and, with an owner, to the person's account,
+ *     whatever the outcome (TODO(B5): a company grant's meter once the ledger has one);
  * 10. the result: no address-like identifier anywhere, else it is withheld; then the run budget's output characters.
  *
  * The log line names the tool, the grant's kind, the origin, the consumer, the outcome and the result's size, never the
@@ -53,7 +54,8 @@ import { getAddress, isAddress } from 'viem';
 
 import type { Env } from '../env.js';
 import { envUsageStore } from '../routes/workGate.js';
-import { monthOf, parseUsdMicro } from '../services/chatUsageStore.js';
+import { primeDevPro, sideOf } from '../services/agents/plans.js';
+import { globalBudget, globalSpent, monthOf } from '../services/chatUsageStore.js';
 import { createInference } from '../services/inference/index.js';
 import { workUsageDeltas } from '../services/work/meter.js';
 import { envWorkStores } from '../services/work/stores.js';
@@ -201,15 +203,18 @@ export function rateKeyOf(session: Pick<ToolSession, 'grant' | 'owner' | 'via'>)
   return owner ? `tools:account:${owner.root.toLowerCase()}` : `tools:${subjectOf(session.grant)}`;
 }
 
-/** Step 8: whether a model may run now; an unreadable meter lets the call through, as on the Work routes. */
-async function modelRefusal(env: Env, deps: ToolDeps): Promise<ToolErrorCode | null> {
+/**
+ * Step 8: whether a model may run now, by the brake of the owner's side (free without an owner); an unreadable meter lets
+ * the call through, as on the Work routes. Primes the plan for `meter`.
+ */
+async function modelRefusal(env: Env, deps: ToolDeps, owner: ToolSession['owner']): Promise<ToolErrorCode | null> {
   if (env.ENVIRONMENT !== 'development' && !env.AI_GATEWAY_ID) return 'unavailable';
-  const budget = parseUsdMicro(env.AI_MONTHLY_BUDGET_USD);
+  await primeDevPro(env);
+  const budget = globalBudget(env, sideOf(env, owner?.root));
   const store = deps.usageStore(env);
-  if (budget == null || !store) return null;
+  if (budget.limit == null || !store) return null;
   try {
-    const row = await store.readGlobal(monthOf(deps.now()));
-    if ((row?.estimatedMicroUsd ?? 0) >= budget) return 'ai_budget_reached';
+    if ((await globalSpent(store, monthOf(deps.now()), budget)) >= budget.limit) return 'ai_budget_reached';
   } catch (err) {
     deps.log({ event: 'tool_usage_read_failed', reason: err instanceof Error ? err.name : 'error' });
   }
@@ -217,8 +222,8 @@ async function modelRefusal(env: Env, deps: ToolDeps): Promise<ToolErrorCode | n
 }
 
 /**
- * Step 9: the runner's model calls into the meter, through `waitUntil`: `plane:global` always and, with an owner, the
- * person's account row (closing TODO(B5) for persons; the account as the chat and Work routes key it, its root).
+ * Step 9: the runner's model calls into the meter, through `waitUntil`: the owner's side's plane-wide row always (free without
+ * an owner) and, with an owner, the person's account row (closing TODO(B5) for persons; the account as the chat and Work routes key it, its root).
  */
 function meter(env: Env, deps: ToolDeps, outcome: ToolOutcome<unknown>, owner: ToolSession['owner']): void {
   const calls = outcome.calls ?? [];
@@ -230,10 +235,11 @@ function meter(env: Env, deps: ToolDeps, outcome: ToolOutcome<unknown>, owner: T
   const deltas = workUsageDeltas(calls, at, (fields) => deps.log(fields));
   if (!deltas.length) return;
   const account = owner && isAddress(owner.root, { strict: false }) ? getAddress(owner.root) : null;
+  const side = sideOf(env, owner?.root);
   // TODO(B5): a company grant's meter (0106 rule 12): reserve before the call, settle after, attributed to the company,
   // the person's pseudonym and the source.
   deps.waitUntil(
-    Promise.all(deltas.flatMap((d) => [store.recordGlobal(month, d), ...(account ? [store.record(account, month, d)] : [])])).catch((err) =>
+    Promise.all(deltas.flatMap((d) => [store.recordGlobal(month, d, side), ...(account ? [store.record(account, month, d)] : [])])).catch((err) =>
       deps.log({ event: 'tool_usage_failed', reason: err instanceof Error ? err.name : 'error' }),
     ),
   );
@@ -252,7 +258,7 @@ export async function meteredHiringRead<T>(
   budget.calls++;
   budget.modelCalls++;
   if (await overLimit(env.WORK_RL, rateKeyOf(session)) || await overLimit(env.WORK_RL, 'tools:global') ||
-      await modelRefusal(env, deps)) return null;
+      await modelRefusal(env, deps, owner)) return null;
   const result = await read();
   meter(env, deps, { ok: true, value: null, text: '', calls: result.calls }, owner);
   return result.value;
@@ -318,7 +324,7 @@ export async function call(env: Env, deps: ToolDeps, input: ToolCall | ToolSessi
     // The plane-wide brake is for model work only, as `/v1/jobs` keeps `jobs:global`: every key on `WORK_RL` shares
     // its 30 a minute, too low to hold every cheap read of every caller (the connector limits those per IP and globally).
     if (await overLimit(env.WORK_RL, 'tools:global')) return done(errorResult('rate_limited', card));
-    const refused = await modelRefusal(env, deps);
+    const refused = await modelRefusal(env, deps, owner);
     if (refused) return done(errorResult(refused, card));
   }
 

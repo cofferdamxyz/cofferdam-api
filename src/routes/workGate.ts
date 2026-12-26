@@ -20,19 +20,20 @@
  *  7. the chat's caps, before any model call: the account's plan's monthly
  *     allowance (`services/agents/plans.ts` `monthlyCapMicro`, Free's
  *     `CHAT_MONTHLY_USD_CAP`; `429 fair_use_cap`) and the plane's
- *     `AI_MONTHLY_BUDGET_USD` (`503 ai_budget_reached`).
+ *     brake for the account's side (`services/chatUsageStore.ts`
+ *     `globalBudget`; `503 ai_budget_reached`).
  *
  * A request that runs no model (a listing taken down) skips 2 and 7: no
  * budget may keep a worker from withdrawing a listing.
  *
  * Every hosted call a route makes is metered to the account and to
- * `plane:global` through `waitUntil`, with no turn counted (decision 0047 (3),
+ * its side's plane-wide row through `waitUntil`, with no turn counted (decision 0047 (3),
  * `services/work/meter.ts`).
  */
 
 import { rootRefusal } from '../services/accountSuccession.js';
 import { AccountMovedError, accountRootOf, chainRootOf } from '../services/accountSuccession.js';
-import { accountCapMicro } from '../services/agents/plans.js';
+import { accountAllowance } from '../services/agents/plans.js';
 import type { Context } from 'hono';
 import { getAddress, type Address } from 'viem';
 
@@ -41,7 +42,7 @@ import { BASE_SEPOLIA_CHAIN_ID } from '../chain/deployments.js';
 import { checkOnChainAuthority, type AuthorityCheck } from '../services/authorityCheck.js';
 import { TIER } from '../services/ceremony.js';
 import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/authorityMemo.js';
-import { DurableChatUsageStore, monthOf, monthResetsAt, parseUsdMicro, type ChatUsageStore } from '../services/chatUsageStore.js';
+import { createGlobalSpend, DurableChatUsageStore, globalBudget, monthOf, monthResetsAt, type ChatUsageStore, type UsageSide } from '../services/chatUsageStore.js';
 import { createInference, type Inference } from '../services/inference/index.js';
 import { envReplayStore, type ReplayStore } from '../services/popReplayStore.js';
 import { type PasskeySession } from '../services/sessionAttestation.js';
@@ -195,13 +196,10 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
     return check;
   }
 
-  let globalSpend: { month: string; microUsd: number; until: number } | null = null;
-  async function spentThisMonth(store: ChatUsageStore, month: string, now: number): Promise<number> {
-    if (globalSpend && globalSpend.month === month && globalSpend.until > now) return globalSpend.microUsd;
-    const row = await store.readGlobal(month);
-    globalSpend = { month, microUsd: row?.estimatedMicroUsd ?? 0, until: now + GLOBAL_SPEND_TTL_MS };
-    return globalSpend.microUsd;
-  }
+  /** The plane-wide spend a budget holds, read at most every `GLOBAL_SPEND_TTL_MS` per isolate. */
+  const spentThisMonth = createGlobalSpend(GLOBAL_SPEND_TTL_MS);
+  /** The side each admitted request was checked on, so its calls are recorded on the same one. */
+  const sides = new WeakMap<WorkContext, UsageSide>();
 
   /** The session pinned to the account, then an active High on it: the session's chain when the caller may go on. */
   async function gate(c: WorkContext, account: Address): Promise<Response | { chainId: number; verified: boolean }> {
@@ -244,9 +242,10 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
 
   /** The global brake and the account's cap, before any model call. An unreadable meter lets the call through. */
   async function caps(c: WorkContext, store: ChatUsageStore | null, account: Address): Promise<Response | null> {
-    const cap = await accountCapMicro(c.env, account);
-    const budget = parseUsdMicro(c.env.AI_MONTHLY_BUDGET_USD);
-    if (!store || (cap == null && budget == null)) return null;
+    const { cap, side } = await accountAllowance(c.env, account);
+    sides.set(c, side);
+    const budget = globalBudget(c.env, side);
+    if (!store || (cap == null && budget.limit == null)) return null;
     const now = deps.now();
     const month = monthOf(now);
     const quiet = <T>(p: Promise<T>, fallback: T) =>
@@ -255,13 +254,13 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
         return fallback;
       });
     const [spent, used] = await Promise.all([
-      budget != null ? quiet(spentThisMonth(store, month, now), 0) : 0,
+      budget.limit != null ? quiet(spentThisMonth(store, month, now, budget), 0) : 0,
       cap != null ? quiet(store.read(account, month).then((u) => u?.estimatedMicroUsd ?? 0), 0) : 0,
     ]);
     const resetsAt = monthResetsAt(now);
     const retryAfter = String(Math.max(1, Math.ceil((resetsAt.getTime() - now) / 1000)));
-    if (budget != null && spent >= budget) {
-      workLog({ event: 'work_budget_reached', month, spent_micro_usd: spent, budget_micro_usd: budget });
+    if (budget.limit != null && spent >= budget.limit) {
+      workLog({ event: 'work_budget_reached', month, side, spent_micro_usd: spent, budget_micro_usd: budget.limit });
       c.header('retry-after', retryAfter);
       return c.json({ ok: false, error: 'ai_budget_reached', resetsAt: resetsAt.toISOString() }, 503);
     }
@@ -323,7 +322,8 @@ export function createWorkGate(deps: WorkRouteDeps, keys: GateKeys): WorkGate {
       const month = monthOf(at);
       const deltas = workUsageDeltas(calls, at, workLog);
       if (!deltas.length) return;
-      background(c, Promise.all(deltas.flatMap((d) => [store.record(account, month, d), store.recordGlobal(month, d)])));
+      const side = sides.get(c) ?? 'free';
+      background(c, Promise.all(deltas.flatMap((d) => [store.record(account, month, d), store.recordGlobal(month, d, side)])));
     },
   };
 }
