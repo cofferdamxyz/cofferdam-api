@@ -261,22 +261,36 @@ describe('the minute job', () => {
     expect(await w.worker()).toHaveLength(1);
   });
 
-  it('tries until the limit, reads once more shortly before it, and closes the job at 24 hours all the same', async () => {
+  it('tries until the limit, reads every minute in the last two, and closes the job at 24 hours all the same', async () => {
     const w = await world();
     await w.choose(E1, termsFor(START));
     award(w, E1);
     w.broken.on = true;
     for (let m = 1; m < 24 * 60; m++) await w.cron(CHOSEN + m * MIN);
-    // Minutes 10 to 1430 make 143 reads, and minute 1438 the last.
-    expect(w.reads).toHaveLength(144);
+    // Minutes 10 to 1430 make 143 reads, and minutes 1438 and 1439 the last two.
+    expect(w.reads).toHaveLength(145);
     expect(w.stateOf(E1)).toBe('chosen');
     expect(w.held()).toBe(1);
     expect(w.logged('job_awards').filter((l) => l.lost !== 0)).toEqual([{ event: 'job_awards', read: 1, unread: 0, written: 0, closed: 0, unwritten: 1, lost: 1, left: 0 }]);
     await w.cron(CHOSEN + CHOSEN_TTL_MS);
-    expect(w.reads).toHaveLength(144);
+    expect(w.reads).toHaveLength(145);
     expect(w.stateOf(E1)).toBe('closed');
     expect(w.held()).toBe(0);
     expect(await w.worker()).toEqual([]);
+  });
+
+  it('lands at minute 1439 an award that failed at 1438, and counts none as lost', async () => {
+    const w = await world();
+    await w.choose(E1, termsFor(START));
+    award(w, E1);
+    w.broken.on = true;
+    await w.cron(CHOSEN + 1438 * MIN);
+    expect(w.stateOf(E1)).toBe('chosen');
+    w.broken.on = false;
+    await w.cron(CHOSEN + 1439 * MIN);
+    expect(w.stateOf(E1)).toBe('awarded');
+    expect(await w.worker()).toHaveLength(1);
+    expect(w.logged('job_awards')).toMatchObject([{ unwritten: 1, lost: 0 }, { written: 1, lost: 0 }]);
   });
 
   it('gives up on a schedule that hangs, and finds the row it wrote after all at the next read', async () => {
@@ -352,9 +366,28 @@ describe('which jobs a run reads', () => {
       for (const d of due) seen.add(d.jobId);
     }
     expect(seen.size).toBe(45);
-    // Minute 1438 of an older job falls on minute 10 of these.
-    const older = at(99, CHOSEN + 10 * MIN - 1438 * MIN);
-    expect(dueAwards([...many, older], CHOSEN + 10 * MIN).due[0]).toEqual({ jobId: 'j99', last: true });
+    // Older jobs, at minutes 1438 and 1439 when these are at minute 10.
+    const closing = at(98, CHOSEN + 10 * MIN - 1438 * MIN);
+    const last = at(99, CHOSEN + 10 * MIN - 1439 * MIN);
+    expect(dueAwards([...many, closing, last], CHOSEN + 10 * MIN).due.slice(0, 2)).toEqual([
+      { jobId: 'j99', last: true },
+      { jobId: 'j98', last: false },
+    ]);
+  });
+
+  it('leaves the 21st job of one last minute for the next, whether the first 20 landed or not', () => {
+    const many = Array.from({ length: 21 }, (_, n) => at(n, CHOSEN));
+    const first = dueAwards(many, CHOSEN + 1438 * MIN);
+    expect(first.due.map((d) => d.jobId)).not.toContain('j20');
+    expect(first.left).toBe(1);
+    expect(dueAwards([many[20]!], CHOSEN + 1439 * MIN).due).toEqual([{ jobId: 'j20', last: true }]);
+    expect(dueAwards(many, CHOSEN + 1439 * MIN).due[0]).toEqual({ jobId: 'j20', last: true });
+  });
+
+  it('takes as last the read after which the limit comes first, for a choice late in its minute too', () => {
+    const late = [at(1, CHOSEN + 59_000)];
+    const seen = [1437, 1438, 1439, 1440, 1441].map((m) => dueAwards(late, CHOSEN + m * MIN + 1_500).due.map((d) => d.last));
+    expect(seen).toEqual([[], [false], [false], [true], []]);
   });
 });
 

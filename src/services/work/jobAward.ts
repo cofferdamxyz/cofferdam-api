@@ -13,7 +13,7 @@
  *   step that fails, a missing key or object included, leaves the job `chosen` for the next try, up to the job's own
  *   `CHOSEN_TTL_MS`. The write is once per job, so a repeat is safe.
  * - **Who tries.** The hirer's status read (`routes/jobRequests.ts`) and, for a phone that never asks again, the minute
- *   job (`runAwards`), which reads Base for each chosen job every ten minutes and once shortly before the limit.
+ *   job (`runAwards`), which reads Base for each chosen job every ten minutes, and every minute in the last two before the limit.
  * - **A clash** is recorded in the worker's own list and never answered to the hirer.
  * - **Logs** carry counts and reasons, never an account, a pseudonym, a schedule key, a job or an escrow.
  */
@@ -38,7 +38,7 @@ const MINUTE = 60_000;
 export const DEFAULT_JOB_MS = 2 * 60 * MINUTE;
 /** How often the minute job reads Base for one chosen job, in minutes from its choice. */
 export const AWARD_EVERY_MIN = 10;
-/** The minute of its last read, two before the choice ends: an award after it lands only if the hirer's phone asks. */
+/** From this minute, two before the choice ends, it reads the job every minute, so one failed read is not the end. */
 export const AWARD_LAST_MIN = CHOSEN_TTL_MS / MINUTE - 2;
 /** The most escrows one run reads, as the escrow watch. */
 export const AWARD_BATCH = 20;
@@ -154,21 +154,31 @@ export async function landAward(
 
 const minuteOf = (ms: number): number => Math.floor(ms / MINUTE);
 
+/** The list from its `by`-th entry on, then the ones before it. */
+const rotate = <T>(list: readonly T[], by: number): T[] => {
+  const from = list.length ? by % list.length : 0;
+  return [...list.slice(from), ...list.slice(0, from)];
+};
+
 /**
- * The jobs whose escrow this run reads: each at every tenth minute from its choice and at `AWARD_LAST_MIN`, by whole
- * clock minutes, so a cron a few seconds late neither skips nor repeats one. Last reads go first; past `AWARD_BATCH` the
- * others take turns from one round to the next, so none waits for ever. `left` were due and not read.
+ * The jobs whose escrow this run reads: each at every tenth minute from its choice, and from `AWARD_LAST_MIN` at every
+ * minute until its limit, by whole clock minutes, so a cron a few seconds late neither skips nor repeats one. `last`
+ * marks the read after which no other comes before the limit. Those go first, then the other closing ones, then the
+ * regular ones, at most `AWARD_BATCH` in all: past it the regular ones take turns from one round to the next, and a last
+ * read starts after the ones the minute before it began with. `left` were due and not read.
  */
 export function dueAwards(chosen: readonly { jobId: string; chosenAt: number }[], now: number): { due: { jobId: string; last: boolean }[]; left: number } {
   const last: { jobId: string; last: boolean }[] = [];
+  const closing: { jobId: string; last: boolean }[] = [];
   const regular: { jobId: string; last: boolean }[] = [];
   for (const { jobId, chosenAt } of chosen) {
     const age = minuteOf(now) - minuteOf(chosenAt);
-    if (age === AWARD_LAST_MIN) last.push({ jobId, last: true });
+    if (now >= chosenAt + CHOSEN_TTL_MS) continue;
+    if (age >= AWARD_LAST_MIN && now + MINUTE >= chosenAt + CHOSEN_TTL_MS) last.push({ jobId, last: true });
+    else if (age >= AWARD_LAST_MIN) closing.push({ jobId, last: false });
     else if (age > 0 && age % AWARD_EVERY_MIN === 0) regular.push({ jobId, last: false });
   }
-  const from = regular.length ? (Math.floor(minuteOf(now) / AWARD_EVERY_MIN) * AWARD_BATCH) % regular.length : 0;
-  const all = [...last, ...regular.slice(from), ...regular.slice(0, from)];
+  const all = [...rotate(last, AWARD_BATCH), ...closing, ...rotate(regular, Math.floor(minuteOf(now) / AWARD_EVERY_MIN) * AWARD_BATCH)];
   return { due: all.slice(0, AWARD_BATCH), left: Math.max(0, all.length - AWARD_BATCH) };
 }
 

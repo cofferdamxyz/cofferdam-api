@@ -268,6 +268,13 @@ describe('the schedule SQL, on node:sqlite', () => {
       expect(addSelfEntry(sql, { ...shift('2026-12-19', '12:00', '13:00'), busy: true }, 'asg_s', NOW)).toMatchObject({ error: 'schedule_clash' });
     });
 
+    it('keeps two jobs apart: the same hirer’s second one, and another hirer’s under the same reference', () => {
+      recordAward(sql, shift('2026-12-19'), JOB1, 'asg_a', NOW);
+      expect(recordAward(sql, shift('2026-12-20'), { ...HIRER, ref: 'Jjob-2' }, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_b', written: true, clashes: [] });
+      expect(recordAward(sql, shift('2026-12-21'), { kind: 'hirer', key: 'S-other', ref: 'Jjob-1' }, 'asg_c', NOW)).toEqual({ ok: true, id: 'asg_c', written: true, clashes: [] });
+      expect(count()).toBe(3);
+    });
+
     it('keeps a second award for the same hours, and lists the clash on both until one side frees the time', () => {
       recordAward(sql, shift('2026-12-19', '07:00', '12:00'), JOB1, 'asg_a', NOW);
       // São Paulo is UTC-3: 10:00 to 12:00 there is 13:00 to 15:00 UTC.
@@ -300,6 +307,31 @@ describe('the schedule SQL, on node:sqlite', () => {
       expect(recordAward(sql, inUtc, JOB1, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a', written: true, clashes: [] });
       expect(listSchedule(sql, WEEK, NOW)).toMatchObject([{ id: 'asg_a', state: 'accepted', zone: 'America/Sao_Paulo', detail: 'aGVsbG8=' }]);
       expect(verifyLog(sql, 'asg_a')).toBe(true);
+    });
+
+    it.each([
+      ['preparation days', { schedule: { ...shift('2026-12-19').schedule, preparationDays: 7 } }],
+      ['rest hours', { schedule: { ...shift('2026-12-19').schedule, restHours: 24 } }],
+      ['another mode', { mode: 'employment' as const }],
+      ['another place', { place: 'remote' as const }],
+    ])('takes the draft’s values when an open offer for the same hours adds %s', (_what, more) => {
+      addOffer(sql, { ...shift('2026-12-19'), ...more }, JOB1, 'asg_a', NOW);
+      expect(recordAward(sql, shift('2026-12-19'), JOB1, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a', written: true, clashes: [] });
+      const row = db.prepare('SELECT id, state, mode, place, schedule FROM assignments').all() as Record<string, string>[];
+      expect(row.map((r) => ({ ...r, schedule: JSON.parse(r.schedule!) as unknown }))).toEqual([
+        { id: 'asg_a', state: 'accepted', mode: 'contractor', place: 'onsite', schedule: { pattern: { kind: 'block' }, zone: 'America/Sao_Paulo', start: '2026-12-19T07:00', end: '2026-12-19T19:00' } },
+      ]);
+    });
+
+    it('leaves a change the hirer proposed on the open offer pending, without effect until the worker accepts it', () => {
+      addOffer(sql, shift('2026-12-19'), JOB1, 'asg_a', NOW);
+      proposeChange(sql, 'asg_a', 'issuer', { kind: 'moveEnd', target: '2026-12-19T07:00', to: '2026-12-19T23:00' }, NOW);
+      recordAward(sql, shift('2026-12-19'), JOB1, 'asg_b', NOW);
+      const end = () => listSchedule(sql, WEEK, NOW).map((a) => [a.id, a.state, a.pending.length, a.blocks[0]!.end]);
+      // 19:00 in São Paulo is 22:00 UTC; 23:00 there is 02:00 UTC the next day.
+      expect(end()).toEqual([['asg_a', 'accepted', 1, Date.UTC(2026, 11, 19, 22)]]);
+      expect(answerChange(sql, 'asg_a', 1, 'worker', true, NOW)).toMatchObject({ ok: true });
+      expect(end()).toEqual([['asg_a', 'accepted', 0, Date.UTC(2026, 11, 20, 2)]]);
     });
 
     it('never commits more than the draft says: an offer for other hours takes the draft’s, its proposals gone', () => {
@@ -338,9 +370,26 @@ describe('the schedule SQL, on node:sqlite', () => {
         clashes: [{ assignment: 'asg_t', start: Date.UTC(2026, 11, 17, 10), end: Date.UTC(2026, 11, 17, 11) }],
       });
       expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'moveStart', target: '2026-12-14T07:00', to: '2026-12-14T09:00' }, NOW)).toMatchObject({ ok: true });
+      // The clash with that award is 09:00 to 10:00 now: taking 08:00 back is a new one, though the award is the same.
+      expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'moveStart', target: '2026-12-14T07:00', to: '2026-12-14T08:00' }, NOW)).toMatchObject({ ok: false, error: 'schedule_clash', clashes: [{ assignment: 'asg_a' }] });
       expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'cancelBlock', target: '2026-12-14T07:00' }, NOW)).toMatchObject({ ok: true });
       expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'cancelBlock', target: '2026-12-16T07:00' }, NOW)).toMatchObject({ ok: true });
       expect(listSchedule(sql, WEEK, NOW).every((a) => a.clashes === undefined)).toBe(true);
+    });
+
+    it('lets the worker accept a change that shortens one standing clash while another stands, never one that widens it', () => {
+      recordAward(sql, shift('2026-12-19', '07:00', '19:00'), JOB1, 'asg_a', NOW);
+      recordAward(sql, shift('2026-12-19', '08:00', '10:00'), JOB2, 'asg_b', NOW);
+      recordAward(sql, shift('2026-12-19', '17:00', '20:00'), { ...JOB2, ref: 'Jjob-3' }, 'asg_c', NOW);
+      const ask = (to: string) => {
+        const p = proposeChange(sql, 'asg_a', 'issuer', { kind: 'moveEnd', target: '2026-12-19T07:00', to }, NOW);
+        if (!p.ok) throw new Error(p.error);
+        return answerChange(sql, 'asg_a', p.seq, 'worker', true, NOW);
+      };
+      expect(ask('2026-12-19T18:00')).toMatchObject({ ok: true });
+      const shared = { start: Date.UTC(2026, 11, 19, 20), end: Date.UTC(2026, 11, 19, 21) };
+      expect(listSchedule(sql, WEEK, NOW).find((a) => a.id === 'asg_c')?.clashes).toEqual([{ assignment: 'asg_a', ...shared }]);
+      expect(ask('2026-12-19T19:00')).toMatchObject({ ok: false, error: 'schedule_clash', clashes: [{ assignment: 'asg_c' }] });
     });
 
     it('is written past the limit of live Assignments', () => {
