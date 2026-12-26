@@ -130,6 +130,9 @@ describe('the Work gate, through POST /v1/work/document', () => {
     };
     expect(await ask(500_000_000, 0, ['free', 'paid'])).toEqual({ out: ['free 503 ai_budget_reached', 'paid went on'], sides: ['paid'] });
     expect(await ask(0, 7_000_000, ['paid', 'free'])).toEqual({ out: ['paid 503 ai_budget_reached', 'free went on'], sides: ['free'] });
+    // And the side that goes on first.
+    expect(await ask(500_000_000, 0, ['paid', 'free'])).toEqual({ out: ['paid went on', 'free 503 ai_budget_reached'], sides: ['paid'] });
+    expect(await ask(0, 7_000_000, ['free', 'paid'])).toEqual({ out: ['free went on', 'paid 503 ai_budget_reached'], sides: ['free'] });
   });
 
   it('answers 503 without Workers AI', async () => {
