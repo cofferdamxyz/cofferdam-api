@@ -1,0 +1,235 @@
+// Copyright (c) 2026 Cofferdam Inc.
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * An awarded job in the worker's schedule (workspace `docs/product/assignments.md` §3.2 rules 3 and 5; decision 0110).
+ *
+ * This is the test escrow's half, a rehearsal on Base Sepolia: the plane signs nothing at that escrow's award, so it
+ * can only write down what Base shows. On the work escrow the time is committed when the plane signs the clearance.
+ *
+ * - **Whose schedule.** Only the chosen offer's, and only when the account awarded on Base is the account that offer's
+ *   accept named: a hirer can award any address, and must not reach a schedule that way.
+ * - **The order.** The escrow goes on the watch list, the Assignment is written, then the job ends (`landAward`). Any
+ *   step that fails, a missing key or object included, leaves the job `chosen` for the next try, up to the job's own
+ *   `CHOSEN_TTL_MS`. The write is once per job, so a repeat is safe.
+ * - **Who tries.** The hirer's status read (`routes/jobRequests.ts`) and, for a phone that never asks again, the minute
+ *   job (`runAwards`), which reads Base for each chosen job every ten minutes and once shortly before the limit.
+ * - **A clash** is recorded in the worker's own list and never answered to the hirer.
+ * - **Logs** carry counts and reasons, never an account, a pseudonym, a schedule key, a job or an escrow.
+ */
+
+import { createPublicClient, getAddress, http, type Address, type Hex } from 'viem';
+import { base, baseSepolia } from 'viem/chains';
+
+import { chainRpcUrl } from '../../chain/chains.js';
+import { BASE_SEPOLIA_CHAIN_ID } from '../../chain/deployments.js';
+import type { Env } from '../../env.js';
+import { chainRootOf, type SuccessionEnv } from '../accountSuccession.js';
+import { escrowFactoryAddress } from '../escrows/chain.js';
+import { readJobEscrow, type JobEscrow } from '../escrows/read.js';
+import { readTermsTime } from '../escrows/termsTime.js';
+import { recordEscrow } from '../escrows/watch.js';
+import { assignmentKey, newAssignmentId, offerRefOf, scheduleKeyOf, type AssignmentDraft, type WorkerSchedule } from '../schedule/store.js';
+import { CHOSEN_TTL_MS, type ChosenJob, type D1JobRequestStore } from './jobRequests.js';
+import { pseudonymKey, workPseudonym } from './pseudonym.js';
+
+const MINUTE = 60_000;
+/** A job whose terms set no length holds this long, the phone's own default (`cofferdam-app` `blocks.ts`). */
+export const DEFAULT_JOB_MS = 2 * 60 * MINUTE;
+/** How often the minute job reads Base for one chosen job, in minutes from its choice. */
+export const AWARD_EVERY_MIN = 10;
+/** The minute of its last read, two before the choice ends: an award after it lands only if the hirer's phone asks. */
+export const AWARD_LAST_MIN = CHOSEN_TTL_MS / MINUTE - 2;
+/** The most escrows one run reads, as the escrow watch. */
+export const AWARD_BATCH = 20;
+/** How long a schedule may take to answer before the try counts as failed. */
+export const SCHEDULE_TIMEOUT_MS = 5_000;
+
+const ZERO = '0x0000000000000000000000000000000000000000';
+/** The escrow ended with no work done: an award on it holds no time (§3.2 rule 6). */
+const UNDONE: ReadonlySet<JobEscrow['state']> = new Set(['Cancelled', 'Refunded', 'Void']);
+
+export type AwardEnv = SuccessionEnv & Pick<Env, 'WORK_DB' | 'WORK_PSEUDONYM_KEY' | 'ASSIGNMENT_KEY' | 'WORKER_SCHEDULE_DO'>;
+
+export interface AwardDeps {
+  /** The schedule object under a key, or null while unbound. */
+  schedule?(env: Env, scheduleKey: string): WorkerSchedule | null;
+  timeoutMs?: number;
+}
+
+export type AwardFailure = 'assignment_key' | 'pseudonym_key' | 'work_db' | 'schedule_unbound' | 'terms' | 'refused' | 'unavailable';
+export type Landing = { ok: true; outcome: 'written' | 'already' | 'undone' | 'ended' } | { ok: false; reason: AwardFailure };
+
+function envSchedule(env: Pick<Env, 'WORKER_SCHEDULE_DO'>, key: string): WorkerSchedule | null {
+  const ns = env.WORKER_SCHEDULE_DO;
+  return ns ? (ns.get(ns.idFromName(key)) as unknown as WorkerSchedule) : null;
+}
+
+/** UTC wall-clock text, cut to the minute: the expander reads minutes only. */
+const utc = (ms: number): string => new Date(ms).toISOString().slice(0, 16);
+
+/**
+ * The Assignment a job's terms make: one block, in UTC because the terms carry an offset and no zone. With no end, an
+ * estimate of `DEFAULT_JOB_MS`. With no start it is flexible, from now until the escrow's check-in deadline, which such
+ * an escrow counts from its creation. Null for terms whose time cannot be read.
+ */
+export function awardDraft(terms: string, checkInTimeoutS: number, escrowCreatedAt: number, now: number): AssignmentDraft | null {
+  const time = readTermsTime(terms);
+  if (!time) return null;
+  const place = (JSON.parse(terms) as Record<string, unknown>).scope === 'remote' ? 'remote' : 'onsite';
+  const common = { pattern: { kind: 'block' as const }, zone: 'UTC' };
+  // A block is never empty: a length under a minute, or a deadline already past, holds one minute.
+  const after = (start: number, end: number): string => utc(Math.max(end, start + MINUTE));
+  if (time.start === null) {
+    return { schedule: { ...common, start: utc(now), end: after(now, escrowCreatedAt + checkInTimeoutS * 1000), timing: 'flexible' }, mode: 'contractor', place };
+  }
+  const start = time.start * 1000;
+  const end = time.end === null ? { endEstimate: utc(start + DEFAULT_JOB_MS) } : { end: after(start, time.end * 1000) };
+  return { schedule: { ...common, start: utc(start), ...end }, mode: 'contractor', place };
+}
+
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('timeout')), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** When the plane made the escrow, or else when its job was posted, which is later. */
+async function escrowCreatedAt(db: D1Database, job: ChosenJob): Promise<number> {
+  const row = await db.prepare('SELECT created_at FROM job_escrows WHERE escrow_id = ?').bind(job.jobId).first<{ created_at: number }>();
+  return Math.min(row?.created_at ?? job.createdAt, job.createdAt);
+}
+
+async function writeAward(env: AwardEnv, job: ChosenJob, escrow: JobEscrow, hirerRoot: () => Promise<string>, now: number, deps: AwardDeps): Promise<Landing> {
+  const aKey = assignmentKey(env.ASSIGNMENT_KEY);
+  if (!aKey) return { ok: false, reason: 'assignment_key' };
+  const pKey = pseudonymKey(env.WORK_PSEUDONYM_KEY);
+  if (!pKey) return { ok: false, reason: 'pseudonym_key' };
+  if (!env.WORK_DB) return { ok: false, reason: 'work_db' };
+  const schedule = (deps.schedule ?? envSchedule)(env as Env, await scheduleKeyOf(aKey, job.pseudonym));
+  if (!schedule) return { ok: false, reason: 'schedule_unbound' };
+  const draft = awardDraft(job.terms, escrow.checkInTimeout, await escrowCreatedAt(env.WORK_DB, job), now);
+  if (!draft) return { ok: false, reason: 'terms' };
+  const issuer = { kind: 'hirer' as const, key: await scheduleKeyOf(aKey, await workPseudonym(pKey, await hirerRoot())), ref: await offerRefOf(aKey, job.jobId) };
+  // On the watch list first, so whatever frees the time after a refund follows every Assignment written here.
+  await recordEscrow(env.WORK_DB, job.chainId, getAddress(job.escrow), now);
+  const r = await within(deps.timeoutMs ?? SCHEDULE_TIMEOUT_MS, schedule.award(draft, issuer, newAssignmentId(), now));
+  return r.ok ? { ok: true, outcome: r.written ? 'written' : 'already' } : { ok: false, reason: 'refused' };
+}
+
+/**
+ * Lands the award `escrow` shows on Base: the worker's Assignment, then the job's end. Never throws; when it fails the
+ * job is still `chosen`, and its hirer is reminded of nothing more: they did award. `ended`: the job is over already, or the account awarded is not the one its accept named, and
+ * nothing is written.
+ */
+export async function landAward(
+  env: AwardEnv,
+  jobs: D1JobRequestStore,
+  jobId: string,
+  escrow: JobEscrow,
+  hirerRoot: () => Promise<string>,
+  now: number,
+  deps: AwardDeps = {},
+): Promise<Landing> {
+  const failed = async (reason: AwardFailure): Promise<Landing> => {
+    await jobs.forgetPush(jobId).catch(() => undefined);
+    return { ok: false, reason };
+  };
+  try {
+    const job = await jobs.chosen(jobId);
+    if (!job || job.worker.toLowerCase() !== escrow.awardedWorker.toLowerCase()) return { ok: true, outcome: 'ended' };
+    const landed: Landing = UNDONE.has(escrow.state) ? { ok: true, outcome: 'undone' } : await writeAward(env, job, escrow, hirerRoot, now, deps);
+    if (!landed.ok) return await failed(landed.reason);
+    await jobs.awarded(jobId, job.worker, now);
+    return landed;
+  } catch {
+    return failed('unavailable');
+  }
+}
+
+// ── The minute job ────────────────────────────────────────────────────────────────────────────────────────────────
+
+const minuteOf = (ms: number): number => Math.floor(ms / MINUTE);
+
+/**
+ * The jobs whose escrow this run reads: each at every tenth minute from its choice and at `AWARD_LAST_MIN`, by whole
+ * clock minutes, so a cron a few seconds late neither skips nor repeats one. Last reads go first; past `AWARD_BATCH` the
+ * others take turns from one round to the next, so none waits for ever. `left` were due and not read.
+ */
+export function dueAwards(chosen: readonly { jobId: string; chosenAt: number }[], now: number): { due: { jobId: string; last: boolean }[]; left: number } {
+  const last: { jobId: string; last: boolean }[] = [];
+  const regular: { jobId: string; last: boolean }[] = [];
+  for (const { jobId, chosenAt } of chosen) {
+    const age = minuteOf(now) - minuteOf(chosenAt);
+    if (age === AWARD_LAST_MIN) last.push({ jobId, last: true });
+    else if (age > 0 && age % AWARD_EVERY_MIN === 0) regular.push({ jobId, last: false });
+  }
+  const from = regular.length ? (Math.floor(minuteOf(now) / AWARD_EVERY_MIN) * AWARD_BATCH) % regular.length : 0;
+  const all = [...last, ...regular.slice(from), ...regular.slice(0, from)];
+  return { due: all.slice(0, AWARD_BATCH), left: Math.max(0, all.length - AWARD_BATCH) };
+}
+
+/** Reads a job's escrow on Base; null when it cannot be read or is not the factory's. */
+export type EscrowReader = (chainId: number, escrow: Address, termsHash: Hex) => Promise<JobEscrow | null>;
+
+export function rpcEscrowReader(env: Pick<Env, 'BASE_SEPOLIA_RPC_URL' | 'BASE_RPC_URL' | 'BASE_MAINNET_ENABLED'>): EscrowReader {
+  return async (chainId, escrow, termsHash) => {
+    const factory = escrowFactoryAddress(chainId);
+    const url = chainRpcUrl(env as Env, chainId);
+    if (!factory || !url) return null;
+    const client = createPublicClient({ chain: chainId === BASE_SEPOLIA_CHAIN_ID ? baseSepolia : base, transport: http(url, { timeout: 5_000, retryCount: 1 }) });
+    const read = await readJobEscrow(client, factory, escrow, termsHash);
+    return read.ok ? read.escrow : null;
+  };
+}
+
+export interface AwardRun {
+  read: number;
+  /** Base did not answer. */
+  unread: number;
+  written: number;
+  /** Closed because the escrow went to someone else or left Funded. */
+  closed: number;
+  /** Awarded on Base and not in the schedule yet; the job waits for the next read. */
+  unwritten: number;
+  /** Of `unwritten`, those at their last read: the job closes at its limit without the award in the schedule. */
+  lost: number;
+  /** Due, and past this run's `AWARD_BATCH`. */
+  left: number;
+}
+
+/** One pass over the chosen jobs due. One job's failure never stops the rest. */
+export async function runAwards(env: AwardEnv, jobs: D1JobRequestStore, read: EscrowReader, now: number, deps: AwardDeps = {}): Promise<AwardRun> {
+  const { due, left } = dueAwards(await jobs.chosenJobs(), now);
+  const run: AwardRun = { read: 0, unread: 0, written: 0, closed: 0, unwritten: 0, lost: 0, left };
+  for (const { jobId, last } of due) {
+    try {
+      const job = await jobs.chosen(jobId);
+      if (!job) continue;
+      const escrow = await read(job.chainId, getAddress(job.escrow), job.termsHash as Hex).catch(() => null);
+      if (!escrow) {
+        run.unread++;
+        continue;
+      }
+      run.read++;
+      if (escrow.awardedWorker.toLowerCase() === job.worker.toLowerCase()) {
+        // The funder may have moved to a new account since: its chain's root, never `accountRootOf`, which refuses one.
+        const landed = await landAward(env, jobs, jobId, escrow, () => chainRootOf(env, escrow.funder), now, deps);
+        if (landed.ok && landed.outcome === 'written') run.written++;
+        if (!landed.ok) {
+          run.unwritten++;
+          if (last) run.lost++;
+        }
+      } else if (escrow.awardedWorker !== ZERO || escrow.state !== 'Funded') {
+        await jobs.close(jobId, now);
+        run.closed++;
+      }
+    } catch {
+      run.unread++;
+    }
+  }
+  return run;
+}

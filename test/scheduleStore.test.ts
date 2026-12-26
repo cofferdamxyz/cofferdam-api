@@ -26,6 +26,7 @@ import {
   newAssignmentId,
   offerRefOf,
   proposeChange,
+  recordAward,
   scheduleKeyOf,
   verifyLog,
   type AssignmentDraft,
@@ -252,6 +253,108 @@ describe('the schedule SQL, on node:sqlite', () => {
     migrateScheduleTables(old.sql);
     expect(addOffer(old.sql, shift('2026-12-19'), { ...HIRER, ref: 'Jjob' }, 'asg_a', NOW)).toEqual({ ok: true, id: 'asg_a' });
     expect(addOffer(old.sql, shift('2026-12-19'), { ...HIRER, ref: 'Jjob' }, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a' });
+  });
+
+  describe('an award (§3.2 rules 3 and 5)', () => {
+    const JOB1 = { ...HIRER, ref: 'Jjob-1' };
+    const JOB2 = { kind: 'hirer' as const, key: 'S-other', ref: 'Jjob-2' };
+    const stateOf = (id: string) => (db.prepare('SELECT state FROM assignments WHERE id = ?').get(id) as { state: string } | undefined)?.state;
+    const count = () => (db.prepare('SELECT COUNT(*) AS n FROM assignments').get() as { n: number }).n;
+
+    it('is firm at once, and a repeat answers the same Assignment', () => {
+      expect(recordAward(sql, shift('2026-12-19'), JOB1, 'asg_a', NOW)).toEqual({ ok: true, id: 'asg_a', written: true, clashes: [] });
+      expect(recordAward(sql, shift('2026-12-19'), JOB1, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a', written: false, clashes: [] });
+      expect(count()).toBe(1);
+      expect(addSelfEntry(sql, { ...shift('2026-12-19', '12:00', '13:00'), busy: true }, 'asg_s', NOW)).toMatchObject({ error: 'schedule_clash' });
+    });
+
+    it('keeps a second award for the same hours, and lists the clash on both until one side frees the time', () => {
+      recordAward(sql, shift('2026-12-19', '07:00', '12:00'), JOB1, 'asg_a', NOW);
+      // São Paulo is UTC-3: 10:00 to 12:00 there is 13:00 to 15:00 UTC.
+      const shared = { start: Date.UTC(2026, 11, 19, 13), end: Date.UTC(2026, 11, 19, 15) };
+      expect(recordAward(sql, shift('2026-12-19', '10:00', '14:00'), JOB2, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_b', written: true, clashes: [{ assignment: 'asg_a', ...shared }] });
+      const seen = () => Object.fromEntries(listSchedule(sql, WEEK, NOW).map((a) => [a.id, a.clashes]));
+      expect(seen()).toEqual({ asg_a: [{ assignment: 'asg_b', ...shared }], asg_b: [{ assignment: 'asg_a', ...shared }] });
+      // Outside the clash's window nothing is said, and an offer over the same hours is no clash.
+      expect(listSchedule(sql, { from: Date.UTC(2026, 11, 20), to: Date.UTC(2026, 11, 21) }, NOW).every((a) => a.clashes === undefined)).toBe(true);
+      addOffer(sql, shift('2026-12-19'), HIRER, 'asg_o', NOW);
+      expect(seen().asg_o).toBeUndefined();
+      expect(seen().asg_a).toHaveLength(1);
+      db.exec(`UPDATE assignments SET state = 'cancelled' WHERE id = 'asg_a'`);
+      expect(seen()).toEqual({ asg_b: undefined, asg_o: undefined });
+    });
+
+    it('never adds an ended job again: every state that was once firm answers a late repeat', () => {
+      recordAward(sql, shift('2026-12-19'), JOB1, 'asg_a', NOW);
+      for (const state of ['active', 'completed', 'cancelled', 'terminated']) {
+        db.prepare('UPDATE assignments SET state = ?').run(state);
+        expect(recordAward(sql, shift('2026-12-19'), JOB1, 'asg_late', NOW)).toMatchObject({ id: 'asg_a', written: false });
+        expect(stateOf('asg_a')).toBe(state);
+        expect(count()).toBe(1);
+      }
+    });
+
+    it('turns an open offer for the job into the accepted Assignment, with its own zone and detail', () => {
+      addOffer(sql, { ...shift('2026-12-19'), detail: 'aGVsbG8=' }, JOB1, 'asg_a', NOW);
+      const inUtc: AssignmentDraft = { schedule: { pattern: { kind: 'block' }, zone: 'UTC', start: '2026-12-19T10:00', end: '2026-12-19T22:00' }, mode: 'contractor', place: 'onsite' };
+      expect(recordAward(sql, inUtc, JOB1, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a', written: true, clashes: [] });
+      expect(listSchedule(sql, WEEK, NOW)).toMatchObject([{ id: 'asg_a', state: 'accepted', zone: 'America/Sao_Paulo', detail: 'aGVsbG8=' }]);
+      expect(verifyLog(sql, 'asg_a')).toBe(true);
+    });
+
+    it('never commits more than the draft says: an offer for other hours takes the draft’s, its proposals gone', () => {
+      addOffer(sql, { ...shift('2026-12-14'), schedule: { ...shift('2026-12-14').schedule, end: '2027-12-14T19:00' } }, JOB1, 'asg_a', NOW);
+      proposeChange(sql, 'asg_a', 'worker', { kind: 'extendTerm', to: '2028-12-14T19:00' }, NOW);
+      expect(recordAward(sql, shift('2026-12-19'), JOB1, 'asg_b', NOW)).toEqual({ ok: true, id: 'asg_a', written: true, clashes: [] });
+      const [only, ...rest] = listSchedule(sql, WEEK, NOW);
+      expect(rest).toEqual([]);
+      expect(only).toMatchObject({ id: 'asg_a', state: 'accepted', pending: [], blocks: [{ start: Date.UTC(2026, 11, 19, 10), end: Date.UTC(2026, 11, 19, 22) }] });
+      expect(verifyLog(sql, 'asg_a')).toBe(true);
+    });
+
+    it('replaces an offer the worker declined: it was never a commitment', () => {
+      addOffer(sql, shift('2026-12-19'), JOB1, 'asg_a', NOW);
+      declineOffer(sql, 'asg_a', NOW);
+      expect(recordAward(sql, shift('2026-12-19'), JOB1, 'asg_b', NOW)).toMatchObject({ id: 'asg_b', written: true });
+      expect([stateOf('asg_a'), stateOf('asg_b')]).toEqual([undefined, 'accepted']);
+    });
+
+    it('lets the worker clear its clashes one block at a time, and still refuses a change that makes one', () => {
+      // 2026-12-14 is a Monday. The worker's busy Mondays and Wednesdays, 07:00 to 19:00, for one week.
+      const week: AssignmentDraft = {
+        schedule: { pattern: { kind: 'weekly', shifts: [{ weekday: 1, start: '07:00', end: '19:00' }, { weekday: 3, start: '07:00', end: '19:00' }] }, zone: 'America/Sao_Paulo', start: '2026-12-14T00:00', end: '2026-12-18T00:00' },
+        mode: 'contractor',
+        place: 'onsite',
+        busy: true,
+      };
+      expect(addSelfEntry(sql, week, 'asg_s', NOW)).toMatchObject({ ok: true });
+      recordAward(sql, shift('2026-12-14', '08:00', '10:00'), JOB1, 'asg_a', NOW);
+      recordAward(sql, shift('2026-12-16', '08:00', '10:00'), JOB2, 'asg_b', NOW);
+      expect(addSelfEntry(sql, { ...shift('2026-12-17'), busy: true }, 'asg_t', NOW)).toMatchObject({ ok: true });
+      // A longer Wednesday that runs into Thursday's entry makes a new clash, and only that one is named.
+      expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'moveEnd', target: '2026-12-16T07:00', to: '2026-12-17T08:00' }, NOW)).toEqual({
+        ok: false,
+        error: 'schedule_clash',
+        clashes: [{ assignment: 'asg_t', start: Date.UTC(2026, 11, 17, 10), end: Date.UTC(2026, 11, 17, 11) }],
+      });
+      expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'moveStart', target: '2026-12-14T07:00', to: '2026-12-14T09:00' }, NOW)).toMatchObject({ ok: true });
+      expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'cancelBlock', target: '2026-12-14T07:00' }, NOW)).toMatchObject({ ok: true });
+      expect(proposeChange(sql, 'asg_s', 'worker', { kind: 'cancelBlock', target: '2026-12-16T07:00' }, NOW)).toMatchObject({ ok: true });
+      expect(listSchedule(sql, WEEK, NOW).every((a) => a.clashes === undefined)).toBe(true);
+    });
+
+    it('is written past the limit of live Assignments', () => {
+      for (let i = 0; i < MAX_ASSIGNMENTS; i++) addOffer(sql, shift('2026-12-19'), HIRER, `asg_${i}`, NOW);
+      expect(recordAward(sql, shift('2026-12-20'), JOB1, 'asg_award', NOW)).toMatchObject({ ok: true, written: true });
+      expect(stateOf('asg_award')).toBe('accepted');
+    });
+
+    it('writes nothing for a schedule that does not expand', () => {
+      const open = shift('2026-12-16');
+      delete open.schedule.end;
+      expect(recordAward(sql, open, JOB1, 'asg_x', NOW)).toMatchObject({ ok: false, error: 'bad_schedule' });
+      expect(count()).toBe(0);
+    });
   });
 
   it('refuses an offer with no bound', () => {

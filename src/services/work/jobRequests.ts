@@ -14,7 +14,8 @@
  *   mark against a worker (rule 13).
  * - **The hand-over.** The hirer, by its keyed tag, reads the chosen accept's account and inbox for the award while the
  *   job is `chosen`, for `CHOSEN_TTL_MS` at most; the award on Base (or the escrow leaving Funded, or the deadline)
- *   ends the job and deletes them.
+ *   ends the job and deletes them. An award is written into the worker's schedule first (`jobAward.ts`); while that
+ *   fails the job stays `chosen`, never past the same `CHOSEN_TTL_MS`.
  * - **What stays.** Once a job is awarded or closed its offers are deleted, and the job row `JOB_RETENTION_MS` later
  *   (`sweep`, from the cron), so no row ties a listing's pseudonym to an escrow past the job. D1 Time Travel keeps a
  *   deleted value restorable for 30 days.
@@ -104,6 +105,19 @@ export type HirerStatus =
   | { state: 'open'; offers: number; accepts: number; windowEndsAt: number | null; expiresAt: number }
   | { state: 'chosen'; worker: string; inbox: string; awardBy: number }
   | { state: 'awarded' | 'closed' };
+
+/** A `chosen` job as the award reads it (`jobAward.ts`): on the plane only, never answered or logged. */
+export interface ChosenJob {
+  jobId: string;
+  chainId: number;
+  escrow: string;
+  terms: string;
+  termsHash: string;
+  createdAt: number;
+  /** The chosen offer's Work pseudonym and the account its accept named. */
+  pseudonym: string;
+  worker: string;
+}
 
 interface JobRow {
   job_id: string;
@@ -407,6 +421,33 @@ export class D1JobRequestStore {
   async terms(jobId: string): Promise<{ termsHash: string } | null> {
     const job = await this.job(jobId);
     return job ? { termsHash: job.terms_hash } : null;
+  }
+
+  /** Every job waiting for its hirer's award, with when it was chosen; ordered, so a rotation over it is stable. */
+  async chosenJobs(): Promise<{ jobId: string; chosenAt: number }[]> {
+    const { results } = await this.db
+      .prepare(`SELECT job_id, chosen_at FROM job_requests WHERE state = 'chosen' AND chosen_at IS NOT NULL ORDER BY job_id`)
+      .all<{ job_id: string; chosen_at: number }>();
+    return results.map((r) => ({ jobId: r.job_id, chosenAt: r.chosen_at }));
+  }
+
+  /** The chosen job with its worker, or null once it ended. */
+  async chosen(jobId: string): Promise<ChosenJob | null> {
+    const r = await this.db
+      .prepare(
+        `SELECT r.chain_id, r.escrow, r.terms, r.terms_hash, r.created_at, o.pseudonym, o.accept_account
+           FROM job_requests r JOIN job_offers o ON o.job_id = r.job_id
+          WHERE r.job_id = ? AND r.state = 'chosen' AND o.state = 'chosen' AND o.accept_account IS NOT NULL`,
+      )
+      .bind(jobId)
+      .first<{ chain_id: number; escrow: string; terms: string; terms_hash: string; created_at: number; pseudonym: string; accept_account: string }>();
+    if (!r) return null;
+    return { jobId, chainId: r.chain_id, escrow: r.escrow, terms: r.terms, termsHash: r.terms_hash, createdAt: r.created_at, pseudonym: r.pseudonym, worker: r.accept_account };
+  }
+
+  /** Drops a chosen job's push address: its hirer has awarded, so no reminder to award is due. */
+  async forgetPush(jobId: string): Promise<void> {
+    await this.db.prepare(`UPDATE job_requests SET push = NULL WHERE job_id = ? AND state = 'chosen'`).bind(jobId).run();
   }
 
   /** The award is on Base for the chosen account: the job is awarded, its offers and what they held deleted. */

@@ -21,6 +21,8 @@
  * - **The check** (§3.1, §3.2). An accept, a busy self entry and an accepted plan are refused when their committed
  *   intervals overlap another firm Assignment's (`accepted` or `active`, or a self entry marked busy); offers hold no
  *   time. A refusal names the worker's own Assignments it hits, for the worker only.
+ * - **An award** (`recordAward`, §3.2 rules 3 and 5) is a fact, not a request: it is written even over firm time, and the
+ *   clash it makes is answered in the worker's own list (`clashes`) while both stay firm, never to an issuer.
  *
  * Facts with evidence (§2.5, Plans and facts), offer deadlines, `active`/`completed` written by an alarm, the
  * settlement alarms and the retention sweep (§6) are not built: `active` and `completed` are answered from the clock.
@@ -107,6 +109,8 @@ export interface AssignmentView {
   head: string;
   blocks: Block[];
   pending: PendingEntry[];
+  /** Open clashes inside the window with the worker's other firm Assignments (§3.2 rule 5); absent when there are none. */
+  clashes?: ClashView[];
 }
 
 export interface ClashView {
@@ -343,6 +347,17 @@ function clashesWith(sql: ScheduleSql, exceptId: string, mine: readonly Interval
   return out.sort((a, b) => a.start - b.start);
 }
 
+/**
+ * The clashes a plan on a firm Assignment would make (§3.2 rule 4). One that already stands, which only an award leaves,
+ * is not the plan's: a plan that keeps or shrinks it passes, or the worker could never clear it block by block.
+ */
+function newClashes(sql: ScheduleSql, id: string, before: readonly Interval[], after: readonly Interval[]): ClashView[] {
+  const found = clashesWith(sql, id, after);
+  if (!found.length) return found;
+  const standing = clashesWith(sql, id, before);
+  return found.filter((f) => !standing.some((s) => s.assignment === f.assignment && s.start <= f.start && f.end <= s.end));
+}
+
 /** The live Assignments, the ones MAX_ASSIGNMENTS counts. */
 function countAssignments(sql: ScheduleSql): number {
   return Number(
@@ -506,6 +521,72 @@ export function addOffer(sql: ScheduleSql, draft: AssignmentDraft, issuer: Offer
   return { ok: true, id };
 }
 
+/** An award names its job: without the reference a repeat could not be told from a second job. */
+export type AwardIssuer = OfferIssuer & { ref: string };
+
+const spans = (list: readonly { start: number; end: number }[]): string => list.map((i) => `${i.start}-${i.end}`).join();
+
+/** Whether a stored offer, with the changes in effect on it, says the draft's own time, place and mode. */
+function saysTheSame(sql: ScheduleSql, row: Row, draft: AssignmentDraft): boolean {
+  if (row.place !== draft.place || row.mode !== draft.mode) return false;
+  try {
+    const { overrides } = effective(row.issuer, readLog(sql, row.id));
+    const theirs = expand(row.schedule, overrides, EVERYTHING);
+    const ours = expand(draft.schedule, [], EVERYTHING);
+    return spans(theirs.blocks) === spans(ours.blocks) && spans(committedIntervals(row.schedule, theirs)) === spans(committedIntervals(draft.schedule, ours));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * An award that already happened (§3.2 rules 3 and 5): the Assignment is firm at once, whatever else the worker holds.
+ * A clash is answered, never a reason to refuse, and `MAX_ASSIGNMENTS` does not apply: it guards against offers and own
+ * entries, and an award needs the worker's own accept first. Run inside one transaction.
+ *
+ * Written once per issuer and `ref`, whatever became of it: an Assignment that was ever firm (accepted, active,
+ * completed, cancelled or terminated) answers its id and stays as it is, so a late repeat never brings an ended job
+ * back. An offer still open becomes the accepted Assignment. It keeps its own rules only when they say the same time,
+ * place and mode; else it takes the draft's, since the issuer wrote the offer alone and the worker agreed to the draft.
+ * An offer that died (declined, withdrawn, expired) never became a commitment and gives way, as in `addOffer`.
+ */
+export function recordAward(sql: ScheduleSql, draft: AssignmentDraft, issuer: AwardIssuer, id: string, now: number): ScheduleResult<{ id: string; written: boolean; clashes: ClashView[] }> {
+  const rows = sql.exec('SELECT * FROM assignments WHERE issuer_key = ? AND job_ref = ? ORDER BY created_at', issuer.key, issuer.ref).toArray().map(rowOf);
+  const held = rows.find((r) => !['offered', 'declined', 'withdrawn', 'expired'].includes(r.state));
+  if (held) return { ok: true, id: held.id, written: false, clashes: [] };
+  const bad = checkSchedule(draft.schedule);
+  if (bad) return { ok: false, error: 'bad_schedule', message: bad };
+  const offer = rows.find((r) => r.state === 'offered');
+  const as = offer?.id ?? id;
+  if (offer && saysTheSame(sql, offer, draft)) {
+    setState(sql, offer.id, 'accepted', now);
+  } else {
+    for (const r of rows) {
+      sql.exec('DELETE FROM log WHERE assignment_id = ?', r.id);
+      sql.exec('DELETE FROM assignments WHERE id = ?', r.id);
+    }
+    const detail = draft.detail ?? offer?.detail ?? null;
+    insert(
+      sql,
+      {
+        id: as,
+        issuer: issuer.kind,
+        issuerKey: issuer.key,
+        schedule: draft.schedule,
+        mode: draft.mode,
+        place: draft.place,
+        busy: false,
+        state: 'accepted',
+        detail,
+        detailHash: detail ? detailHashOf(detail) : null,
+      },
+      now,
+      issuer.ref,
+    );
+  }
+  return { ok: true, id: as, written: true, clashes: clashesWith(sql, as, committedIntervals(draft.schedule, expand(draft.schedule, [], EVERYTHING))) };
+}
+
 /** The worker accepts an offer: checked against every firm Assignment and committed in the same step (§3.2 rule 1). */
 export function acceptOffer(sql: ScheduleSql, id: string, now: number): ScheduleResult<{ id: string; state: AssignmentState }> {
   const row = readRow(sql, id);
@@ -546,7 +627,7 @@ export function proposeChange(sql: ScheduleSql, id: string, side: Side, effect: 
   let found: ClashView[] = [];
   try {
     const commits = commitsOf(row, next);
-    if (row.issuer === 'self' && firm(row)) found = clashesWith(sql, id, commits);
+    if (row.issuer === 'self' && firm(row)) found = newClashes(sql, id, commitsOf(row, overrides), commits);
   } catch (err) {
     return scheduleError(err);
   }
@@ -574,7 +655,7 @@ export function answerChange(sql: ScheduleSql, id: string, seq: number, side: Si
     let found: ClashView[] = [];
     try {
       const commits = commitsOf(row, [...overrides, { ...proposal.effect, seq } as ScheduleOverride]);
-      if (firm(row)) found = clashesWith(sql, id, commits);
+      if (firm(row)) found = newClashes(sql, id, commitsOf(row, overrides), commits);
     } catch (err) {
       return scheduleError(err);
     }
@@ -585,9 +666,26 @@ export function answerChange(sql: ScheduleSql, id: string, seq: number, side: Si
   return { ok: true, seq: entry.seq, head: entry.hash };
 }
 
+/** Puts on each view the time it shares with another one, from each firm view's committed time in the window. */
+function markClashes(held: readonly { view: AssignmentView; commits: Interval[] }[]): void {
+  const all = held.flatMap(({ view, commits }) => commits.map((c) => ({ view, start: c.start, end: c.end }))).sort((a, b) => a.start - b.start);
+  let open: typeof all = [];
+  for (const next of all) {
+    open = open.filter((o) => o.end > next.start);
+    for (const o of open) {
+      if (o.view === next.view) continue;
+      const shared = { start: next.start, end: Math.min(o.end, next.end) };
+      (o.view.clashes ??= []).push({ assignment: next.view.id, ...shared });
+      (next.view.clashes ??= []).push({ assignment: o.view.id, ...shared });
+    }
+    open.push(next);
+  }
+}
+
 /**
  * The worker's Assignments with their blocks in the window: offers and firm ones, and the worker's private entries;
  * declined, withdrawn, expired and cancelled ones are left out. One that no longer expands is answered with no blocks.
+ * Firm ones that share time carry `clashes`, read from what stands now, so a clash goes when either side frees the time.
  */
 export function listSchedule(sql: ScheduleSql, window: Window, now: number): AssignmentView[] {
   const rows = sql
@@ -595,14 +693,18 @@ export function listSchedule(sql: ScheduleSql, window: Window, now: number): Ass
     .toArray()
     .map(rowOf);
   const out: AssignmentView[] = [];
+  const held: { view: AssignmentView; commits: Interval[] }[] = [];
   for (const row of rows) {
     const log = readLog(sql, row.id);
     const { overrides, pending } = effective(row.issuer, log);
     let blocks: Block[] = [];
+    let commits: Interval[] = [];
     let state = row.state;
     try {
       blocks = expand(row.schedule, overrides, window).blocks;
-      state = stateAt(row, expand(row.schedule, overrides, EVERYTHING), now);
+      const whole = expand(row.schedule, overrides, EVERYTHING);
+      state = stateAt(row, whole, now);
+      if (firm({ ...row, state })) commits = committedIntervals(row.schedule, whole).filter((i) => i.end > window.from && i.start < window.to);
     } catch {
       // An Assignment that no longer expands is answered with no blocks.
     }
@@ -623,7 +725,9 @@ export function listSchedule(sql: ScheduleSql, window: Window, now: number): Ass
     if (row.detail) view.detail = row.detail;
     if (row.detailHash) view.detailHash = row.detailHash;
     out.push(view);
+    if (commits.length) held.push({ view, commits });
   }
+  markClashes(held);
   return out;
 }
 
@@ -652,6 +756,7 @@ export interface WorkerSchedule {
   list(window: Window, now: number): Promise<AssignmentView[]>;
   addSelf(draft: AssignmentDraft, id: string, now: number): Promise<ScheduleResult<{ id: string; warnings: ClashView[] }>>;
   offer(draft: AssignmentDraft, issuer: OfferIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string }>>;
+  award(draft: AssignmentDraft, issuer: AwardIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string; written: boolean; clashes: ClashView[] }>>;
   accept(id: string, now: number): Promise<ScheduleResult<{ id: string; state: AssignmentState }>>;
   decline(id: string, now: number): Promise<ScheduleResult<{ id: string; state: AssignmentState }>>;
   propose(id: string, side: Side, effect: PlanEffect, now: number): Promise<ScheduleResult<{ seq: number; head: string; pending: boolean }>>;
@@ -664,6 +769,7 @@ export function scheduleOn(sql: ScheduleSql, transaction: <T>(fn: () => T) => T 
     list: (window, now) => Promise.resolve(listSchedule(sql, window, now)),
     addSelf: (draft, id, now) => Promise.resolve(transaction(() => addSelfEntry(sql, draft, id, now))),
     offer: (draft, issuer, id, now) => Promise.resolve(transaction(() => addOffer(sql, draft, issuer, id, now))),
+    award: (draft, issuer, id, now) => Promise.resolve(transaction(() => recordAward(sql, draft, issuer, id, now))),
     accept: (id, now) => Promise.resolve(transaction(() => acceptOffer(sql, id, now))),
     decline: (id, now) => Promise.resolve(transaction(() => declineOffer(sql, id, now))),
     propose: (id, side, effect, now) => Promise.resolve(transaction(() => proposeChange(sql, id, side, effect, now))),
