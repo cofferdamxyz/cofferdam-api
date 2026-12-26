@@ -66,6 +66,7 @@ const least = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 /** Introductory first, matching second, each at most the fee still unpaid (decision 0154 A to E). */
 export function reduceFee(gross: bigint, available: Readonly<Reductions>): ReducedFee {
   amount(gross, 'fee');
+  if (typeof available !== 'object' || available === null) throw new QuoteMathError('the reductions are missing');
   const introductory = least(amount(available.introductory, 'introductory reduction'), gross);
   const matching = least(amount(available.matching, 'matching reduction'), gross - introductory);
   return { introductory, matching, net: gross - introductory - matching };
@@ -122,7 +123,6 @@ export interface Settlement {
 function checkFunding({ pay, feeBps, grossFee, reductions, feeReserve, deposit, total }: Readonly<Funding>): void {
   if (amount(pay, 'pay') === 0n) throw new QuoteMathError('pay is zero');
   amount(deposit, 'deposit');
-  if (typeof reductions !== 'object' || reductions === null) throw new QuoteMathError('the funding has no reductions');
   const fee = reduceFee(shareOf(pay, feeBps), reductions);
   const adds =
     grossFee === shareOf(pay, feeBps) &&

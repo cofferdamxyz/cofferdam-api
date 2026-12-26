@@ -19,7 +19,7 @@ import {
   type OneOffTerms,
   type Place,
 } from '../src/services/escrows/marketPolicy.js';
-import { checkRates, fundingOf, QuoteMathError, reduceFee, settle, shareOf } from '../src/services/escrows/quoteMath.js';
+import { checkRates, fundingOf, QuoteMathError, reduceFee, settle, shareOf, type Reductions } from '../src/services/escrows/quoteMath.js';
 import {
   decideRoute,
   EVIDENCE,
@@ -56,28 +56,28 @@ const withMarket = (pair: CountryPair, change: Partial<MarketPolicy['markets'][C
 });
 
 describe('the market table', () => {
-  // Decision 0163's table: token, minimum and "deposit strictly above", one row for each pair.
-  const rows: [Place, Place, Coin, bigint, bigint][] = [
-    [US, US, USDC, 50_000_000n, 300_000_000n],
-    [US, BR, USDC, 50_000_000n, 300_000_000n],
-    [US, MX, USDC, 50_000_000n, 300_000_000n],
-    [BR, US, USDC, 50_000_000n, 300_000_000n],
-    [BR, BR, BRS, 100_000_000n, 600_000_000n],
-    [BR, BR, TEST_BRS, 100_000_000_000_000_000_000n, 600_000_000_000_000_000_000n],
-    [BR, MX, USDC, 50_000_000n, 300_000_000n],
-    [MX, US, USDC, 30_000_000n, 180_000_000n],
-    [MX, BR, USDC, 30_000_000n, 180_000_000n],
-    [MX, MX, USDC, 30_000_000n, 180_000_000n],
+  // Decision 0163's table: token, minimum and "deposit strictly above", one row for each pair. Last, 3% of one unit more.
+  const rows: [Place, Place, Coin, bigint, bigint, bigint][] = [
+    [US, US, USDC, 50_000_000n, 300_000_000n, 9_000_000n],
+    [US, BR, USDC, 50_000_000n, 300_000_000n, 9_000_000n],
+    [US, MX, USDC, 50_000_000n, 300_000_000n, 9_000_000n],
+    [BR, US, USDC, 50_000_000n, 300_000_000n, 9_000_000n],
+    [BR, BR, BRS, 100_000_000n, 600_000_000n, 18_000_000n],
+    [BR, BR, TEST_BRS, 100_000_000_000_000_000_000n, 600_000_000_000_000_000_000n, 18_000_000_000_000_000_000n],
+    [BR, MX, USDC, 50_000_000n, 300_000_000n, 9_000_000n],
+    [MX, US, USDC, 30_000_000n, 180_000_000n, 5_400_000n],
+    [MX, BR, USDC, 30_000_000n, 180_000_000n, 5_400_000n],
+    [MX, MX, USDC, 30_000_000n, 180_000_000n, 5_400_000n],
   ];
 
-  it.each(rows)('%o to %o in %o: its minimum and its line, one unit either side', (hirer, work, coin, minimum, line) => {
+  it.each(rows)('%o to %o in %o: its minimum and its line, one unit either side', (hirer, work, coin, minimum, line, deposit) => {
     const at = (pay: bigint) => oneOffTerms(job({ hirer, work, coin, pay }));
     expect(at(minimum - 1n)).toEqual({ ok: false, refusal: 'below_minimum' });
     expect(at(minimum)).toMatchObject({ ok: true, terms: { minimum, line, ruling: false, funding: { deposit: 0n } } });
     expect(at(minimum + 1n)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
     expect(at(line - 1n)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
     expect(at(line)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
-    expect(at(line + 1n)).toMatchObject({ ok: true, terms: { ruling: true } });
+    expect(at(line + 1n)).toMatchObject({ ok: true, terms: { ruling: true, funding: { deposit } } });
   });
 
   it('charges the standard fee of decision 0149 on a job at the minimum', () => {
@@ -94,7 +94,8 @@ describe('the market table', () => {
     expect(refusalOf({ hirer: MX, work: BR, coin: BRS })).toBe('wrong_coin');
   });
 
-  it('refuses decimals the coin does not have', () => {
+  it('refuses decimals the coin does not have, and a missing coin', () => {
+    for (const coin of [undefined, null]) expect(refusalOf({ coin: coin as unknown as Coin })).toBe('wrong_coin');
     for (const decimals of [0, 5, 7, 18]) expect(refusalOf({ coin: { symbol: 'USDC', decimals } })).toBe('wrong_decimals');
     for (const decimals of [5, 7, 17, 19]) {
       expect(refusalOf({ hirer: BR, work: BR, coin: { symbol: 'BRS', decimals }, pay: 100_000_000n })).toBe('wrong_decimals');
@@ -108,6 +109,14 @@ describe('the market table', () => {
       expect(refusalOf({ hirer: bad(place) })).toBe('unknown_market');
       expect(refusalOf({ work: bad(place) })).toBe('unknown_market');
     }
+    // The 50 states and DC, not the territories.
+    expect(refusalOf({ hirer: { country: 'us', state: 'dc' }, work: { country: 'us', state: 'dc' } })).toBeNull();
+    for (const state of ['pr', 'vi', 'gu', 'as', 'mp']) {
+      expect(refusalOf({ hirer: { country: 'us', state } }), state).toBe('unknown_market');
+      expect(refusalOf({ work: { country: 'us', state } }), state).toBe('unknown_market');
+    }
+    expect(refusalOf({ hirer: bad(null) })).toBe('unknown_market');
+    expect(refusalOf({ work: bad(null) })).toBe('unknown_market');
     expect(refusalOf({ hirerClass: 'partner' as OneOffJob['hirerClass'] })).toBe('unknown_hirer_class');
   });
 });
@@ -223,12 +232,17 @@ describe("a pair's settings", () => {
     expect(termsOf({ work: BR, pay: 500_000_000n }, off)).toMatchObject({ ruling: true, funding: { deposit: 15_000_000n } });
   });
 
-  it('a largest amount holds to the unit, in whole coins', () => {
+  it('a largest amount holds to the unit, in whole coins of either decimals', () => {
     const capped = withMarket('us-us', { largest: 2_000n });
     expect(refusalOf({ pay: 1_999_999_999n }, capped)).toBeNull();
     expect(refusalOf({ pay: 2_000_000_000n }, capped)).toBeNull();
     expect(refusalOf({ pay: 2_000_000_001n }, capped)).toBe('above_largest');
     expect(refusalOf({ work: BR, pay: 2_000_000_001n }, capped)).toBeNull();
+    const cappedBr = withMarket('br-br', { largest: 2_000n });
+    const test = { hirer: BR, work: BR, coin: TEST_BRS };
+    expect(refusalOf({ ...test, pay: 1_999_999_999_999_999_999_999n }, cappedBr)).toBeNull();
+    expect(refusalOf({ ...test, pay: 2_000_000_000_000_000_000_000n }, cappedBr)).toBeNull();
+    expect(refusalOf({ ...test, pay: 2_000_000_000_000_000_000_001n }, cappedBr)).toBe('above_largest');
   });
 });
 
@@ -272,6 +286,7 @@ describe('the rates and their limits (decision 0149)', () => {
     expect(() => fundingOf({ pay: 500 as unknown as bigint, feeBps: 400n, depositBps: 0n })).toThrow('pay is not a bigint');
     expect(() => oneOffTerms(job({ pay: 5 as unknown as bigint }))).toThrow('pay is not a bigint');
     expect(() => oneOffTerms(job({ pay: -1n }))).toThrow('pay is negative');
+    expect(() => reduceFee(10n, null as unknown as Reductions)).toThrow(QuoteMathError);
     expect(() => reduceFee(10n, { introductory: -1n, matching: 0n })).toThrow('introductory reduction is negative');
     expect(() => reduceFee(10n, { introductory: 0n, matching: -1n })).toThrow('matching reduction is negative');
   });
@@ -370,8 +385,8 @@ describe('the end of an escrow', () => {
       [{ deposit: -1n, total: 511_999_999n }, 'deposit is negative'],
       [{ reductions: { introductory: -1n, matching: 3_000_000n } }, 'introductory reduction is negative'],
       [{ reductions: { introductory: 5_000_000n, matching: -1n } }, 'matching reduction is negative'],
-      [{ reductions: undefined }, 'the funding has no reductions'],
-      [{ reductions: null as unknown as undefined }, 'the funding has no reductions'],
+      [{ reductions: undefined }, 'the reductions are missing'],
+      [{ reductions: null as unknown as undefined }, 'the reductions are missing'],
       [{ grossFee: 20_000_001n }, 'the funding does not add up'],
       [{ grossFee: 19_999_999n }, 'the funding does not add up'],
       // More introductory than the fee, then more matching than what is left of it, with no reserve.
@@ -503,14 +518,14 @@ describe('the 27 routes', () => {
     }
   });
 
-  it('need every item of evidence, with a reference and a date that has passed', () => {
+  it('need every item of evidence for every service, with a reference and a date that has passed', () => {
     expect(EVIDENCE).toHaveLength(17);
-    expect(refusal(request, [approval()])).toBeNull();
-    for (const name of EVIDENCE) {
+    for (const [service, name] of services.flatMap((s) => EVIDENCE.map((e) => [s, e] as const))) {
+      const r = { ...request, service };
       for (const broken of [undefined, { ref: ' ', checkedAt: NOW }, { ref: 'made-up/1', checkedAt: NOW + 1 }, { ref: 'made-up/1', checkedAt: NaN }, { ref: 'made-up/1', checkedAt: null }, { ref: 'made-up/1', checkedAt: -Infinity }, { ref: 5, checkedAt: NOW }, { checkedAt: NOW }, null]) {
-        expect(refusal(request, [approval({ evidence: { ...evidence, [name]: broken as EvidenceItem } })]), name).toBe('evidence_missing');
+        expect(refusal(r, [approval({ service, evidence: { ...evidence, [name]: broken as EvidenceItem } })]), `${service} ${name}`).toBe('evidence_missing');
       }
-      expect(refusal(request, [approval({ evidence: { ...evidence, [name]: { ref: 'made-up/1', checkedAt: NOW } } })]), name).toBeNull();
+      expect(refusal(r, [approval({ service, evidence: { ...evidence, [name]: { ref: 'made-up/1', checkedAt: NOW } } })]), `${service} ${name}`).toBeNull();
     }
   });
 
@@ -540,6 +555,15 @@ describe('the 27 routes', () => {
     expect(refusal(request, [approval({ states: [] })])).toBe('state_not_approved');
     expect(refusal({ ...request, hirer: US }, [approval({ states: [{ hirer: null, work: 'ny' }] })])).toBe('state_missing');
     expect(refusal({ ...request, work: US }, [approval({ states: [{ hirer: 'tx', work: null }] })])).toBe('state_missing');
+    // One side in the US: its state still counts, and the other side has none.
+    const out: RouteRequest = { ...request, hirer: NY, work: BR };
+    const outOf = (hirer: string | null, work: string | null) => refusal(out, [approval({ pair: 'us-br', states: [{ hirer, work }] })]);
+    expect(outOf('ny', null)).toBeNull();
+    expect(outOf('tx', null)).toBe('state_not_approved');
+    expect(outOf('ny', 'tx')).toBe('state_not_approved');
+    const into: RouteRequest = { ...request, hirer: BR, work: TX };
+    expect(refusal(into, [approval({ pair: 'br-us', states: [{ hirer: null, work: 'tx' }] })])).toBeNull();
+    expect(refusal(into, [approval({ pair: 'br-us', states: [{ hirer: null, work: 'ny' }] })])).toBe('state_not_approved');
     // Outside the US there is no state to approve.
     expect(refusal({ hirer: BR, work: BR, service: 'match_only', coin: 'BRS' }, [approval({ pair: 'br-br', service: 'match_only', coin: 'BRS', states: [] })])).toBeNull();
   });
@@ -551,6 +575,24 @@ describe('the 27 routes', () => {
     expect(refusal({ ...request, hirer: { country: 'ca' } as unknown as Place }, [approval()])).toBe('unknown_route');
     expect(refusal({ ...request, work: { country: 'us', state: 'zz' } }, [approval()])).toBe('unknown_route');
     expect(refusal({ ...request, service: 'recurring' as Service }, [approval()])).toBe('unknown_route');
+  });
+
+  it('take DC as a US place, and no territory', () => {
+    const dc: Place = { country: 'us', state: 'dc' };
+    expect(refusal({ ...request, hirer: dc, work: dc }, [approval({ states: [{ hirer: 'dc', work: 'dc' }] })])).toBeNull();
+    for (const state of ['pr', 'vi', 'gu', 'as', 'mp']) {
+      const place: Place = { country: 'us', state };
+      expect(refusal({ ...request, hirer: place }, [approval({ states: [{ hirer: state, work: 'ny' }] })]), state).toBe('unknown_route');
+      expect(refusal({ ...request, work: place }, [approval({ states: [{ hirer: 'tx', work: state }] })]), state).toBe('unknown_route');
+    }
+    expect(refusal({ ...request, hirer: null as unknown as Place }, [approval()])).toBe('unknown_route');
+  });
+
+  it('follow the version of the rules handed in', () => {
+    const next = { ...MARKET_POLICY, version: 'oneoff-2' };
+    const good = approval({ policyVersion: 'oneoff-2' });
+    expect(decideRoute(request, [approval()], NOW, next)).toEqual({ open: false, refusal: 'other_policy_version' });
+    expect(decideRoute(request, [good], NOW, next)).toEqual({ open: true, approval: good });
   });
 
   it('say that a US state is missing also without any approval', () => {

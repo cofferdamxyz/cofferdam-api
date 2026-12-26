@@ -54,7 +54,7 @@ export interface RouteApproval {
   service: Service;
   coin: JobCoin;
   policyVersion: string;
-  /** The approved combinations. Unused where neither side is in the US. */
+  /** The approved combinations. Always a list, and an empty one will do where neither side is in the US. */
   states: readonly StatePair[];
   validFrom: number;
   /** The first moment it no longer holds. */

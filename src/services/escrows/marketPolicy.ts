@@ -35,7 +35,7 @@ export interface Place {
 
 /** Checked at run time too: a country that came through JSON is only a string. */
 export function isPlace(place: Readonly<Place>): boolean {
-  if (!COUNTRIES.includes(place.country)) return false;
+  if (!COUNTRIES.includes(place?.country)) return false;
   return place.state === undefined || (place.country === 'us' && US_STATES.has(place.state));
 }
 
@@ -154,7 +154,7 @@ export function oneOffTerms(job: Readonly<OneOffJob>, policy: Readonly<MarketPol
   if (!HIRER_CLASSES.includes(job.hirerClass)) return refuse('unknown_hirer_class');
   const pair = pairOf(job.hirer, job.work);
   const market = policy.markets[pair];
-  if (job.coin.symbol !== market.coin) return refuse('wrong_coin');
+  if (job.coin?.symbol !== market.coin) return refuse('wrong_coin');
   if (!COIN_DECIMALS[market.coin].includes(job.coin.decimals)) return refuse('wrong_decimals');
 
   const unit = 10n ** BigInt(job.coin.decimals);
