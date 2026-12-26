@@ -112,6 +112,26 @@ describe('the Work gate, through POST /v1/work/document', () => {
     expect(await read(PAID, 300_000_000, 199_999_999)).toEqual({ braked: false, sides: ['paid'] });
   });
 
+  it('never answers one side with the other’s last read: one route instance, two requests at the same time', async () => {
+    const row = (estimatedMicroUsd: number) => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd, lastTurnAt: 0, models: [] });
+    const ask = async (free: number, paid: number, order: ('free' | 'paid')[]) => {
+      const usage = memoryUsageStore(new Map([[`plane:global:${month}`, row(free)], [`plane:global:paid:${month}`, row(paid)]]));
+      const env: Record<string, unknown> = { ...STAGING, AI_MONTHLY_BUDGET_USD: '500', AI_MONTHLY_PAID_BUDGET_USD: '7' };
+      const post = app(env, { usageStore: () => usage.store });
+      const out: string[] = [];
+      for (const side of order) {
+        // The same routes and account; only the account's plan differs.
+        env.DEV_PRO_ROOTS = side === 'paid' ? fxAccount.toLowerCase() : '';
+        const res = await post('document', BODY);
+        const { error } = (await res.json()) as { error: string };
+        out.push(`${side} ${error === 'ai_budget_reached' ? `${res.status} ${error}` : 'went on'}`);
+      }
+      return { out, sides: [...new Set(usage.recorded.flatMap((r) => r.side ?? []))] };
+    };
+    expect(await ask(500_000_000, 0, ['free', 'paid'])).toEqual({ out: ['free 503 ai_budget_reached', 'paid went on'], sides: ['paid'] });
+    expect(await ask(0, 7_000_000, ['paid', 'free'])).toEqual({ out: ['paid 503 ai_budget_reached', 'free went on'], sides: ['free'] });
+  });
+
   it('answers 503 without Workers AI', async () => {
     expect((await app(STAGING, { inference: () => null })('document', BODY)).status).toBe(503);
   });

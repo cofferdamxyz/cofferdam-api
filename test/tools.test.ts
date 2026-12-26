@@ -264,28 +264,30 @@ describe('the limits', () => {
     expect((await w.call('hand_off', { intent: 'fund_job' }, { grant: person() }, env)).status).toBe('ok');
   });
 
-  it('counts and stops a model tool on its owner’s side, free without an owner', async () => {
-    const root = '0x' + 'ab'.repeat(20);
+  it('counts and stops a model tool on the side of its owner’s plan, free without an owner', async () => {
+    const roots = { paid: '0x' + 'ab'.repeat(20), free: '0x' + 'cd'.repeat(20) };
     const month = monthOf(NOW);
     const row = (estimatedMicroUsd: number): ChatMonthUsage => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd, lastTurnAt: 0, models: [] });
-    const draft = async (over: Record<string, string>, free: number, paid: number, owned: boolean) => {
+    const draft = async (over: Record<string, string>, free: number, paid: number, who: 'paid' | 'free' | 'anon') => {
       const w = await world({ rows: new Map([[`plane:global:${month}`, row(free)], [`plane:global:paid:${month}`, row(paid)]]) });
-      const env = { ...STAGING, AI_MONTHLY_BUDGET_USD: '5', DEV_PRO_ROOTS: root, ...over } as Env;
-      const session = { ...sessionOf({ grant: person() }), ...(owned ? { owner: { root, zone: null, locale: null } } : {}) };
+      const env = { ...STAGING, AI_MONTHLY_BUDGET_USD: '5', DEV_PRO_ROOTS: roots.paid, ...over } as Env;
+      const session = { ...sessionOf({ grant: person() }), ...(who === 'anon' ? {} : { owner: { root: roots[who], zone: null, locale: null } }) };
       const r = await callSession(env, w.deps, session, 'draft_job', DRAFT);
       await Promise.all(w.pending);
       return { error: r.error ?? null, sides: [...new Set(w.usage.recorded.flatMap((x) => x.side ?? []))] };
     };
     const both = { AI_MONTHLY_PAID_BUDGET_USD: '2' };
     const stopped = { error: 'ai_budget_reached', sides: [] };
-    expect(await draft(both, 5_000_000, 0, true)).toEqual({ error: null, sides: ['paid'] });
-    expect(await draft(both, 5_000_000, 0, false)).toEqual(stopped);
-    expect(await draft(both, 0, 2_000_000, true)).toEqual(stopped);
-    expect(await draft(both, 0, 2_000_000, false)).toEqual({ error: null, sides: ['free'] });
+    expect(await draft(both, 5_000_000, 0, 'paid')).toEqual({ error: null, sides: ['paid'] });
+    expect(await draft(both, 5_000_000, 0, 'free')).toEqual(stopped);
+    expect(await draft(both, 5_000_000, 0, 'anon')).toEqual(stopped);
+    expect(await draft(both, 0, 2_000_000, 'paid')).toEqual(stopped);
+    expect(await draft(both, 0, 2_000_000, 'free')).toEqual({ error: null, sides: ['free'] });
+    expect(await draft(both, 0, 2_000_000, 'anon')).toEqual({ error: null, sides: ['free'] });
     // No paid amount: 3 + 2 reach the one total for both.
-    expect(await draft({}, 3_000_000, 2_000_000, true)).toEqual(stopped);
-    expect(await draft({}, 3_000_000, 2_000_000, false)).toEqual(stopped);
-    expect(await draft({}, 3_000_000, 1_999_999, true)).toEqual({ error: null, sides: ['paid'] });
+    for (const who of ['paid', 'free', 'anon'] as const) expect(await draft({}, 3_000_000, 2_000_000, who)).toEqual(stopped);
+    expect(await draft({}, 3_000_000, 1_999_999, 'paid')).toEqual({ error: null, sides: ['paid'] });
+    expect(await draft({}, 3_000_000, 1_999_999, 'free')).toEqual({ error: null, sides: ['free'] });
   });
 
   it('runs no model outside development without the strict gateway', async () => {

@@ -5,7 +5,7 @@
  * The gated tool `web_read` (the founder, 2026-12-15): one public page as text through Browser Run's `markdown` quick
  * action, behind `WEB_READ` and the plan's `webSearch`, offered to the chat's lookup step and the agents' runs (browsing
  * runs included), guarded before any call, redacted and framed after, carded as `web_sources` v1, metered as browser
- * time to the account and `plane:global`, and logged without a URL or a host. `web_search` is no tool: Firecrawl is the
+ * time to the account and its side's plane-wide row, and logged without a URL or a host. `web_search` is no tool: Firecrawl is the
  * Work Engine's provider (`test/firecrawl.test.ts`). The binding and DNS-over-HTTPS are fakes; nothing reaches the network.
  */
 
@@ -54,7 +54,7 @@ class MemoryUsage implements ChatUsageStore {
   }
   recordGlobal(_m: string, delta: ChatUsageDelta, side: 'free' | 'paid' = 'free') {
     this.sides.push(side);
-    this.records.push({ scope: 'plane:global', delta });
+    this.records.push({ scope: side === 'paid' ? 'plane:global:paid' : 'plane:global', delta });
     return Promise.resolve();
   }
   readGlobal(_m: string, side: 'free' | 'paid' = 'free') {
@@ -241,7 +241,7 @@ describe('web_read', () => {
     expect(violation(WEB_READ_SPEC.outputSchema, card)).toBeNull();
     // Metered as browser time: 3.2 s reported, 4 s charged at 25 micro-dollars a second, to the account and the plane.
     const records = (usage as MemoryUsage).records;
-    expect(records.map((x) => x.scope.toLowerCase())).toEqual([OWNER_ROOT.toLowerCase(), 'plane:global']);
+    expect(records.map((x) => x.scope.toLowerCase())).toEqual([OWNER_ROOT.toLowerCase(), 'plane:global:paid']);
     for (const { delta } of records) expect(delta).toMatchObject({ turns: 0, model: 'web-read', browserSeconds: 4, estimatedMicroUsd: 100, modelMicroUsd: 100 });
   });
 
@@ -250,13 +250,13 @@ describe('web_read', () => {
       const usage = new MemoryUsage(0, { free, paid });
       const { r, browser } = await call('https://weather.example/today', { usage, env: { AI_MONTHLY_BUDGET_USD: '500', ...env } });
       expect(browser.calls).toHaveLength(r.status === 'ok' ? 1 : 0);
-      return { status: r.status, sides: usage.sides };
+      return { status: r.status, error: r.error ?? null, reason: r.reason ?? null, sides: usage.sides };
     };
     // The owner is on Pro (`DEV_PRO_ROOTS`); a Free account is never offered the tool.
-    expect(await read({ AI_MONTHLY_PAID_BUDGET_USD: '7' }, 500_000_000, 6_999_999)).toEqual({ status: 'ok', sides: ['paid'] });
-    expect(await read({ AI_MONTHLY_PAID_BUDGET_USD: '7' }, 0, 7_000_000)).toEqual({ status: 'error', sides: [] });
-    expect(await read({}, 300_000_000, 199_999_999)).toEqual({ status: 'ok', sides: ['paid'] });
-    expect(await read({}, 300_000_000, 200_000_000)).toEqual({ status: 'error', sides: [] });
+    expect(await read({ AI_MONTHLY_PAID_BUDGET_USD: '7' }, 500_000_000, 6_999_999)).toEqual({ status: 'ok', error: null, reason: null, sides: ['paid'] });
+    expect(await read({ AI_MONTHLY_PAID_BUDGET_USD: '7' }, 0, 7_000_000)).toEqual({ status: 'error', error: 'ai_budget_reached', reason: null, sides: [] });
+    expect(await read({}, 300_000_000, 199_999_999)).toEqual({ status: 'ok', error: null, reason: null, sides: ['paid'] });
+    expect(await read({}, 300_000_000, 200_000_000)).toEqual({ status: 'error', error: 'ai_budget_reached', reason: null, sides: [] });
   });
 
   it('defuses a page that imitates the frame', async () => {
