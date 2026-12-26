@@ -893,7 +893,7 @@ export interface Env {
   // ── Agents (workspace decision 0133 rules 5 to 7; routes/agents.ts, services/agents/) ──
   /** `/v1/agents/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
   AGENTS_ENABLED?: string;
-  /** One object per account root: its agents and the plan's cap, and the run reservations (`plane:global` for the plane's). Migration `v13-agents`. */
+  /** One object per account root: its agents and the plan's cap, and the run reservations (`plane:global` for the plane's; `plane:global:paid` too once paid use has a limit of its own). Migration `v13-agents`. */
   AGENT_HUB_DO?: DurableObjectNamespace<AgentHubDO>;
   /** One object per agent, named `<root>:<id>`: its sealed instruction, routine, last 20 results. Migration `v13-agents`. */
   AGENT_DO?: DurableObjectNamespace<AgentDO>;
