@@ -414,11 +414,13 @@ export interface CallUsage {
   cached: number;
   /** Null when the call reported none, or reported zero while it reported tokens (then it is priced by tokens). */
   neurons: number | null;
+  /** What the second host says the call cost, in dollars (DeepInfra's `estimated_cost`); absent from Workers AI. */
+  usd?: number;
 }
 
 export function usageOf(res: unknown): CallUsage {
   const u =
-    ((res ?? {}) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; neurons?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } } })
+    ((res ?? {}) as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; neurons?: unknown; estimated_cost?: unknown; prompt_tokens_details?: { cached_tokens?: unknown } } })
       .usage ?? {};
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
   const tokensIn = n(u.prompt_tokens);
@@ -426,12 +428,14 @@ export function usageOf(res: unknown): CallUsage {
   const raw = typeof u.neurons === 'number' && Number.isFinite(u.neurons) && u.neurons >= 0 ? u.neurons : null;
   // Zero neurons for a call that read or wrote tokens is a missing report, not a free call.
   const neurons = raw === 0 && tokensIn + tokensOut > 0 ? null : raw;
-  return { in: tokensIn, out: tokensOut, cached: Math.min(n(u.prompt_tokens_details?.cached_tokens), tokensIn), neurons };
+  const usd = typeof u.estimated_cost === 'number' && Number.isFinite(u.estimated_cost) && u.estimated_cost > 0 ? u.estimated_cost : null;
+  return { in: tokensIn, out: tokensOut, cached: Math.min(n(u.prompt_tokens_details?.cached_tokens), tokensIn), neurons, ...(usd != null ? { usd } : {}) };
 }
 
-/** One call's cost in micro-dollars: its neurons when it reported some, else its tokens at the model's prices. */
+/** One call's cost in micro-dollars: its neurons or its own price when it reported one, else its tokens at the model's prices. */
 export function callMicroUsd(model: string, u: CallUsage): number {
   if (u.neurons != null) return Math.round(u.neurons * MICRO_USD_PER_NEURON);
+  if (u.usd != null) return Math.round(u.usd * 1_000_000);
   const price = MODEL_PRICES[model];
   if (!price) return modelCostMicroUsd(model, u.in, u.out);
   const cached = price.cachedInput != null ? u.cached : 0;

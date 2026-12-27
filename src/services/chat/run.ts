@@ -49,6 +49,7 @@
  */
 
 import type { HiringReader } from '../work/hiringSession.js';
+import type { OutsideHost } from '../inference/deepinfra.js';
 import { InferenceTimeout, OPS, type Inference } from '../inference/index.js';
 import { findIdentifier } from '../../tools/identifiers.js';
 import { runAgent, type AgentRunUsage, type AgentTools } from '../agents/run.js';
@@ -199,6 +200,11 @@ export function parseChatRequest(body: unknown): {
   agentId: string | null;
   /** Ephemeral one-time addresses the phone holds for `my_payments` in this turn only (never stored or logged). */
   extraAccounts: string[];
+  /**
+   * The turn may go to the second host (workspace decision 0189): the phone listed it in `hosts`, which it does only once
+   * the person was told of it and when nothing sent came from the Work Profile. An app from before it lists none.
+   */
+  outside: boolean;
 } {
   if (!body || typeof body !== 'object') throw new ChatRequestError('expected a JSON object');
   const b = body as Record<string, unknown>;
@@ -249,7 +255,9 @@ export function parseChatRequest(body: unknown): {
   const extraAccounts = Array.isArray(b.extraAccounts)
     ? [...new Set(b.extraAccounts.filter((x): x is string => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x)).map((x) => x.toLowerCase()))].slice(0, 32)
     : [];
-  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, region, zone, locale, agentId, extraAccounts };
+  if (b.hosts != null && !Array.isArray(b.hosts)) throw new ChatRequestError('hosts must be a list');
+  const outside = !profile && ((b.hosts ?? []) as unknown[]).includes('deepinfra' satisfies OutsideHost);
+  return { account, messages, tier, profile: profile || null, language, context: context || null, coins, region, zone, locale, agentId, extraAccounts, outside };
 }
 
 // ── Prompts ──────────────────────────────────────────────────────────────────
@@ -831,6 +839,8 @@ export interface RunChatOptions {
   fallbackLanguage?: ChatLanguage | null;
   /** The saved Work Profile's facts for the answer models (workspace decision 0076); never the router's, never logged. */
   profile?: string | null;
+  /** The turn may go to the second host (`parseChatRequest`'s `outside`); the one-model turn alone reads it. */
+  outside?: boolean;
   /** The language the phone picked for the reply, named after the profile's facts (`profileClose`). */
   language?: ChatLanguage | null;
   /** A help sheet's notes for the answer models (cofferdam-app `help.ts`); never the router's, never logged. */

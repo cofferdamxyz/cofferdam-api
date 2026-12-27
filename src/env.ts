@@ -364,6 +364,11 @@ export interface Env {
    * the founder, 2026-12-24). Any other value, or unset, routes the turn as before (`runChat`).
    */
   CHAT_ONE_MODEL?: string;
+  /**
+   * Exactly `"deepinfra"`: typed chat turns the phone allows and every bot run go to DeepInfra first, through the strict
+   * gateway, with Workers AI behind it (`services/inference/deepinfra.ts`; workspace decision 0189). Unset, Workers AI alone.
+   */
+  CHAT_HOST?: string;
   /** The chat's tool step in Thinking (`chat-tool`); unset, DeepSeek V4.1 Flash 1214. */
   CHAT_TOOL_MODEL?: string;
   /** The chat's tool step in Ordinary (`chat-tool`'s `ordinary` variant); unset, Gemma 4 26B. */
@@ -396,8 +401,10 @@ export interface Env {
   AI_GATEWAY_VOICE_TOKEN?: string;
   /** `POST /v1/chat/speak`: per account after the chat's gate passes, 30 sentences a minute (decision 0135 rule 11). */
   CHAT_SPEAK_RL?: RateLimit;
-  /** `POST /v1/chat`: a global brake, and per account after the gate passes. */
+  /** `POST /v1/chat`: per account after the gate passes. */
   CHAT_RL?: RateLimit;
+  /** `POST /v1/chat`: the brake every account near one Cloudflare location shares, 1,200 turns a minute. */
+  CHAT_GLOBAL_RL?: RateLimit;
   /** `POST /v1/chat`: a generous per-IP ceiling before the gate. */
   CHAT_IP_RL?: RateLimit;
   /**

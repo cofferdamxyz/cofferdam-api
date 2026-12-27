@@ -72,12 +72,25 @@ export const TURN_RULES = [
 
 const BROWSE_RULE = `When the answer has to come from the web, or the user asks for something done on a site, call ${START_BROWSER}. Never start it for what you already know, because a brief, a profile, a job title or a tool result says so, or when the user only waits for a result that is already on its way: answer that in words.`;
 
-const NO_ARGS: JsonSchema = { type: 'object', properties: {}, additionalProperties: false };
+/** What the latest message is, which the model says before a browser starts: only a request starts one. */
+const LATEST_MESSAGE = ['asks_for_something', 'only_waits_or_comments'] as const;
 const START_BROWSER_SPEC = {
   title: 'Start a browser',
   description:
-    'Start a browser that finds or does something on the public web: look something up on a site, check a price, news or opening hours, use a site for the user. It takes no arguments: the message goes to it as the user wrote it. Use it only when the answer has to come from the web. The result comes to the chat later.',
-  inputSchema: NO_ARGS,
+    'Start a browser that finds or does something on the public web: look something up on a site, check a price, news or opening hours, use a site for the user. The message goes to it as the user wrote it, so say first what that latest message is, by itself. Use it only when the answer has to come from the web. The result comes to the chat later.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      latest_message: {
+        type: 'string',
+        enum: [...LATEST_MESSAGE],
+        description:
+          'The user\'s latest message alone: "asks_for_something" when it says what to find or do; "only_waits_or_comments" when it only says that they are waiting, thanks you, agrees or comments, whatever was asked before it.',
+      },
+    },
+    required: ['latest_message'],
+    additionalProperties: false,
+  } as JsonSchema,
 };
 
 /** What a turn did, at most one of them. */
@@ -151,6 +164,8 @@ export function turnTools(o: TurnToolsOptions): AgentTools & { bad: () => number
       }
       if (name === START_BROWSER) {
         if (personal) return refused("This turn read the user's own records, so no browser can start in it.");
+        // The browser gets the message alone, and "waiting" is no task (the live runs of 2026-12-27).
+        if ((args as { latest_message?: unknown }).latest_message !== LATEST_MESSAGE[0]) return refused('No browser started: the latest message asks for nothing new. Answer it in words, and say no browser started now.');
         effect = 'browse';
         await o.onEffect({ kind: 'browse' });
         return said('The browser started. The result will come to this chat.');
@@ -198,11 +213,14 @@ interface StepUsage {
   neurons?: number;
 }
 
+class NoAnswer extends Error {}
+
 /**
  * A streamed step as the loop reads one: its text (told to `onText` as it comes), its tool calls put together from their
  * parts, and its use. Workers AI's first chunk reports the prompt, each later one its own part, and the last the whole
  * call: a report with prompt tokens replaces what came before, any other adds to it. A stream that breaks, stalls for
- * `idleMs` or loses its reader is cancelled, told to `onBroken` with the use so far, and fails.
+ * `idleMs`, reports an error, ends with nothing in it or loses its reader is cancelled, told to `onBroken` with the use so
+ * far, and fails.
  */
 export async function readStep(
   stream: ReadableStream<Uint8Array>,
@@ -227,7 +245,8 @@ export async function readStep(
     for (;;) {
       const { value, done } = await idleTimeout(chunks.next(), idleMs);
       if (done) break;
-      const c = (value ?? {}) as { usage?: StepUsage; choices?: { delta?: { tool_calls?: unknown } }[] };
+      const c = (value ?? {}) as { error?: unknown; usage?: StepUsage; choices?: { delta?: { tool_calls?: unknown } }[] };
+      if (c.error) throw new Error('the model failed in its stream');
       if (c.usage) {
         const u = c.usage;
         usage =
@@ -250,6 +269,7 @@ export async function readStep(
         call.arguments += part.function?.arguments ?? '';
       }
     }
+    if (!content && !calls.some((c) => c?.name)) throw new NoAnswer('the stream held no answer');
   } catch (err) {
     void reader.cancel().catch(() => {});
     onBroken(usage, content.length);
@@ -387,10 +407,14 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
     ].join('\n');
 
     let steps = 0;
+    /** What a call that reported no use must have used, by its size. */
+    const sizeOf = (input: Record<string, unknown>, written: number): StepUsage => ({
+      prompt_tokens: estimateInputTokens(input.messages as never, (input.tools as unknown[]) ?? []),
+      completion_tokens: Math.ceil(written / 4),
+    });
     /** A call that broke was still billed: the loop counts only the ones that answered. */
     const countBroken = (input: Record<string, unknown>, usage: StepUsage | undefined, written: number) => {
-      const est = { prompt_tokens: estimateInputTokens(input.messages as never, (input.tools as unknown[]) ?? []), completion_tokens: Math.ceil(written / 4) };
-      const u = usageOf({ usage: usage ?? est });
+      const u = usageOf({ usage: usage ?? sizeOf(input, written) });
       acc.calls += 1;
       acc.tokensIn += u.in;
       acc.tokensOut += u.out;
@@ -411,10 +435,16 @@ export function runTurn(opts: RunChatOptions): ReadableStream<Uint8Array> {
           if (gone) throw new Error('the client left');
           const before = sent;
           try {
-            const res = await inference.run(op, { ...input, stream: true }, call);
+            // Facts from the Work Profile stay on Workers AI, and so does the second try.
+            const outside = opts.outside === true && !opts.profile && !retried;
+            const res = await inference.run(op, { ...input, stream: true }, outside ? { ...call, outside } : call);
             steps += 1;
-            return res instanceof ReadableStream ? await readStep(res as ReadableStream<Uint8Array>, sendText, idleMs, (u, written) => countBroken(input, u, written)) : res;
+            if (!(res instanceof ReadableStream)) return res;
+            const step = await readStep(res as ReadableStream<Uint8Array>, sendText, idleMs, (u, written) => countBroken(input, u, written));
+            return step.usage ? step : { ...step, usage: sizeOf(input, JSON.stringify(step.choices).length) };
           } catch (err) {
+            // Nothing twice: the turn ends on its own words for that, not as a failure.
+            if (retried && err instanceof NoAnswer) return { choices: [{ message: { role: 'assistant', content: '' } }] };
             // Tried again once, unless the gateway held the text back or the person already saw some of the answer.
             if (retried || isStrictBlock(err) || gone || sent > before) throw err;
             retried = true;

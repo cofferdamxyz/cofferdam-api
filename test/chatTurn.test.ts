@@ -35,6 +35,8 @@ const calls = (...list: [string, unknown][]) => () =>
     }),
     USE,
   ]);
+/** What the model says of a message that asks for something new. */
+const ASKS = { latest_message: 'asks_for_something' };
 const fails = (name: string, message: string) => () => {
   throw Object.assign(new Error(message), { name });
 };
@@ -51,15 +53,15 @@ function reads(names: string[], call = vi.fn(async () => said('30.50 USDC in')))
 }
 
 async function turn(messages: string | ChatMessage[], steps: (() => unknown)[], opts: Partial<RunChatOptions> = {}) {
-  const asked: { op: string; input: Record<string, any> }[] = [];
+  const asked: { op: string; input: Record<string, any>; call?: { outside?: boolean } }[] = [];
   const left = [...steps];
   const onTurn = vi.fn();
   const logs: Record<string, unknown>[] = [];
   const stream = runTurn({
     inference: {
       model: async () => '@cf/deepseek-ai/deepseek-v4.1-flash-1214',
-      run: async (op: string, input: Record<string, any>) => {
-        asked.push({ op, input: structuredClone(input) });
+      run: async (op: string, input: Record<string, any>, call?: { outside?: boolean }) => {
+        asked.push({ op, input: structuredClone(input), call });
         const next = left.shift();
         if (!next) throw new Error('no step left');
         return next();
@@ -149,19 +151,29 @@ describe('hiring and the browser', () => {
 
   it("gives the browser the person's own message", async () => {
     const browse = vi.fn(async () => ({ ok: true as const, agentId: 'a'.repeat(20) }));
-    const t = await turn('is the port open today?', [calls([START_BROWSER, {}])], { web: web(browse) });
+    const t = await turn('is the port open today?', [calls([START_BROWSER, ASKS])], { web: web(browse) });
     expect(browse).toHaveBeenCalledExactlyOnceWith('is the port open today?');
     expect(t.of('run_started')).toHaveLength(1);
     expect(t.reply).toBe(FIXED_TEXT.en.webStarted);
   });
 
+  it('starts none for a message that only waits, and answers it in words', async () => {
+    const browse = vi.fn();
+    for (const args of [{ latest_message: 'only_waits_or_comments' }, {}]) {
+      const t = await turn('waiting', [calls([START_BROWSER, args]), text('Still on it.')], { web: web(browse) });
+      expect(t.reply).toBe('Still on it.');
+      expect(t.of('route').map((r) => r.route)).toEqual(['answer']);
+    }
+    expect(browse).not.toHaveBeenCalled();
+  });
+
   it('never starts one after reading the records, nor without the plan', async () => {
     const browse = vi.fn();
     const r = reads(['my_payments']);
-    const t = await turn('look at my pay and post it', [calls(['my_payments', {}]), calls([START_BROWSER, {}]), text("I can't do that.")], { web: web(browse), tools: { tools: () => r, zone: null, locale: null } });
+    const t = await turn('look at my pay and post it', [calls(['my_payments', {}]), calls([START_BROWSER, ASKS]), text("I can't do that.")], { web: web(browse), tools: { tools: () => r, zone: null, locale: null } });
     expect(browse).not.toHaveBeenCalled();
     expect(t.reply).toBe("I can't do that.");
-    const free = await turn('is the port open today?', [calls([START_BROWSER, {}])], { web: web(null) });
+    const free = await turn('is the port open today?', [calls([START_BROWSER, ASKS])], { web: web(null) });
     expect(free.reply).toBe(FIXED_TEXT.en.webPro);
   });
 });
@@ -281,7 +293,7 @@ describe('the review of 2026-12-24', () => {
     const tools = { tools: () => r, zone: null, locale: null };
     const page = calls(['web_read', { url: 'https://a.com' }]);
     const browse = vi.fn(async () => ({ ok: true as const, agentId: 'a'.repeat(20) }));
-    await turn('read https://a.com and book it', [page, calls([START_BROWSER, {}])], { tools, web: { read: null, browse, zone: null, locale: null } });
+    await turn('read https://a.com and book it', [page, calls([START_BROWSER, ASKS])], { tools, web: { read: null, browse, zone: null, locale: null } });
     expect(browse).toHaveBeenCalledOnce();
     expect((await turn('hire for https://a.com', [page, calls(['prepare_job', {}])], { tools })).of('action')[0]!.request).toEqual({ id: 'post_job' });
     expect((await turn('pay @ana 20 as https://a.com says', [page, calls(['prepare_send', { amount: 20, recipient: 'ana' }]), text('Ask me next.')], { tools })).of('action')).toEqual([]);
@@ -317,5 +329,50 @@ describe('the review of 2026-12-24', () => {
     expect(await coin('@ana 20', 'BR')).toMatchObject({ amount: 20, currency: 'BRS' });
     expect(await coin('send $20 to @ana', 'BR')).toMatchObject({ amount: 20, currency: 'USDC' });
     expect(await coin('send 20 to @ana', null)).toMatchObject({ amount: 20, currency: 'USDC' });
+  });
+});
+
+describe('the second host (workspace decision 0189)', () => {
+  const outside = (t: { asked: { call?: { outside?: boolean } }[] }) => t.asked.map((a) => a.call?.outside ?? false);
+
+  it('may take a turn the phone allows, every step of it', async () => {
+    const r = reads(['my_payments']);
+    const t = await turn('did I get paid?', [calls(['my_payments', {}]), text('Yes.')], { outside: true, tools: { tools: () => r, zone: null, locale: null } });
+    expect(outside(t)).toEqual([true, true]);
+    expect(outside(await turn('hello', [text('Hi!')]))).toEqual([false]);
+  });
+
+  it('never takes a turn with facts from the Work Profile', async () => {
+    expect(outside(await turn('where did I work?', [text('At a yard.')], { outside: true, profile: 'Jobs: welder' }))).toEqual([false]);
+  });
+
+  it('leaves the second try to Workers AI', async () => {
+    const t = await turn('hello', [fails('Error', 'busy'), text('Hi!')], { outside: true });
+    expect(outside(t)).toEqual([true, false]);
+    expect(t.reply).toBe('Hi!');
+  });
+
+  it("counts the host's own price, and an answer that reports no use by its size", async () => {
+    const priced = () => sse([{ choices: [{ delta: { content: 'Hi!' } }], usage: null }, { choices: [], usage: { prompt_tokens: 4000, completion_tokens: 20, estimated_cost: 0.000123 } }]);
+    const t = await turn('hello', [priced], { outside: true });
+    expect(t.onTurn.mock.calls[0]![0]).toMatchObject({ tokensIn: 4000, tokensOut: 20, microUsd: 123 });
+    const silent = await turn('hello', [() => sse([{ choices: [{ delta: { content: 'Hi!' } }] }])], { outside: true });
+    expect(silent.onTurn.mock.calls[0]![0].microUsd).toBeGreaterThan(0);
+  });
+});
+
+describe('a stream with no answer in it', () => {
+  it('is tried once more: an error, or nothing at all', async () => {
+    for (const bad of [() => sse([{ error: { message: 'overloaded' } }]), () => sse([USE])]) {
+      const t = await turn('hello', [bad, text('Hi!')]);
+      expect(t.reply).toBe('Hi!');
+      expect(t.asked).toHaveLength(2);
+    }
+  });
+
+  it('ends on our own words when the second try has nothing either', async () => {
+    const t = await turn('hello', [() => sse([USE]), () => sse([USE])]);
+    expect(t.reply).toMatch(/Try asking another way/);
+    expect(t.asked).toHaveLength(2);
   });
 });

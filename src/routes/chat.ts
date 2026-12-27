@@ -18,8 +18,8 @@
  * (503 when Base is unreadable). A passed check is remembered for five minutes
  * (`services/chat/authorityMemo.ts`), so only the first turn waits on Base.
  *
- * Limits, in order: a global brake, a generous per-IP ceiling (carriers put
- * many phones behind one address), then the per-account bucket, counted only
+ * Limits, in order: a generous per-IP ceiling (carriers put many phones behind
+ * one address), a global brake of its own, then the per-account bucket, counted only
  * once the token and the on-chain check pass, so knowing someone's address is
  * not enough to use up their turns. `ENVIRONMENT=development` tolerates a
  * missing token for `wrangler dev`. The text arrives already gated on the
@@ -88,7 +88,7 @@ import {
   type ChatUsageStore,
 } from '../services/chatUsageStore.js';
 import { runTurn } from '../services/chat/turn.js';
-import { createInference } from '../services/inference/index.js';
+import { createInference, outsideHostOf } from '../services/inference/index.js';
 import { chatTools, CHAT_TOOL_NAMES, ORDINARY_TOOL_NAMES } from '../services/chat/tools.js';
 import type { ChatBrowseOutcome, ChatToolStep, ChatWebStep } from '../services/chat/run.js';
 import { envAgentPorts, type AgentPorts } from './agents.js';
@@ -239,6 +239,9 @@ export const defaultChatRouteDeps: ChatRouteDeps = {
 
 const GLOBAL_KEY = 'chat:global';
 
+/** The answer's header that names the second host while it is on, so the app can tell the person before it sends there. */
+export const CHAT_HOST_HEADER = 'x-cofferdam-chat-host';
+
 /** A floor setting (`CHAT_THINKING_HIGH_FLOOR`, `CHAT_HIRE_FLOOR`) as a number in (0, 1], or null (never). */
 export function parseFloor(raw: string | undefined): number | null {
   const n = Number(raw);
@@ -356,7 +359,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
 
   routes.post('/job-area', async (c) => {
     if (!hiringAreasOn(c.env)) return c.json({ error: 'not_found' }, 404);
-    if (await overLimit(c.env.CHAT_RL, GLOBAL_KEY) || await overIpCeiling(c)) return c.json({ error: 'rate_limited' }, 429);
+    if (await overIpCeiling(c) || await overLimit(c.env.CHAT_GLOBAL_RL, GLOBAL_KEY)) return c.json({ error: 'rate_limited' }, 429);
     const raw: unknown = await c.req.json().catch(() => null);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return c.json({ error: 'bad_request' }, 400);
     const body = raw as Record<string, unknown>;
@@ -433,7 +436,11 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
   });
 
   routes.post('/', async (c) => {
-    if (await overLimit(c.env.CHAT_RL, GLOBAL_KEY)) {
+    // The address first, so one network cannot spend the brake everybody near shares.
+    if (await overIpCeiling(c)) {
+      return c.json({ ok: false, error: 'rate_limited', message: 'too many requests from this network; retry shortly' }, 429);
+    }
+    if (await overLimit(c.env.CHAT_GLOBAL_RL, GLOBAL_KEY)) {
       return c.json({ ok: false, error: 'rate_limited', message: 'the assistant is busy; retry shortly' }, 429);
     }
     let parsed;
@@ -442,9 +449,6 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     } catch (err) {
       const message = err instanceof ChatRequestError ? err.message : 'invalid JSON body';
       return c.json({ ok: false, error: 'bad_request', message }, 400);
-    }
-    if (await overIpCeiling(c)) {
-      return c.json({ ok: false, error: 'rate_limited', message: 'too many requests from this network; retry shortly' }, 429);
     }
     const account = getAddress(parsed.account);
 
@@ -527,6 +531,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     const hiringHeader = c.req.header('x-cofferdam-hiring');
     const hiringOwner = { account, agentId: parsed.agentId, host: 'typed' as const };
     const area = access.deviceBound ? await readHiringArea(c.env, hiringOwner, hiringHeader) : null;
+    const outsideHost = c.env.CHAT_ONE_MODEL === 'on' ? outsideHostOf(c.env) : null;
     const stream = (c.env.CHAT_ONE_MODEL === 'on' ? runTurn : runChat)({
       prepareHiring: area && installedHiringPlanner() ? async ({ job, language }) => {
         try {
@@ -551,6 +556,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
       log,
       fallbackLanguage: headerLanguage(c.req.header('accept-language')),
       profile: parsed.profile,
+      outside: parsed.outside,
       language: parsed.language,
       context: parsed.context,
       coins: parsed.coins,
@@ -572,6 +578,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform',
         'x-accel-buffering': 'no',
+        ...(outsideHost ? { [CHAT_HOST_HEADER]: outsideHost } : {}),
       },
     });
   });

@@ -9,7 +9,7 @@
       "logpush": false,
       "authentication": true,
       "rate_limiting_interval": 60,
-      "rate_limiting_limit": 600,
+      "rate_limiting_limit": 3000,
       "rate_limiting_technique": "sliding",
       "dlp": { "enabled": true, "action": "BLOCK", "check": ["REQUEST"] },
       "dlp_profiles": {
