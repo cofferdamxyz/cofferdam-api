@@ -49,6 +49,7 @@ import {
   type AgentSql,
 } from '../src/services/agents/store.js';
 import type { ChatMonthUsage, ChatUsageDelta, ChatUsageStore } from '../src/services/chatUsageStore.js';
+import { clearHostRest } from '../src/services/inference/deepinfra.js';
 import type { InferenceOp } from '../src/services/inference/index.js';
 import type { ToolDescriptor, ToolResult } from '../src/tools/types.js';
 
@@ -545,6 +546,44 @@ describe('the meter', () => {
     expect(await run(PAID, shared)).toEqual({ ok: false, held: ['plane:global'], recorded: [] });
     expect(await run({}, shared)).toEqual({ ok: false, held: ['plane:global'], recorded: [] });
     expect(await run(PAID, {})).toEqual({ ok: true, held: ['plane:global', ROOT], recorded: [ROOT, 'plane:global:paid'] });
+  });
+
+  it('counts a run on the second host in its account’s row, at that host’s price', async () => {
+    const run = async (over: Record<string, string>) => {
+      clearHostRest();
+      const asked: string[] = [];
+      const held: string[] = [];
+      const rows: Record<string, number> = {};
+      const env = {
+        ENVIRONMENT: 'staging',
+        AI_GATEWAY_ID: 'cofferdam-strict',
+        CHAT_HOST: 'deepinfra',
+        AI: {
+          run: async () => (asked.push('workers-ai'), {}),
+          fetch: async () => (asked.push('deepinfra'), Response.json({ choices: [{ message: { content: 'All good.' } }], usage: { prompt_tokens: 100, completion_tokens: 10, estimated_cost: 0.001234 } })),
+        },
+        CHAT_USAGE_DO: {
+          getByName: (n: string) => ({
+            record: async (_month: string, d: ChatUsageDelta) => void (rows[n] = (rows[n] ?? 0) + d.estimatedMicroUsd),
+            read: async () => null,
+          }),
+        },
+        AGENT_HUB_DO: { getByName: (n: string) => ({ reserve: async () => (held.push(n), true), release: async () => {} }) },
+        AI_MONTHLY_BUDGET_USD: '500',
+        ...over,
+      };
+      const out = await envExecutor(env as never, ROOT, 'a1', () => {}, () => {})(input());
+      return { ok: out.ok, asked, held, rows };
+    };
+    const PAID = { DEV_PRO_ROOTS: ROOT };
+    const both = { AI_MONTHLY_PAID_BUDGET_USD: '7' };
+    // US$0.001234 is 1,234 micro-dollars.
+    const went = { ok: true, asked: ['deepinfra'] };
+    expect(await run(both)).toEqual({ ...went, held: ['plane:global', ROOT], rows: { [ROOT]: 1_234, 'plane:global': 1_234 } });
+    expect(await run({ ...both, ...PAID })).toEqual({ ...went, held: ['plane:global:paid', ROOT], rows: { [ROOT]: 1_234, 'plane:global:paid': 1_234 } });
+    // No paid amount: one hub for both sides, and still each side's own row.
+    expect(await run({})).toEqual({ ...went, held: ['plane:global', ROOT], rows: { [ROOT]: 1_234, 'plane:global': 1_234 } });
+    expect(await run(PAID)).toEqual({ ...went, held: ['plane:global', ROOT], rows: { [ROOT]: 1_234, 'plane:global:paid': 1_234 } });
   });
 
   it('fails closed when the meter cannot be read', async () => {

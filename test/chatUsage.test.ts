@@ -29,7 +29,8 @@ import {
   type ChatUsageStore,
   type UsageSql,
 } from '../src/services/chatUsageStore.js';
-import { clearUnpricedModels, MODEL_PRICES, modelCostMicroUsd, OPS, type InferenceOp } from '../src/services/inference/index.js';
+import { clearHostRest } from '../src/services/inference/deepinfra.js';
+import { clearUnpricedModels, createInference, MODEL_PRICES, modelCostMicroUsd, OPS, type InferenceOp } from '../src/services/inference/index.js';
 import { CLIENT_EMBED_MODELS } from '../src/services/work/registry.js';
 import fixtures from './fixtures/sdk-attestations.json';
 
@@ -617,6 +618,40 @@ describe('the chat meter on the routes', () => {
         await (await app({ ENVIRONMENT: 'staging', ...PAID, ...over }, { usageStore: () => paid.store }).chat(bearer)).text();
         expect(paid.sides).toEqual(['paid']);
         expect(paid.recorded.map((r) => r.account.toLowerCase())).toEqual([fxAccount.toLowerCase(), 'global']);
+      }
+    });
+
+    it('counts a turn on the second host in the account’s row, at that host’s price, and the use of a call that broke there', async () => {
+      const events = (parts: unknown[]) => parts.map((p) => `data: ${JSON.stringify(p)}\n\n`).join('') + 'data: [DONE]\n\n';
+      const outside = { prompt_tokens: 100, completion_tokens: 10, estimated_cost: 0.001234 };
+      const whole = events([{ choices: [{ delta: { content: 'Hello there.' } }] }, { choices: [], usage: outside }]);
+      const broken = events([{ choices: [{ delta: {} }], usage: outside }, { error: { message: 'gone' } }]);
+      const run = async (over: Record<string, unknown>, answer: string) => {
+        clearHostRest();
+        const asked: string[] = [];
+        const AI = {
+          fetch: async () => (asked.push('deepinfra'), new Response(answer, { headers: { 'content-type': 'text/event-stream' } })),
+          run: async () => (asked.push('workers-ai'), new Response(events([{ choices: [{ delta: { content: 'Hello.' } }] }, { choices: [], usage: { prompt_tokens: 50, completion_tokens: 5, neurons: 10 } }])).body),
+        };
+        const { store } = fakeStore();
+        const h = new Hono();
+        h.route('/v1/chat', createChatRoutes({ attestationMaxAgeMs: 3_600_000, now: () => now, authorityCheck: async () => HIGH, authorityMemo: createAuthorityMemo({ edge: null }), inference: (env) => createInference(env), usageStore: () => store }));
+        const res = await h.request(
+          '/v1/chat',
+          { method: 'POST', headers: { 'content-type': 'application/json', ...bearer }, body: JSON.stringify({ account: fxAccount, messages: user('hi'), hosts: ['deepinfra'] }) },
+          { ENVIRONMENT: 'staging', CHAT_ONE_MODEL: 'on', AI_GATEWAY_ID: 'cofferdam-strict', CHAT_HOST: 'deepinfra', AI, ...over } as never,
+        );
+        expect(await res.text()).toContain('"type":"done"');
+        const micro = async (u: Promise<ChatMonthUsage | null>) => (await u)?.estimatedMicroUsd ?? null;
+        return { asked, free: await micro(store.readGlobal(month, 'free')), paid: await micro(store.readGlobal(month, 'paid')), account: await micro(store.read(fxAccount as Address, month)) };
+      };
+      for (const amount of [{}, { AI_MONTHLY_BUDGET_USD: '500', AI_MONTHLY_PAID_BUDGET_USD: '7' }]) {
+        // US$0.001234 is 1,234 micro-dollars.
+        expect(await run(amount, whole)).toEqual({ asked: ['deepinfra'], free: 1_234, paid: null, account: 1_234 });
+        expect(await run({ ...amount, ...PAID }, whole)).toEqual({ asked: ['deepinfra'], free: null, paid: 1_234, account: 1_234 });
+        // The broken call's 1,234 and Workers AI's 10 neurons at 11 each.
+        expect(await run(amount, broken)).toEqual({ asked: ['deepinfra', 'workers-ai'], free: 1_344, paid: null, account: 1_344 });
+        expect(await run({ ...amount, ...PAID }, broken)).toEqual({ asked: ['deepinfra', 'workers-ai'], free: null, paid: 1_344, account: 1_344 });
       }
     });
 
