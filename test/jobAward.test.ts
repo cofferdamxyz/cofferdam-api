@@ -143,6 +143,8 @@ async function world() {
 
 const E1 = escrowNo(1);
 const E2 = escrowNo(2);
+/** The view's name for the job on E1, worked out with HMAC-SHA-256 outside this code. */
+const E1_REF = 'Jg2kAaC6uQRq55wVk4dMHxA';
 const START = CHOSEN + 3 * 60 * MIN;
 const award = (w: Awaited<ReturnType<typeof world>>, escrow: Address, to: Address = WORKER, more: Partial<JobEscrow> = {}) => w.chain.set(escrow.toLowerCase(), { awardedWorker: getAddress(to), ...more });
 
@@ -154,7 +156,8 @@ describe('the hirer’s status read', () => {
     expect(await w.worker()).toEqual([]);
     award(w, E1);
     expect(await w.status(E1)).toEqual({ ok: true, state: 'awarded' });
-    expect(await w.status(E1)).toEqual({ ok: true, state: 'awarded' });
+    // The job has ended: from here on its view is answered.
+    expect(await w.status(E1)).toEqual({ ok: true, state: 'awarded', ref: E1_REF, title: 'Fix a sink', pay: null, start: START });
     await w.cron(CHOSEN + 10 * MIN);
     const mine = await w.worker();
     expect(mine).toMatchObject([{ issuer: 'hirer', state: 'accepted', place: 'onsite', mode: 'contractor', timing: 'exact', zone: 'UTC', blocks: [{ start: START, end: START + 90 * MIN }] }]);
@@ -257,7 +260,7 @@ describe('the hirer’s status read', () => {
     w.meanwhile.do = () => Promise.reject(new Error('no answer'));
     expect(await w.status(E1)).toMatchObject({ state: 'chosen' });
     w.clock.now = CHOSEN + CHOSEN_TTL_MS;
-    expect(await w.status(E1)).toEqual({ ok: true, state: 'closed' });
+    expect(await w.status(E1)).toEqual({ ok: true, state: 'closed', reason: 'not_awarded', ref: E1_REF, title: 'Fix a sink', pay: null, start: START });
   });
 
   it('turns the offer the hirer sent for the job into the Assignment, one row that keeps its zone', async () => {

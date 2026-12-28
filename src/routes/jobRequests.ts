@@ -9,11 +9,17 @@
  *   funded by the session's account, under these terms, not awarded), and the terms' time against it (the same start,
  *   an end within the check-out window, a start not yet past: `escrows/termsTime.ts`); then recall runs as `POST /v1/jobs/intent`
  *   does, and the best tier-1 finalists get the wave's offers. Asked again, the job already there is answered.
- * - `POST /v1/jobs/request/status` (the hirer): the job as it stands; once the window chose, the chosen worker's account
- *   and inbox for the award (`awardJobEscrow` on the phone), until Base shows the award, which is written into the
- *   worker's schedule (`services/work/jobAward.ts`) and then deletes them. The hirer is answered `awarded` either way
- *   and learns nothing of the worker's schedule. While that write fails the job is still chosen here, so a later read
- *   that Base does not answer says `chosen` again, and one after the job's 24 hours says `closed`.
+ * - `POST /v1/jobs/request/status` (the hirer): the job as it stands, until Base shows the award, which is written into
+ *   the worker's schedule (`services/work/jobAward.ts`) and then deletes the worker's account and inbox. The hirer is
+ *   answered `awarded` either way and learns nothing of the worker's schedule. While that write fails the job is still
+ *   chosen here, so a later read that Base does not answer says `chosen` again, and one after the job's 24 hours says
+ *   `closed`.
+ * - **What these two answer** (decision 0129, after the review, 4): the job's view (`D1JobRequestStore.view`), the chosen
+ *   worker by alias, tier and distance band, never an account, an inbox or the escrow. The app asks for it with
+ *   `view: 1`.
+ * - `POST /v1/jobs/request/award` (the hirer): the chosen worker's account and inbox for the award (`awardJobEscrow` on
+ *   the phone), to a checked session of the job's own hirer, only while the job is chosen and only once Base has shown
+ *   its escrow Funded and not awarded. The app asks at the Award tap.
  * - `POST /v1/work/offers`, `/offers/accept`, `/offers/decline` (the worker): the offers for the account's Work
  *   pseudonym, derived per request, polled by the phone, each by an opaque offer id (never the escrow, whose funder is
  *   the hirer's account); an accept holds the session's account and the inbox it names; a decline inside the window
@@ -38,14 +44,14 @@ import { checkTermsTime } from '../services/escrows/termsTime.js';
 import type { WorkerSchedule } from '../services/schedule/store.js';
 import { landAward } from '../services/work/jobAward.js';
 import { checkHirerRequest, hirerQuery, type HireOutcome, type HirerRequest } from '../services/work/hire.js';
-import { D1JobRequestStore, hirerTag, isAddress, isInboxId, isOfferId, jobIdOf, newOfferId, WAVE_SIZE, type NewOffer } from '../services/work/jobRequests.js';
+import { D1JobRequestStore, hirerTag, isAddress, isInboxId, isOfferId, jobIdOf, newOfferId, WAVE_SIZE, type HirerStatus, type NewOffer } from '../services/work/jobRequests.js';
 import { parseRemoteCountries } from '../services/work/recall.js';
 import { pseudonymKey, workPseudonym } from '../services/work/pseudonym.js';
 import { parseTau } from '../services/work/registry.js';
 import { allStores, envWorkStores, UNPROVISIONED, type WorkStores } from '../services/work/stores.js';
 import { readSentenceVector } from '../services/work/clientVectors.js';
 import { WorkCallsError } from '../services/work/fields.js';
-import { createWorkGate, defaultWorkRouteDeps, JOBS_KEYS, WORK_KEYS, workLog, type WorkRouteDeps } from './workGate.js';
+import { createWorkGate, defaultWorkRouteDeps, JOBS_KEYS, WORK_KEYS, workLog, type WorkContext, type WorkRouteDeps } from './workGate.js';
 
 export interface JobRequestRouteDeps extends WorkRouteDeps {
   /** The Work stores (default: from the env's bindings). */
@@ -70,6 +76,9 @@ export function unboundOffersAllowed(env: Env, chainId: number): boolean {
   if (env.ENVIRONMENT !== 'development' && env.ENVIRONMENT !== 'staging') return false;
   return env.JOBS_TEST_UNBOUND_OFFERS === 'true';
 }
+
+/** Whether the hirer's requests on a chain are answered with the view, whatever their body names. */
+export const viewOnly = (chainId: number): boolean => chainId !== BASE_SEPOLIA_CHAIN_ID;
 
 function envEscrow(env: Env, chainId: number, escrow: Address, termsHash: Hex) {
   const factory = escrowFactoryAddress(chainId);
@@ -111,6 +120,15 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
   const jobsOf = (env: Env) => (deps.jobs ?? envJobs)(env);
   const escrowOf = (env: Env, chainId: number, escrow: Address, termsHash: Hex) => (deps.escrow ?? envEscrow)(env, chainId, escrow, termsHash);
 
+  /** The hirer's answer: the view, for any body that names a `view` and on every chain that is `viewOnly`. */
+  const answerJob = async (c: WorkContext, jobs: D1JobRequestStore, job: { jobId: string; tag: string; chainId: number }, status: HirerStatus | null, code: 200 | 201) => {
+    // The gate has read the body already; Hono keeps it.
+    const { view } = await c.req.json<{ view?: unknown }>();
+    if (view === undefined && !viewOnly(job.chainId)) return c.json({ ok: true, ...status }, code);
+    const shown = await jobs.view(job.jobId, job.tag, deps.now());
+    return shown ? c.json({ ok: true, ...shown }, code) : c.json({ ok: false, error: 'not_found' }, 404);
+  };
+
   hirer.post('/request', async (c) => {
     const admitted = await jobsGate.admit<{ req: HirerRequest; vector: unknown; escrow: Address; terms: string; push: string | null }>(c, (b) => {
       if (!isAddress(b.escrow) || !instantTerms(b.terms)) return c.json({ ok: false, error: 'bad_request' }, 400);
@@ -139,7 +157,7 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     // Asked again (a lost answer): the job as it stands, no model run twice. A job that closed untaken is offered again
     // (the app's Offer it again) once Base shows the escrow still Funded and not awarded, below.
     const held = await jobs.status(jobId, tag, deps.now());
-    if (held && held.state !== 'closed') return c.json({ ok: true, ...held }, 200);
+    if (held && held.state !== 'closed') return answerJob(c, jobs, { jobId, tag, chainId }, held, 200);
 
     const read = await (async () => {
       try {
@@ -214,7 +232,7 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     const woken = created ? await jobs.notifyOffers(jobId).catch(() => 0) : 0;
     workLog({ event: 'jobs_request', offers: offers.length, finalists: outcome.recall.finalists.length, woken });
     const status = await jobs.status(jobId, tag, deps.now());
-    return c.json({ ok: true, ...status }, 201);
+    return answerJob(c, jobs, { jobId, tag, chainId }, status, 201);
   });
 
   hirer.post('/request/status', async (c) => {
@@ -227,7 +245,8 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     const tag = await tagOf(c.env, admitted.account);
     if (!jobs || !tag) return c.json({ ok: false, error: !jobs ? 'work_db_unprovisioned' : 'pseudonym_key_unprovisioned' }, 503);
     const jobId = jobIdOf(admitted.chainId, admitted.input.escrow);
-    const status = await jobs.status(jobId, tag, deps.now());
+    const now = deps.now();
+    const status = await jobs.status(jobId, tag, now);
     if (!status) return c.json({ ok: false, error: 'not_found' }, 404);
     if (status.state === 'chosen' || status.state === 'open') {
       // The escrow on Base ends the job: the award to the chosen worker, an award to anyone else, or leaving Funded.
@@ -244,12 +263,47 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
           workLog({ event: 'job_award', outcome: 'closed' });
         }
         if (e.awardedWorker !== ZERO || e.state !== 'Funded') {
-          await jobs.close(jobId, deps.now());
+          // As of the read above, before Base answered: a deadline that passed meanwhile is not why the job closed.
+          await jobs.close(jobId, now);
           return c.json({ ok: true, state: 'closed' }, 200);
         }
       }
     }
-    return c.json({ ok: true, ...status }, 200);
+    return answerJob(c, jobs, { jobId, tag, chainId: admitted.chainId }, status, 200);
+  });
+
+  hirer.post('/request/award', async (c) => {
+    const admitted = await jobsGate.admitWithoutModels<{ escrow: Address }>(c, (b) =>
+      isAddress(b.escrow) ? { escrow: getAddress(b.escrow) } : c.json({ ok: false, error: 'bad_request' }, 400),
+    );
+    if (admitted instanceof Response) return admitted;
+    if (!admitted.verified) return c.json({ ok: false, error: 'attestation_required' }, 401);
+    const jobs = jobsOf(c.env);
+    const tag = await tagOf(c.env, admitted.account);
+    if (!jobs || !tag) return c.json({ ok: false, error: !jobs ? 'work_db_unprovisioned' : 'pseudonym_key_unprovisioned' }, 503);
+    const jobId = jobIdOf(admitted.chainId, admitted.input.escrow);
+    const status = await jobs.status(jobId, tag, deps.now());
+    if (!status) return c.json({ ok: false, error: 'not_found' }, 404);
+    if (status.state !== 'chosen') return c.json({ ok: false, error: 'not_chosen', state: status.state }, 409);
+    // Only an escrow that Base shows under this job's terms, Funded and not awarded, still takes an award.
+    const job = await jobs.terms(jobId);
+    const read = await (async () => {
+      try {
+        return job && (await escrowOf(c.env, admitted.chainId, admitted.input.escrow, job.termsHash as Hex));
+      } catch {
+        return null;
+      }
+    })();
+    if (!read?.ok || read.escrow.termsHash.toLowerCase() !== job?.termsHash) return c.json({ ok: false, error: 'escrow_unreadable' }, 503);
+    if (read.escrow.awardedWorker !== ZERO || read.escrow.state !== 'Funded') return c.json({ ok: false, error: 'not_chosen' }, 409);
+    // Base took its time: the same choice must still stand, for the same hirer and before the same deadline.
+    const still = await jobs.status(jobId, tag, deps.now());
+    if (still?.state !== 'chosen' || still.worker !== status.worker || still.inbox !== status.inbox || still.awardBy !== status.awardBy) {
+      return c.json({ ok: false, error: 'not_chosen' }, 409);
+    }
+    // Never into a log line.
+    const { worker, inbox, awardBy } = still;
+    return c.json({ ok: true, worker, inbox, awardBy }, 200, { 'cache-control': 'no-store' });
   });
 
   /** The worker's routes: the session's account, its pseudonym derived here, never kept beside it. */
