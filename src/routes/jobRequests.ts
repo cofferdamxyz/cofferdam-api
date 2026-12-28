@@ -301,6 +301,8 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
     if (still?.state !== 'chosen' || still.worker !== status.worker || still.inbox !== status.inbox || still.awardBy !== status.awardBy) {
       return c.json({ ok: false, error: 'not_chosen' }, 409);
     }
+    // That read took its time too, and nothing is given at or past the deadline.
+    if (deps.now() >= still.awardBy) return c.json({ ok: false, error: 'not_chosen' }, 409);
     // Never into a log line.
     const { worker, inbox, awardBy } = still;
     return c.json({ ok: true, worker, inbox, awardBy }, 200, { 'cache-control': 'no-store' });

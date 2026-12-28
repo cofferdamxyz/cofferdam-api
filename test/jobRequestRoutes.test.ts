@@ -425,6 +425,26 @@ describe('what the hirer is shown, and what the award request gives', () => {
     at.meanwhile = () => void (late.clock.now += 1_000);
     expect(await late.post(AWARD, of)).toEqual(refused);
 
+    // It passes during the last read of the job, after Base answered.
+    const last = await chosen();
+    last.w.db.sqlite.prepare('UPDATE job_requests SET chosen_at = ?').run(last.clock.now - 86_399_000);
+    const status = last.jobs.status.bind(last.jobs);
+    let reads = 0;
+    vi.spyOn(last.jobs, 'status').mockImplementation(async (...args) => {
+      const read = await status(...args);
+      if (++reads === 2) last.clock.now += 1_000;
+      return read;
+    });
+    expect(await last.post(AWARD, of)).toEqual(refused);
+    expect(reads).toBe(2);
+
+    // One thing alone is another: the account, the inbox, the deadline.
+    for (const change of [`UPDATE job_offers SET accept_account = '0x7777777777777777777777777777777777777777'`, `UPDATE job_offers SET accept_inbox = '${'b'.repeat(64)}'`, 'UPDATE job_requests SET chosen_at = chosen_at + 1']) {
+      const other = await chosen();
+      at.meanwhile = () => other.w.db.sqlite.prepare(change).run();
+      expect(await other.post(AWARD, of), change).toEqual(refused);
+    }
+
     // Another request ends the job.
     const closed = await chosen();
     at.meanwhile = () => closed.jobs.close(closed.job, closed.clock.now);

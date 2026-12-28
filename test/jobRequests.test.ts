@@ -8,7 +8,7 @@
  */
 
 import 'temporal-polyfill/global';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ACCEPT_WINDOW_MS, CHOSEN_TTL_MS, D1JobRequestStore, hirerTag, JOB_RETENTION_MS, jobIdOf, jobRef, OFFER_TTL_MS, workerAlias, type NewOffer } from '../src/services/work/jobRequests.js';
 import { sqliteD1 } from './fixtures/work/d1.js';
@@ -251,10 +251,11 @@ describe('the job as its hirer is shown it', () => {
         expect(await jobs.view(JOB, tag, T0)).toMatchObject({ title: 'A job' });
       }
     }
-    // Words that only begin like one keep their title.
-    const plain = 'Paint the Office, One wall at a time';
-    const { jobs, tag } = await shown(task({ task: plain }));
-    expect(await jobs.view(JOB, tag, T0)).toMatchObject({ title: plain });
+    // Words that only begin like one keep their title, and so does a longer word that holds an offer id or a pseudonym.
+    for (const plain of ['Paint the Office, One wall at a time', 'Contact xOabcdefghijklmnopqrstuv today', `Contact P${'aB3_-'.repeat(8)}xyz-now`]) {
+      const { jobs, tag } = await shown(task({ task: plain }));
+      expect(await jobs.view(JOB, tag, T0)).toMatchObject({ title: plain });
+    }
   });
 
   it('shows no pay for a token that is not ours, a name every object has included', async () => {
@@ -292,6 +293,33 @@ describe('the job as its hirer is shown it', () => {
     await chosen.jobs.settle(JOB, CLOSES);
     await chosen.jobs.close(JOB, CLOSES + 60_000);
     expect(await chosen.jobs.view(JOB, chosen.tag, CLOSES + 60_000)).toEqual({ ...base, state: 'closed', reason: 'escrow_changed' });
+  });
+
+  it('shows the new wave when a closed job is offered again between its reads', async () => {
+    // The reads of the row, in order: to settle it, for its state, for its terms, for how it ended.
+    for (const before of [3, 4]) {
+      const { jobs, tag } = await shown();
+      await jobs.settle(JOB, WAVE_ENDS);
+      const row = jobs as unknown as { job(id: string): Promise<unknown> };
+      const read = row.job.bind(jobs);
+      let reads = 0;
+      vi.spyOn(row, 'job').mockImplementation(async (id) => {
+        if (++reads === before) {
+          await jobs.create({ jobId: JOB, chainId: 84532, escrow: ESCROW, hirerTag: tag, terms: task(), termsHash: HASH }, [{ listingId: 'L-again', pseudonym: 'P-again', rank: 0, distance: 0 }], WAVE_ENDS);
+        }
+        return read(id);
+      });
+      // Written out: 15 minutes after the first wave ended.
+      expect(await jobs.view(JOB, tag, WAVE_ENDS), String(before)).toEqual({ ...base, state: 'open', offers: 1, accepts: 0, windowEndsAt: null, expiresAt: 1_800_001_800_000 });
+    }
+  });
+
+  it('shows a choice with nobody in it as unfilled', async () => {
+    const { db, jobs, tag } = await shown();
+    await jobs.accept(BEST, ['P-best'], HASH, W1, IN1, T0 + 1_000);
+    await jobs.settle(JOB, CLOSES);
+    db.sqlite.prepare(`UPDATE job_offers SET state = 'declined', accept_account = NULL, accept_inbox = NULL`).run();
+    expect(await jobs.view(JOB, tag, CLOSES)).toEqual({ ...base, state: 'closed', reason: 'unfilled' });
   });
 
   it('shows an awarded job with no worker', async () => {

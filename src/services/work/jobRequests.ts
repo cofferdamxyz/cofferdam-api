@@ -52,7 +52,7 @@ const ALIAS_LENGTH = 6;
 const INBOX = /^[0-9a-f]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const OFFER_ID = /^O[A-Za-z0-9_-]{22}$/;
-/** An inbox id, an offer id or a Work pseudonym anywhere in a text. */
+/** An inbox id anywhere in a text, or an offer id or a Work pseudonym that stands alone in it (no letter, digit, `_` or `-` beside it). */
 const PLANE_NAMES = /[0-9a-f]{64}|(?<![A-Za-z0-9_-])(?:O[A-Za-z0-9_-]{22}|P[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/;
 
 export const jobIdOf = (chainId: number, escrow: string): string => `${chainId}:${escrow.toLowerCase()}`;
@@ -199,8 +199,8 @@ function closeReason(job: JobRow): CloseReason {
 
 /**
  * What a view shows of the terms: the title and the pay as `readTerms` reads them, and the start as a UTC millisecond.
- * A task that holds an account or one of the plane's own names anywhere, past the title's length too, has no title; a
- * pay in no token of ours is none.
+ * A task that `findIdentifier` or `PLANE_NAMES` matches, past the title's length too, has no title; a pay in no token of
+ * ours is none.
  */
 function shownTerms(terms: string): Pick<HirerView, 'title' | 'pay' | 'start'> {
   let o: Record<string, unknown> = {};
@@ -500,33 +500,45 @@ export class D1JobRequestStore {
     };
   }
 
-  /** What the hirer is shown of its job (`HirerView`), settled first; null when the job is not this hirer's. */
+  /**
+   * What the hirer is shown of its job (`HirerView`), settled first; null when the job is not this hirer's. A job offered
+   * again between two reads is read once more.
+   */
   async view(jobId: string, tag: string, now: number): Promise<HirerView | null> {
-    const status = await this.status(jobId, tag, now);
-    const job = status && (await this.job(jobId));
-    if (!job) return null;
-    const base = { ref: await jobRef(tag, jobId), ...shownTerms(job.terms) };
-    // Field by field, never a spread of `status`: a chosen one carries the account and the inbox.
-    if (status.state === 'open') {
-      const { offers, accepts, windowEndsAt, expiresAt } = status;
-      return { ...base, state: 'open', offers, accepts, windowEndsAt, expiresAt };
-    }
-    if (status.state === 'chosen') {
-      const chosen = await this.db
-        .prepare(
-          `SELECT o.offer_id, o.distance, l.tier FROM job_offers o LEFT JOIN listings l ON l.listing_id = o.listing_id
-            WHERE o.job_id = ? AND o.state = 'chosen'`,
-        )
-        .bind(jobId)
-        .first<{ offer_id: string; distance: number | null; tier: number | null }>();
-      if (chosen) {
-        const worker = { alias: await workerAlias(tag, chosen.offer_id), tier: chosen.tier, distance: chosen.distance, new: true as const };
-        return { ...base, state: 'chosen', awardBy: status.awardBy, worker };
+    let empty = false;
+    for (let tries = 0; tries < 2; tries++) {
+      const status = await this.status(jobId, tag, now);
+      const job = status && (await this.job(jobId));
+      if (!job) return null;
+      const base = { ref: await jobRef(tag, jobId), ...shownTerms(job.terms) };
+      // Field by field, never a spread of `status`: a chosen one carries the account and the inbox.
+      if (status.state === 'open') {
+        const { offers, accepts, windowEndsAt, expiresAt } = status;
+        return { ...base, state: 'open', offers, accepts, windowEndsAt, expiresAt };
       }
+      if (status.state === 'chosen') {
+        const chosen = await this.db
+          .prepare(
+            `SELECT o.offer_id, o.distance, l.tier FROM job_offers o LEFT JOIN listings l ON l.listing_id = o.listing_id
+              WHERE o.job_id = ? AND o.state = 'chosen'`,
+          )
+          .bind(jobId)
+          .first<{ offer_id: string; distance: number | null; tier: number | null }>();
+        if (chosen) {
+          const worker = { alias: await workerAlias(tag, chosen.offer_id), tier: chosen.tier, distance: chosen.distance, new: true as const };
+          return { ...base, state: 'chosen', awardBy: status.awardBy, worker };
+        }
+      }
+      // Ended, before this read or during it: the row as it is now says how, unless the job is offered again.
+      const ended = (await this.job(jobId)) ?? job;
+      if (ended.state === 'awarded') return { ...base, state: 'awarded' };
+      if (ended.state === 'closed') return { ...base, state: 'closed', reason: closeReason(ended) };
+      // Both reads found a choice with nobody in it: the last accept was withdrawn as the window closed.
+      if (ended.state === 'chosen' && empty) return { ...base, state: 'closed', reason: 'unfilled' };
+      empty = ended.state === 'chosen';
     }
-    // Ended, before this read or during it: the row as it is now says how.
-    const ended = (await this.job(jobId)) ?? job;
-    return ended.state === 'awarded' ? { ...base, state: 'awarded' } : { ...base, state: 'closed', reason: closeReason(ended) };
+    // Offered again during both tries: no answer is better than a wrong one, and the app reads again.
+    throw new Error('job_changing');
   }
 
   /** The job's terms' hash, for a read of its escrow; null for a job that is not there. */
