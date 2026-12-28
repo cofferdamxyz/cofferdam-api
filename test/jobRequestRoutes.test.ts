@@ -8,7 +8,9 @@
  * an escrow or an inbox.
  */
 
+import 'temporal-polyfill/global';
 import { Hono } from 'hono';
+import { DatabaseSync } from 'node:sqlite';
 import { keccak256, stringToHex, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -17,6 +19,7 @@ import { createJobRequestRoutes, unboundOffersAllowed, type JobRequestRouteDeps 
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import type { JobEscrow } from '../src/services/escrows/read.js';
+import { migrateScheduleTables, scheduleOn, type ScheduleSql } from '../src/services/schedule/store.js';
 import { ACCEPT_WINDOW_MS, D1JobRequestStore, hirerTag, jobIdOf, OFFER_TTL_MS } from '../src/services/work/jobRequests.js';
 import { publishListing, type ListingDraft } from '../src/services/work/listings.js';
 import { workPseudonym } from '../src/services/work/pseudonym.js';
@@ -30,13 +33,26 @@ const CHAIN = fixtures.fields.chainId as number;
 const bearer = { authorization: `Bearer ${fixtures.p256.token}` };
 const HIGH: AuthorityCheck = { status: 'active', authorityId: 0, module: fxAccount, tier: 3 };
 const KEY = 'synthetic-work-pseudonym-key-for-tests-0001';
-const ENV = { ENVIRONMENT: 'staging', AI_GATEWAY_ID: 'cofferdam-strict', WORK_PSEUDONYM_KEY: KEY };
+const ENV = { ENVIRONMENT: 'staging', AI_GATEWAY_ID: 'cofferdam-strict', WORK_PSEUDONYM_KEY: KEY, ASSIGNMENT_KEY: 'synthetic-assignment-key-for-tests-000001' };
 const ESCROW = '0x3333333333333333333333333333333333333333' as Address;
 const TERMS = JSON.stringify({ cofferdam: 'terms', v: 1, task: 'Fix a sink', mode: 'instant' });
 const HASH = keccak256(stringToHex(TERMS)).toLowerCase() as Hex;
 const ZERO = '0x0000000000000000000000000000000000000000' as Address;
 const SINK = 'My kitchen sink is leaking under the cabinet, need someone today after 2pm. I’ll pay $120.';
 const INBOX = 'a'.repeat(64);
+
+/** One worker's schedule object, on node:sqlite. */
+function memorySchedule() {
+  const db = new DatabaseSync(':memory:');
+  const sql: ScheduleSql = {
+    exec(query, ...bindings) {
+      const rows = db.prepare(query).all(...(bindings as (string | number | null)[])) as Record<string, unknown>[];
+      return { toArray: () => rows };
+    },
+  };
+  migrateScheduleTables(sql);
+  return scheduleOn(sql);
+}
 
 const draft = (over: Partial<ListingDraft>): ListingDraft => ({
   pseudonym: 'p1',
@@ -64,6 +80,7 @@ async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: ()
   const w = await workWorld({ 'work-intent': intentAnswer(o.intent ?? {}), 'work-classify': clefSays(/plumber|leak/) });
   const jobs = new D1JobRequestStore(w.db.d1);
   const clock = { now: issuedAt + 5_000 };
+  const schedule = memorySchedule();
   const deps: JobRequestRouteDeps = {
     attestationMaxAgeMs: 3_600_000,
     now: o.now ?? (() => clock.now),
@@ -72,6 +89,7 @@ async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: ()
     inference: () => w.inference,
     stores: () => w.stores,
     jobs: () => jobs,
+    schedule: () => schedule,
     escrow: () =>
       o.escrow === null
         ? null
@@ -86,7 +104,7 @@ async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: ()
   h.route('/v1/jobs', hirer);
   h.route('/v1/work', worker);
   const post = async (path: string, body: unknown) => {
-    const res = await h.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...bearer }, body: JSON.stringify(body) }, { ...ENV, ...o.env } as never);
+    const res = await h.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...bearer }, body: JSON.stringify(body) }, { ...ENV, WORK_DB: w.db.d1, ...o.env } as never);
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const publish = async (d: ListingDraft) => {

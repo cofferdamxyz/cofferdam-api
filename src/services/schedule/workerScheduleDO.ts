@@ -12,7 +12,7 @@ import { DurableObject } from 'cloudflare:workers';
 
 import type { Env } from '../../env.js';
 import type { Window } from './expand.js';
-import { migrateScheduleTables, scheduleOn, type AssignmentDraft, type OfferIssuer, type PlanEffect, type Side, type WorkerSchedule } from './store.js';
+import { migrateScheduleTables, scheduleOn, type AssignmentDraft, type AwardIssuer, type OfferIssuer, type PlanEffect, type Side, type WorkerSchedule } from './store.js';
 
 export class WorkerScheduleDO extends DurableObject<Env> {
   private readonly schedule: WorkerSchedule;
@@ -35,6 +35,10 @@ export class WorkerScheduleDO extends DurableObject<Env> {
 
   offer(draft: AssignmentDraft, issuer: OfferIssuer, id: string, now: number) {
     return this.schedule.offer(draft, issuer, id, now);
+  }
+
+  award(draft: AssignmentDraft, issuer: AwardIssuer, id: string, now: number) {
+    return this.schedule.award(draft, issuer, id, now);
   }
 
   accept(id: string, now: number) {

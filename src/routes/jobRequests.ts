@@ -10,7 +10,10 @@
  *   an end within the check-out window, a start not yet past: `escrows/termsTime.ts`); then recall runs as `POST /v1/jobs/intent`
  *   does, and the best tier-1 finalists get the wave's offers. Asked again, the job already there is answered.
  * - `POST /v1/jobs/request/status` (the hirer): the job as it stands; once the window chose, the chosen worker's account
- *   and inbox for the award (`awardJobEscrow` on the phone), until Base shows the award, which deletes them.
+ *   and inbox for the award (`awardJobEscrow` on the phone), until Base shows the award, which is written into the
+ *   worker's schedule (`services/work/jobAward.ts`) and then deletes them. The hirer is answered `awarded` either way
+ *   and learns nothing of the worker's schedule. While that write fails the job is still chosen here, so a later read
+ *   that Base does not answer says `chosen` again, and one after the job's 24 hours says `closed`.
  * - `POST /v1/work/offers`, `/offers/accept`, `/offers/decline` (the worker): the offers for the account's Work
  *   pseudonym, derived per request, polled by the phone, each by an opaque offer id (never the escrow, whose funder is
  *   the hirer's account); an accept holds the session's account and the inbox it names; a decline inside the window
@@ -32,6 +35,8 @@ import { envNotifier, isSealedAddress } from '../services/notify.js';
 import { escrowFactoryAddress } from '../services/escrows/chain.js';
 import { readJobEscrow, type JobEscrow } from '../services/escrows/read.js';
 import { checkTermsTime } from '../services/escrows/termsTime.js';
+import type { WorkerSchedule } from '../services/schedule/store.js';
+import { landAward } from '../services/work/jobAward.js';
 import { checkHirerRequest, hirerQuery, type HireOutcome, type HirerRequest } from '../services/work/hire.js';
 import { D1JobRequestStore, hirerTag, isAddress, isInboxId, isOfferId, jobIdOf, newOfferId, WAVE_SIZE, type NewOffer } from '../services/work/jobRequests.js';
 import { parseRemoteCountries } from '../services/work/recall.js';
@@ -48,6 +53,8 @@ export interface JobRequestRouteDeps extends WorkRouteDeps {
   jobs?(env: Env): D1JobRequestStore | null;
   /** The escrow on Base, checked against the factory; null where the chain cannot be read. */
   escrow?(env: Env, chainId: number, escrow: Address, termsHash: Hex): Promise<{ ok: true; escrow: JobEscrow } | { ok: false; reason: 'factory' }> | null;
+  /** The worker's schedule object an award is written to, or null while unbound (default: `WORKER_SCHEDULE_DO`). */
+  schedule?(env: Env, scheduleKey: string): WorkerSchedule | null;
 }
 
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -228,8 +235,13 @@ export function createJobRequestRoutes(deps: JobRequestRouteDeps = defaultWorkRo
       const read = job ? await escrowOf(c.env, admitted.chainId, admitted.input.escrow, job.termsHash as Hex)?.catch(() => null) : null;
       if (read?.ok) {
         const e = read.escrow;
-        if (status.state === 'chosen' && e.awardedWorker.toLowerCase() === status.worker.toLowerCase() && (await jobs.awarded(jobId, status.worker, deps.now()))) {
-          return c.json({ ok: true, state: 'awarded' }, 200);
+        if (status.state === 'chosen' && e.awardedWorker.toLowerCase() === status.worker.toLowerCase()) {
+          // Before the close below: an award the schedule did not take leaves the job chosen for the minute job.
+          const landed = await landAward(c.env, jobs, jobId, e, () => accountRootOf(c.env, admitted.account), deps.now(), deps);
+          if (!landed.ok) workLog({ event: 'job_award', outcome: 'unwritten', reason: landed.reason });
+          if (!landed.ok || landed.outcome !== 'closed') return c.json({ ok: true, state: 'awarded' }, 200);
+          // The job closed while Base was asked: nothing was written.
+          workLog({ event: 'job_award', outcome: 'closed' });
         }
         if (e.awardedWorker !== ZERO || e.state !== 'Funded') {
           await jobs.close(jobId, deps.now());
