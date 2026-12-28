@@ -23,10 +23,13 @@
 import { Hono } from 'hono';
 
 import type { Env } from '../env.js';
+import type { OutsideHost } from '../services/inference/deepinfra.js';
+import { outsideHostOf } from '../services/inference/index.js';
 
 const API = 'https://api.cloudflare.com/client/v4';
 const CACHE_MS = 300_000;
 export const WORKERS_AI_DATA_USAGE = 'https://developers.cloudflare.com/workers-ai/platform/data-usage/';
+export const DEEPINFRA_TERMS = 'https://deepinfra.com/terms';
 export const AI_GATEWAY_LOGGING = 'https://developers.cloudflare.com/ai-gateway/observability/logging/';
 
 export interface GatewayFacts {
@@ -45,12 +48,20 @@ export interface GatewayFacts {
   canStore: boolean;
 }
 
-/** One use of the user's own data on Cofferdam Cloud: what goes, the gateway it takes (null when none is configured), and that nothing keeps it. */
+/**
+ * One use of the user's own data on Cofferdam Cloud: what goes, the gateway it takes (null when none is configured), who
+ * runs the model, and where any of it is kept. `kept` is `nowhere`, or a sentence for what the second host's terms except.
+ */
 export interface DataUse {
   what: string;
   gateway: string | null;
-  kept: 'nowhere';
+  /** `workers-ai`, or `deepinfra` for a use that goes there first and falls back to Workers AI. */
+  host: 'workers-ai' | OutsideHost;
+  kept: string;
 }
+
+/** DeepInfra's terms of 15 October 2026, section 7(b), in the user's words. */
+export const KEPT_BY_DEEPINFRA = 'nowhere, except records DeepInfra needs for the law, fraud, security or abuse';
 
 export interface TransparencyAnswer {
   ok: true;
@@ -61,11 +72,13 @@ export interface TransparencyAnswer {
   noGatewayCanStore: boolean;
   commitments: {
     workersAi: { retainsInputsOrOutputs: false; trainsOnCustomerContent: false; source: string };
+    /** Only while the second host is on: it keeps nothing but the records its terms except, and does not train. */
+    deepinfra?: { retainsInputsOrOutputs: string; trainsOnCustomerContent: false; processedIn: 'United States'; source: string };
     gatewayLogsAndCache: { source: string };
   };
 }
 
-type TransparencyEnv = Pick<Env, 'AI_GATEWAY_ID' | 'AI_GATEWAY_DOCUMENTS_ID' | 'AI_GATEWAY_READ_TOKEN' | 'AI_GATEWAY_ACCOUNT_ID' | 'CF_VERSION_METADATA' | 'ENVIRONMENT'>;
+type TransparencyEnv = Pick<Env, 'AI_GATEWAY_ID' | 'AI_GATEWAY_DOCUMENTS_ID' | 'CHAT_HOST' | 'AI_GATEWAY_READ_TOKEN' | 'AI_GATEWAY_ACCOUNT_ID' | 'CF_VERSION_METADATA' | 'ENVIRONMENT'>;
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 interface LiveGateway {
@@ -151,6 +164,7 @@ export function transparencyAnswer(env: TransparencyEnv, facts: GatewayFacts[], 
     noGatewayCanStore: facts.every((f) => !f.canStore),
     commitments: {
       workersAi: { retainsInputsOrOutputs: false, trainsOnCustomerContent: false, source: WORKERS_AI_DATA_USAGE },
+      ...(outsideHostOf(env) ? { deepinfra: { retainsInputsOrOutputs: KEPT_BY_DEEPINFRA, trainsOnCustomerContent: false as const, processedIn: 'United States' as const, source: DEEPINFRA_TERMS } } : {}),
       gatewayLogsAndCache: { source: AI_GATEWAY_LOGGING },
     },
   };
@@ -161,22 +175,25 @@ export function transparencyAnswer(env: TransparencyEnv, facts: GatewayFacts[], 
  * about the user's own work needs, as structured claims, never the identity (workspace decision 0076, with the
  * founder's tightenings of 2026-10-31).
  */
-export function dataUses(env: Pick<Env, 'AI_GATEWAY_ID' | 'AI_GATEWAY_DOCUMENTS_ID'>): DataUse[] {
+export function dataUses(env: Pick<Env, 'AI_GATEWAY_ID' | 'AI_GATEWAY_DOCUMENTS_ID' | 'CHAT_HOST'>): DataUse[] {
   const strict = env.AI_GATEWAY_ID ?? null;
+  const outside = outsideHostOf(env);
+  const cloudflare = { host: 'workers-ai', kept: 'nowhere' } as const;
   return [
-    { what: 'your chat messages, after your phone has removed personal details', gateway: strict, kept: 'nowhere' },
+    // The bots' runs go with the chat: same model, same gateway, same host.
+    { what: 'your chat messages, after your phone has removed personal details', gateway: strict, ...(outside ? { host: outside, kept: KEPT_BY_DEEPINFRA } : cloudflare) },
     {
       what: 'the parts of your Work Profile a question about your own work needs (jobs, dates, education, skills, certificates, languages), as structured claims: never your name, email, phone, birth date or where you live, and only when you ask',
       gateway: strict,
-      kept: 'nowhere',
+      ...cloudflare,
     },
-    { what: "your CV's text, when you choose Cofferdam Cloud to read it", gateway: env.AI_GATEWAY_DOCUMENTS_ID ?? strict, kept: 'nowhere' },
-    { what: "a document's text when you add it to your Vault, after you choose Cofferdam Cloud to read it", gateway: env.AI_GATEWAY_DOCUMENTS_ID ?? strict, kept: 'nowhere' },
+    { what: "your CV's text, when you choose Cofferdam Cloud to read it", gateway: env.AI_GATEWAY_DOCUMENTS_ID ?? strict, ...cloudflare },
+    { what: "a document's text when you add it to your Vault, after you choose Cofferdam Cloud to read it", gateway: env.AI_GATEWAY_DOCUMENTS_ID ?? strict, ...cloudflare },
     // Workspace decision 0084: the strings a listing or a search already sends, embedded on Cofferdam Cloud's choice.
     {
       what: "the job titles, skills and certificates you list when you look for work, and a hirer's request when they search, turned into numbers that matching compares, when you use Cofferdam Cloud",
       gateway: env.AI_GATEWAY_DOCUMENTS_ID ?? strict,
-      kept: 'nowhere',
+      ...cloudflare,
     },
   ];
 }

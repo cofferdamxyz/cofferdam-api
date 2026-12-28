@@ -25,6 +25,19 @@
  * cancels it at any time, stream included.
  */
 
+import {
+  DEEPINFRA_MODELS,
+  HOST_START_MS,
+  HostUnavailable,
+  hostRested,
+  OUTSIDE_OPS,
+  REQUEST_REFUSALS,
+  restHost,
+  runDeepInfra,
+  type AiFetch,
+  type OutsideHost,
+} from './deepinfra.js';
+
 /** What a call is for. Tags allow letters, digits and `: - . / @`, so op ids use dashes. */
 export type InferenceOp =
   | 'chat-router'
@@ -289,6 +302,8 @@ export interface InferenceEnv extends Partial<Record<InferenceModelVar, string>>
   AI_GATEWAY_ID?: string;
   /** The documents gateway for `DOCUMENT_OPS`; unset, they take the strict one. */
   AI_GATEWAY_DOCUMENTS_ID?: string;
+  /** Exactly `deepinfra`: typed chat and bot runs may go there first (`deepinfra.ts`); anything else is Workers AI alone. */
+  CHAT_HOST?: string;
 }
 
 /**
@@ -312,6 +327,11 @@ export interface InferenceCall {
   timeoutMs?: number;
   /** The op's variant model (`chat-tool`'s `ordinary`); absent or unknown to the op, its own model. */
   variant?: InferenceVariant;
+  /**
+   * The call may leave Cloudflare for the second host (`deepinfra.ts`), when one is set and the op is among
+   * `OUTSIDE_OPS`. Absent, `CreateInferenceOptions.outside`, which is false: a caller has to say so.
+   */
+  outside?: boolean;
 }
 
 export interface Inference {
@@ -330,8 +350,8 @@ export class InferenceTimeout extends Error {
   }
 }
 
-/** Workers AI's `run`, as the seam calls it; tests pass a fake. */
-export type AiBinding = Pick<Ai, 'run'>;
+/** Workers AI's `run`, as the seam calls it, and the binding's `fetch` for the second host; tests pass a fake. */
+export type AiBinding = Pick<Ai, 'run'> & AiFetch;
 
 const PIN_TTL_MS = 60_000;
 const pinCache = new Map<string, { model: string; until: number }>();
@@ -360,6 +380,14 @@ export async function resolveModel(env: InferenceEnv, op: InferenceOp, now = Dat
   return model;
 }
 
+/**
+ * The second host typed chat and bot runs may take: `deepinfra` when `CHAT_HOST` says exactly that, else none. No strict
+ * gateway, no second host: DeepInfra is reached only behind that gateway's DLP.
+ */
+export function outsideHostOf(env: Pick<InferenceEnv, 'CHAT_HOST' | 'AI_GATEWAY_ID'>): OutsideHost | null {
+  return env.AI_GATEWAY_ID && env.CHAT_HOST === 'deepinfra' ? 'deepinfra' : null;
+}
+
 /** The per-call options: the op tag, the gateway when set, and the cancel signal. */
 export function aiOptions(env: InferenceEnv, op: InferenceOp, signal: AbortSignal): Record<string, unknown> {
   const options: Record<string, unknown> = { tags: ['cofferdam-api', `op:${op}`], signal };
@@ -374,35 +402,63 @@ export interface CreateInferenceOptions {
   /** Overrides `env.AI` (tests). */
   ai?: AiBinding;
   now?: () => number;
+  /** Whether a call that does not say may go to the second host; false unless given (the bots' runs give it). */
+  outside?: boolean;
+  log?: (fields: Record<string, unknown>) => void;
 }
 
 /** The seam for one request, or null when Workers AI is not bound. */
 export function createInference(env: InferenceEnv, opts: CreateInferenceOptions = {}): Inference | null {
-  const ai = opts.ai ?? env.AI;
+  const ai: AiBinding | undefined = opts.ai ?? (env.AI as AiBinding | undefined);
   if (!ai) return null;
   const now = opts.now ?? Date.now;
+  const log = opts.log ?? ((f: Record<string, unknown>) => console.log(JSON.stringify(f)));
   const model = (op: InferenceOp, variant?: InferenceVariant) => resolveModel(env, op, now(), variant);
+  /** One attempt, cancelled at `ms` or by the caller. */
+  const attempt = async <T>(op: InferenceOp, ms: number, caller: AbortSignal | undefined, go: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const ctl = new AbortController();
+    if (caller?.aborted) ctl.abort(caller.reason);
+    else caller?.addEventListener('abort', () => ctl.abort(caller.reason), { once: true });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ctl.abort();
+        reject(new InferenceTimeout(op, ms));
+      }, ms);
+    });
+    try {
+      return await Promise.race([go(ctl.signal), timeout]);
+    } finally {
+      clearTimeout(timer!);
+    }
+  };
   return {
     model,
     async run(op, input, call = {}) {
-      const spec = OPS[op];
-      const timeoutMs = call.timeoutMs ?? spec.timeoutMs;
+      const timeoutMs = call.timeoutMs ?? OPS[op].timeoutMs;
       const id = await model(op, call.variant);
-      const ctl = new AbortController();
-      if (call.signal?.aborted) ctl.abort(call.signal.reason);
-      else call.signal?.addEventListener('abort', () => ctl.abort(call.signal!.reason), { once: true });
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          ctl.abort();
-          reject(new InferenceTimeout(op, timeoutMs));
-        }, timeoutMs);
-      });
-      try {
-        return await Promise.race([ai.run(id as never, input as never, aiOptions(env, op, ctl.signal) as never), timeout]);
-      } finally {
-        clearTimeout(timer);
+      const outside = DEEPINFRA_MODELS[id];
+      if (
+        (call.outside ?? opts.outside) === true &&
+        outside &&
+        OUTSIDE_OPS.has(op) &&
+        ai.fetch &&
+        outsideHostOf(env) &&
+        hostRested(now())
+      ) {
+        // A stream's window covers its start; a whole answer gets half the op's, so Workers AI still has its own.
+        const ms = Math.min(timeoutMs, input.stream === true ? HOST_START_MS : timeoutMs / 2);
+        try {
+          return await attempt(op, ms, call.signal, (signal) => runDeepInfra(ai, env.AI_GATEWAY_ID!, op, outside, input, signal));
+        } catch (err) {
+          // The gateway held the text back, or the caller left: no other host sees it.
+          if (call.signal?.aborted || (err instanceof Error && err.name === 'AiGatewayError')) throw err;
+          // A refusal of this one request (400, 413, 422) says nothing about the next one.
+          if (!(err instanceof HostUnavailable && REQUEST_REFUSALS.has(err.status))) restHost(now());
+          log({ event: 'host_fallback', host: 'deepinfra', op, reason: err instanceof HostUnavailable ? err.status : err instanceof InferenceTimeout ? 'timeout' : 'unreachable' });
+        }
       }
+      return attempt(op, timeoutMs, call.signal, (signal) => ai.run(id as never, input as never, aiOptions(env, op, signal) as never) as Promise<unknown>);
     },
   };
 }

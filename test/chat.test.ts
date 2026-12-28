@@ -239,6 +239,15 @@ describe('parseChatRequest', () => {
     expect(() => parseChatRequest({ account: ACCOUNT, messages: user('hi'), coins: 'BRS' })).toThrow(/coins/);
   });
 
+  it('lets a turn go to the second host only when the phone lists it and sends no Work Profile', () => {
+    const outside = (more: object) => parseChatRequest({ account: ACCOUNT, messages: user('hi'), ...more }).outside;
+    expect(outside({})).toBe(false);
+    expect(outside({ hosts: ['elsewhere'] })).toBe(false);
+    expect(outside({ hosts: ['deepinfra'] })).toBe(true);
+    expect(outside({ hosts: ['deepinfra'], profile: 'Jobs: welder' })).toBe(false);
+    expect(() => outside({ hosts: 'deepinfra' })).toThrow(/hosts/);
+  });
+
   it('accepts a conversation that ends with the user and refuses the rest', () => {
     expect(parseChatRequest({ account: ACCOUNT, messages: user('hi') }).messages).toHaveLength(1);
     expect(() => parseChatRequest({ account: 'x', messages: user('hi') })).toThrow(/account/);
@@ -968,16 +977,37 @@ describe('POST /v1/chat gate', () => {
 
   it('counts the per-account bucket only after the gate passes', async () => {
     const rl = limiter();
-    const res = await app({ ENVIRONMENT: 'staging', CHAT_RL: rl })({ account: fxAccount, messages: user('hi') }, bearer);
+    const all = limiter();
+    const res = await app({ ENVIRONMENT: 'staging', CHAT_RL: rl, CHAT_GLOBAL_RL: all })({ account: fxAccount, messages: user('hi') }, bearer);
     expect(res.status).toBe(401);
-    expect(rl.keys).toEqual(['chat:global']);
+    expect(rl.keys).toEqual([]);
 
-    const ok = await app({ ENVIRONMENT: 'staging', CHAT_RL: rl }, { authorityCheck: async () => HIGH })(
+    const ok = await app({ ENVIRONMENT: 'staging', CHAT_RL: rl, CHAT_GLOBAL_RL: all }, { authorityCheck: async () => HIGH })(
       { account: fxAccount, messages: user('hi') },
       bearer,
     );
     expect(ok.status).toBe(200);
-    expect(rl.keys).toEqual(['chat:global', 'chat:global', `chat:${fxAccount.toLowerCase()}`]);
+    expect(rl.keys).toEqual([`chat:${fxAccount.toLowerCase()}`]);
+    expect(all.keys).toEqual(['chat:global', 'chat:global']);
+  });
+
+  it('spends the brake everybody shares only after the address passes', async () => {
+    const all = limiter(() => true);
+    const busy = await app({ ENVIRONMENT: 'staging', CHAT_IP_RL: limiter(() => true), CHAT_GLOBAL_RL: all })({ account: fxAccount, messages: user('hi') }, { ...bearer, 'cf-connecting-ip': '203.0.113.7' });
+    expect(busy.status).toBe(429);
+    expect(all.keys).toEqual([]);
+    expect((await app({ ENVIRONMENT: 'staging', CHAT_GLOBAL_RL: all })({ account: fxAccount, messages: user('hi') }, bearer)).status).toBe(429);
+    expect(all.keys).toEqual(['chat:global']);
+  });
+
+  it('names the second host only while it is on (workspace decision 0189)', async () => {
+    const host = async (env: Record<string, string>) =>
+      (await app({ ENVIRONMENT: 'staging', ...env }, { authorityCheck: async () => HIGH })({ account: fxAccount, messages: user('hi') }, bearer)).headers.get('x-cofferdam-chat-host');
+    const on = { CHAT_ONE_MODEL: 'on', AI_GATEWAY_ID: 'cofferdam-strict', CHAT_HOST: 'deepinfra' };
+    expect(await host(on)).toBe('deepinfra');
+    expect(await host({ ...on, CHAT_HOST: 'workers-ai' })).toBeNull();
+    expect(await host({ ...on, AI_GATEWAY_ID: '' })).toBeNull();
+    expect(await host({ ...on, CHAT_ONE_MODEL: 'off' })).toBeNull();
   });
 
   it('turns a busy network away before the gate', async () => {

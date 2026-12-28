@@ -388,7 +388,8 @@ export function envExecutor(
   // One reading of the side and its brake for the whole run (`AgentDO` primed the plan).
   const budget = globalBudget(env, sideOf(env, owner));
   return createExecutor(owner, {
-    inference: createInference(env),
+    // A bot run reads no Work Profile and no Vault, so all of it may go to the second host (workspace decision 0189).
+    inference: createInference(env, { outside: true }),
     usage: env.CHAT_USAGE_DO ? new DurableChatUsageStore(env.CHAT_USAGE_DO) : null,
     hold: envReservations(env, owner, budget),
     tools: registryTools(env, defaultToolDeps(waitUntil), agentId, now, person, executor),
