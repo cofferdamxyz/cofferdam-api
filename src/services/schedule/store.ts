@@ -358,6 +358,62 @@ function newClashes(sql: ScheduleSql, id: string, before: readonly Interval[], a
   return found.filter((f) => !standing.some((s) => s.assignment === f.assignment && s.start <= f.start && f.end <= s.end));
 }
 
+/** Blocks in order, joined where they touch or overlap; a rolling term's own one runs to `END_OF_TIME`, as its commitment does. */
+function stretches({ blocks, rolling }: Expansion): Window[] {
+  const out: Window[] = [];
+  const all = blocks.map((b) => ({ from: b.start, to: rolling && !b.added ? Math.max(b.end, END_OF_TIME) : b.end }));
+  for (const s of all.sort((a, b) => a.from - b.from)) {
+    const before = out[out.length - 1];
+    if (before && s.from <= before.to) before.to = Math.max(before.to, s.to);
+    else out.push(s);
+  }
+  return out;
+}
+
+/**
+ * The most Assignments from issuers that are active at one moment of a job's blocks (§3.5; decision 0110 question 6):
+ * firm ones, accepted by the worker or awarded, each only during its own blocks, half-open. Not `stateAt`'s `active`,
+ * which spans the days off between two blocks. Preparation and rest are no blocks; a flexible Assignment has one, up to
+ * its deadline, though it commits no time. The worker's own entries and open offers never count. The job itself must not
+ * be firm yet, or it counts too. Reads only; synchronous, so a write in the same transaction can rest on it.
+ */
+export function activeDuring(sql: ScheduleSql, job: ScheduleInput): ScheduleResult<{ active: number }> {
+  let mine: Window[];
+  try {
+    mine = stretches(expand(job, [], EVERYTHING));
+  } catch (err) {
+    return scheduleError(err);
+  }
+  if (!mine.length) return { ok: true, active: 0 };
+  const window: Window = { from: mine[0]!.from, to: mine[mine.length - 1]!.to };
+  const edges: { at: number; by: 1 | -1 }[] = [];
+  const rows = sql.exec(`SELECT * FROM assignments WHERE state IN ('accepted', 'active') AND issuer <> 'self'`).toArray().map(rowOf);
+  for (const row of rows) {
+    let theirs: Window[];
+    try {
+      // A term is cut where its window ends, and a change to a term that starts later would name no block: read it whole.
+      theirs = stretches(expand(row.schedule, effective(row.issuer, readLog(sql, row.id)).overrides, row.schedule.pattern.kind === 'term' ? EVERYTHING : window));
+    } catch {
+      // As in `clashesWith`: one that no longer expands holds nothing.
+      continue;
+    }
+    for (let i = 0, j = 0; i < mine.length && j < theirs.length; ) {
+      const [a, b] = [mine[i]!, theirs[j]!];
+      const from = Math.max(a.from, b.from);
+      const to = Math.min(a.to, b.to);
+      if (from < to) edges.push({ at: from, by: 1 }, { at: to, by: -1 });
+      if (a.to < b.to) i++;
+      else j++;
+    }
+  }
+  // At one instant the ends come first: a block does not hold its last moment.
+  edges.sort((a, b) => a.at - b.at || a.by - b.by);
+  let active = 0;
+  let now = 0;
+  for (const e of edges) active = Math.max(active, (now += e.by));
+  return { ok: true, active };
+}
+
 /** The live Assignments, the ones MAX_ASSIGNMENTS counts. */
 function countAssignments(sql: ScheduleSql): number {
   return Number(
@@ -761,6 +817,7 @@ export function verifyLog(sql: ScheduleSql, id: string): boolean {
 /** What the routes need of a worker's schedule; the object implements it, the tests run it on node:sqlite. */
 export interface WorkerSchedule {
   list(window: Window, now: number): Promise<AssignmentView[]>;
+  activeDuring(job: ScheduleInput): Promise<ScheduleResult<{ active: number }>>;
   addSelf(draft: AssignmentDraft, id: string, now: number): Promise<ScheduleResult<{ id: string; warnings: ClashView[] }>>;
   offer(draft: AssignmentDraft, issuer: OfferIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string }>>;
   award(draft: AssignmentDraft, issuer: AwardIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string; written: boolean; clashes: ClashView[] }>>;
@@ -774,6 +831,7 @@ export interface WorkerSchedule {
 export function scheduleOn(sql: ScheduleSql, transaction: <T>(fn: () => T) => T = (fn) => fn()): WorkerSchedule {
   return {
     list: (window, now) => Promise.resolve(listSchedule(sql, window, now)),
+    activeDuring: (job) => Promise.resolve(activeDuring(sql, job)),
     addSelf: (draft, id, now) => Promise.resolve(transaction(() => addSelfEntry(sql, draft, id, now))),
     offer: (draft, issuer, id, now) => Promise.resolve(transaction(() => addOffer(sql, draft, issuer, id, now))),
     award: (draft, issuer, id, now) => Promise.resolve(transaction(() => recordAward(sql, draft, issuer, id, now))),

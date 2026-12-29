@@ -11,7 +11,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 import type { Env } from '../../env.js';
-import type { Window } from './expand.js';
+import type { ScheduleInput, Window } from './expand.js';
 import { migrateScheduleTables, scheduleOn, type AssignmentDraft, type AwardIssuer, type OfferIssuer, type PlanEffect, type Side, type WorkerSchedule } from './store.js';
 
 export class WorkerScheduleDO extends DurableObject<Env> {
@@ -27,6 +27,10 @@ export class WorkerScheduleDO extends DurableObject<Env> {
 
   list(window: Window, now: number) {
     return this.schedule.list(window, now);
+  }
+
+  activeDuring(job: ScheduleInput) {
+    return this.schedule.activeDuring(job);
   }
 
   addSelf(draft: AssignmentDraft, id: string, now: number) {
