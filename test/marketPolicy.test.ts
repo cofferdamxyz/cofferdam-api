@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The market rules, the fee arithmetic and the closed routes (workspace decisions 0142 rule 1, 0149, 0154 and 0163).
+ * The market rules, the fee arithmetic and the closed routes (workspace decisions 0142 rule 1, 0149, 0154, 0163 and 0190).
  * Every expected amount is written out by hand from the decision named beside it, in the coin's smallest unit.
  */
 
@@ -37,7 +37,7 @@ const US: Place = { country: 'us' };
 const BR: Place = { country: 'br' };
 const MX: Place = { country: 'mx' };
 
-const job = (over: Partial<OneOffJob>): OneOffJob => ({ hirer: US, work: US, hirerClass: 'external', coin: USDC, pay: 500_000_000n, ...over });
+const job = (over: Partial<OneOffJob>): OneOffJob => ({ hirer: US, work: US, hirerClass: 'external', coin: USDC, pay: 300_000_000n, lengthDays: 7, ...over });
 
 function termsOf(over: Partial<OneOffJob>, policy?: MarketPolicy): OneOffTerms {
   const result = oneOffTerms(job(over), policy);
@@ -49,10 +49,34 @@ const refusalOf = (over: Partial<OneOffJob>, policy?: MarketPolicy) => {
   return result.ok ? null : result.refusal;
 };
 
-/** The policy with one pair's rules changed. */
-const withMarket = (pair: CountryPair, change: Partial<MarketPolicy['markets'][CountryPair]>): MarketPolicy => ({
-  ...MARKET_POLICY,
-  markets: { ...MARKET_POLICY.markets, [pair]: { ...MARKET_POLICY.markets[pair], ...change } },
+/**
+ * A made-up policy: every pair with a deposit and a far higher limit. The arithmetic above the line runs against it,
+ * since the policy of the plane takes no job there.
+ */
+const LARGER: MarketPolicy = {
+  version: 'made-up-1',
+  feeBps: 400n,
+  depositBps: 300n,
+  lineMinimums: 6n,
+  relatedHirerRuling: false,
+  lengthsDays: [1, 3, 7, 14, 30],
+  markets: {
+    'us-us': { coin: 'USDC', minimum: 50n, deposit: true, largest: 5_000n },
+    'us-br': { coin: 'USDC', minimum: 50n, deposit: true, largest: 5_000n },
+    'us-mx': { coin: 'USDC', minimum: 50n, deposit: true, largest: 5_000n },
+    'br-us': { coin: 'USDC', minimum: 50n, deposit: true, largest: 5_000n },
+    'br-br': { coin: 'BRS', minimum: 100n, deposit: true, largest: 5_000n },
+    'br-mx': { coin: 'USDC', minimum: 50n, deposit: true, largest: 5_000n },
+    'mx-us': { coin: 'USDC', minimum: 30n, deposit: true, largest: 5_000n },
+    'mx-br': { coin: 'USDC', minimum: 30n, deposit: true, largest: 5_000n },
+    'mx-mx': { coin: 'USDC', minimum: 30n, deposit: true, largest: 5_000n },
+  },
+};
+
+/** A policy with one pair's rules changed. */
+const withMarket = (policy: MarketPolicy, pair: CountryPair, change: Partial<MarketPolicy['markets'][CountryPair]>): MarketPolicy => ({
+  ...policy,
+  markets: { ...policy.markets, [pair]: { ...policy.markets[pair], ...change } },
 });
 
 describe('the market table', () => {
@@ -70,8 +94,16 @@ describe('the market table', () => {
     [MX, MX, USDC, 30_000_000n, 180_000_000n, 5_400_000n],
   ];
 
-  it.each(rows)('%o to %o in %o: its minimum and its line, one unit either side', (hirer, work, coin, minimum, line, deposit) => {
+  it.each(rows)('%o to %o in %o: its minimum and its line, one unit either side, and nothing above the line', (hirer, work, coin, minimum, line) => {
     const at = (pay: bigint) => oneOffTerms(job({ hirer, work, coin, pay }));
+    expect(at(minimum - 1n)).toEqual({ ok: false, refusal: 'below_minimum' });
+    expect(at(minimum)).toMatchObject({ ok: true, terms: { minimum, line, ruling: false, funding: { deposit: 0n } } });
+    expect(at(line)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
+    expect(at(line + 1n)).toEqual({ ok: false, refusal: 'above_largest' });
+  });
+
+  it.each(rows)('%o to %o in %o, under the made-up higher limit: a deposit from one unit above the line', (hirer, work, coin, minimum, line, deposit) => {
+    const at = (pay: bigint) => oneOffTerms(job({ hirer, work, coin, pay }), LARGER);
     expect(at(minimum - 1n)).toEqual({ ok: false, refusal: 'below_minimum' });
     expect(at(minimum)).toMatchObject({ ok: true, terms: { minimum, line, ruling: false, funding: { deposit: 0n } } });
     expect(at(minimum + 1n)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
@@ -121,9 +153,9 @@ describe('the market table', () => {
   });
 });
 
-describe('the examples of decision 0149', () => {
+describe('the examples of decision 0149, under the made-up higher limit', () => {
   it('300 USDC in the US totals 312, with no deposit', () => {
-    expect(termsOf({ pay: 300_000_000n })).toMatchObject({
+    expect(termsOf({ pay: 300_000_000n }, LARGER)).toMatchObject({
       ruling: false,
       funding: { grossFee: 12_000_000n, feeReserve: 12_000_000n, deposit: 0n, total: 312_000_000n },
     });
@@ -131,21 +163,21 @@ describe('the examples of decision 0149', () => {
 
   it('one unit above 300 adds the deposit, rounded down', () => {
     // 300.000001: the fee is 12.00000004 and the deposit 9.00000003, both rounded down.
-    expect(termsOf({ pay: 300_000_001n })).toMatchObject({
+    expect(termsOf({ pay: 300_000_001n }, LARGER)).toMatchObject({
       ruling: true,
       funding: { feeReserve: 12_000_000n, deposit: 9_000_000n, total: 321_000_001n },
     });
   });
 
   it('500 totals 535: 20 of reserve and 15 of deposit', () => {
-    expect(termsOf({ pay: 500_000_000n })).toMatchObject({
-      policyVersion: 'oneoff-1',
+    expect(termsOf({ pay: 500_000_000n }, LARGER)).toMatchObject({
+      policyVersion: 'made-up-1',
       ruling: true,
       funding: { pay: 500_000_000n, feeReserve: 20_000_000n, deposit: 15_000_000n, total: 535_000_000n },
     });
   });
 
-  const { funding } = termsOf({ pay: 500_000_000n });
+  const { funding } = termsOf({ pay: 500_000_000n }, LARGER);
 
   it('full completion returns 15', () => {
     expect(settle(funding, [500_000_000n], false)).toMatchObject({ credited: 500_000_000n, feeCollected: 20_000_000n, toResolver: 0n, returned: 15_000_000n });
@@ -168,12 +200,12 @@ describe('the examples of decision 0149', () => {
 describe('who hires', () => {
   it('a job that Cofferdam funds has no fee, no deposit and no ruling, at any pay', () => {
     for (const pay of [50_000_000n, 300_000_001n, 500_000_000n]) {
-      expect(termsOf({ hirerClass: 'cofferdam', pay })).toMatchObject({
+      expect(termsOf({ hirerClass: 'cofferdam', pay }, LARGER)).toMatchObject({
         ruling: false,
         funding: { feeBps: 0n, grossFee: 0n, feeReserve: 0n, deposit: 0n, total: pay },
       });
     }
-    const { funding } = termsOf({ hirerClass: 'cofferdam', pay: 500_000_000n });
+    const { funding } = termsOf({ hirerClass: 'cofferdam', pay: 500_000_000n }, LARGER);
     expect(settle(funding, [375_000_000n], false)).toMatchObject({ credited: 375_000_000n, feeCollected: 0n, returned: 125_000_000n });
     expect(() => settle(funding, [375_000_000n], true)).toThrow('a ruling on an escrow without a deposit');
     expect(refusalOf({ hirerClass: 'cofferdam', pay: 49_999_999n })).toBe('below_minimum');
@@ -181,68 +213,131 @@ describe('who hires', () => {
 
   it('uses no reduction where there is no fee', () => {
     const available = { introductory: 15_000_000n, matching: 10_000_000n };
-    expect(termsOf({ hirerClass: 'cofferdam', available }).funding).toMatchObject({ reductions: { introductory: 0n, matching: 0n }, total: 500_000_000n });
+    expect(termsOf({ hirerClass: 'cofferdam', pay: 500_000_000n, available }, LARGER).funding).toMatchObject({ reductions: { introductory: 0n, matching: 0n }, total: 500_000_000n });
   });
 
   it('a related hirer pays the fee, with no deposit and no ruling, until the setting changes', () => {
-    expect(termsOf({ hirerClass: 'related' })).toMatchObject({ ruling: false, funding: { feeReserve: 20_000_000n, deposit: 0n, total: 520_000_000n } });
-    const changed = { ...MARKET_POLICY, relatedHirerRuling: true };
-    expect(termsOf({ hirerClass: 'related' }, changed)).toMatchObject({ ruling: true, funding: { deposit: 15_000_000n, total: 535_000_000n } });
-    expect(termsOf({ hirerClass: 'cofferdam' }, changed)).toMatchObject({ ruling: false, funding: { deposit: 0n, total: 500_000_000n } });
+    expect(termsOf({ hirerClass: 'related', pay: 500_000_000n }, LARGER)).toMatchObject({ ruling: false, funding: { feeReserve: 20_000_000n, deposit: 0n, total: 520_000_000n } });
+    const changed = { ...LARGER, relatedHirerRuling: true };
+    expect(termsOf({ hirerClass: 'related', pay: 500_000_000n }, changed)).toMatchObject({ ruling: true, funding: { deposit: 15_000_000n, total: 535_000_000n } });
+    expect(termsOf({ hirerClass: 'cofferdam', pay: 500_000_000n }, changed)).toMatchObject({ ruling: false, funding: { deposit: 0n, total: 500_000_000n } });
   });
 });
 
 describe("a pair's settings", () => {
   it('are pinned to the version: change a rule here only together with the version', () => {
     // Approvals name the version (decision 0163), so a rule that changes under an old version would keep them open.
-    const usdc = (minimum: bigint) => ({ coin: 'USDC', minimum, deposit: true, largest: null });
     expect(MARKET_POLICY).toEqual({
-      version: 'oneoff-1',
+      version: 'oneoff-2',
       feeBps: 400n,
       depositBps: 300n,
       lineMinimums: 6n,
       relatedHirerRuling: false,
+      lengthsDays: [1, 3, 7, 14, 30],
       markets: {
-        'us-us': usdc(50n),
-        'us-br': usdc(50n),
-        'us-mx': usdc(50n),
-        'br-us': usdc(50n),
-        'br-br': { coin: 'BRS', minimum: 100n, deposit: true, largest: null },
-        'br-mx': usdc(50n),
-        'mx-us': usdc(30n),
-        'mx-br': usdc(30n),
-        'mx-mx': usdc(30n),
+        'us-us': { coin: 'USDC', minimum: 50n, deposit: true, largest: 300n },
+        'us-br': { coin: 'USDC', minimum: 50n, deposit: false, largest: 300n },
+        'us-mx': { coin: 'USDC', minimum: 50n, deposit: true, largest: 300n },
+        'br-us': { coin: 'USDC', minimum: 50n, deposit: false, largest: 300n },
+        'br-br': { coin: 'BRS', minimum: 100n, deposit: false, largest: 600n },
+        'br-mx': { coin: 'USDC', minimum: 50n, deposit: false, largest: 300n },
+        'mx-us': { coin: 'USDC', minimum: 30n, deposit: true, largest: 180n },
+        'mx-br': { coin: 'USDC', minimum: 30n, deposit: false, largest: 180n },
+        'mx-mx': { coin: 'USDC', minimum: 30n, deposit: true, largest: 180n },
       },
     });
   });
 
   it('promise no ruling where the deposit rate is zero', () => {
-    expect(termsOf({ pay: 500_000_000n }, { ...MARKET_POLICY, depositBps: 0n })).toMatchObject({ ruling: false, funding: { deposit: 0n, total: 520_000_000n } });
+    expect(termsOf({ pay: 500_000_000n }, { ...LARGER, depositBps: 0n })).toMatchObject({ ruling: false, funding: { deposit: 0n, total: 520_000_000n } });
   });
 
+  it('give no job with Brazil on either side a deposit or a ruling, also with a higher limit', () => {
+    const cases: [CountryPair, Place, Place, Coin][] = [
+      ['us-br', US, BR, USDC],
+      ['br-us', BR, US, USDC],
+      ['br-br', BR, BR, BRS],
+      ['br-br', BR, BR, TEST_BRS],
+      ['br-mx', BR, MX, USDC],
+      ['mx-br', MX, BR, USDC],
+    ];
+    for (const [pair, hirer, work, coin] of cases) {
+      // 700 whole coins: above the line of every pair.
+      const pay = coin === TEST_BRS ? 700_000_000_000_000_000_000n : 700_000_000n;
+      const higher = { ...withMarket(MARKET_POLICY, pair, { largest: 5_000n }), relatedHirerRuling: true };
+      for (const hirerClass of HIRER_CLASSES) {
+        expect(refusalOf({ hirer, work, coin, pay, hirerClass }), `${pair} ${hirerClass}`).toBe('above_largest');
+        expect(termsOf({ hirer, work, coin, pay, hirerClass }, higher), `${pair} ${hirerClass}`).toMatchObject({ ruling: false, funding: { deposit: 0n } });
+      }
+    }
+  });
 
-  it('starts with the deposit on and no largest amount, for every pair', () => {
-    for (const rules of Object.values(MARKET_POLICY.markets)) expect(rules).toMatchObject({ deposit: true, largest: null });
-    expect(termsOf({ pay: 1_000_000_000_000_000n }).funding.deposit).toBe(30_000_000_000_000n);
+  it('give the other pairs their deposit back with a higher limit', () => {
+    const cases: [CountryPair, Place, Place][] = [['us-us', US, US], ['us-mx', US, MX], ['mx-us', MX, US], ['mx-mx', MX, MX]];
+    for (const [pair, hirer, work] of cases) {
+      const higher = withMarket(MARKET_POLICY, pair, { largest: 5_000n });
+      expect(termsOf({ hirer, work, pay: 700_000_000n }, higher), pair).toMatchObject({ ruling: true, funding: { deposit: 21_000_000n } });
+    }
+  });
+
+  it('refuse a job above the line whoever hires', () => {
+    for (const hirerClass of HIRER_CLASSES) {
+      expect(refusalOf({ hirerClass, pay: 300_000_000n }), hirerClass).toBeNull();
+      expect(refusalOf({ hirerClass, pay: 300_000_001n }), hirerClass).toBe('above_largest');
+    }
+  });
+
+  it('take a job of any size where a policy has no largest amount', () => {
+    const open = withMarket(LARGER, 'us-us', { largest: null });
+    expect(termsOf({ pay: 1_000_000_000_000_000n }, open).funding.deposit).toBe(30_000_000_000_000n);
   });
 
   it('with the deposit off, a job above the line has no deposit and no ruling, and other pairs keep theirs', () => {
-    const off = withMarket('us-us', { deposit: false });
+    const off = withMarket(LARGER, 'us-us', { deposit: false });
     expect(termsOf({ pay: 500_000_000n }, off)).toMatchObject({ ruling: false, funding: { feeReserve: 20_000_000n, deposit: 0n, total: 520_000_000n } });
     expect(termsOf({ work: BR, pay: 500_000_000n }, off)).toMatchObject({ ruling: true, funding: { deposit: 15_000_000n } });
   });
 
   it('a largest amount holds to the unit, in whole coins of either decimals', () => {
-    const capped = withMarket('us-us', { largest: 2_000n });
+    const capped = withMarket(LARGER, 'us-us', { largest: 2_000n });
     expect(refusalOf({ pay: 1_999_999_999n }, capped)).toBeNull();
     expect(refusalOf({ pay: 2_000_000_000n }, capped)).toBeNull();
     expect(refusalOf({ pay: 2_000_000_001n }, capped)).toBe('above_largest');
     expect(refusalOf({ work: BR, pay: 2_000_000_001n }, capped)).toBeNull();
-    const cappedBr = withMarket('br-br', { largest: 2_000n });
+    const cappedBr = withMarket(LARGER, 'br-br', { largest: 2_000n });
     const test = { hirer: BR, work: BR, coin: TEST_BRS };
     expect(refusalOf({ ...test, pay: 1_999_999_999_999_999_999_999n }, cappedBr)).toBeNull();
     expect(refusalOf({ ...test, pay: 2_000_000_000_000_000_000_000n }, cappedBr)).toBeNull();
     expect(refusalOf({ ...test, pay: 2_000_000_000_000_000_000_001n }, cappedBr)).toBe('above_largest');
+  });
+});
+
+describe('the length of a job (decision 0190)', () => {
+  it('is 1, 3, 7, 14 or 30 days, and the terms repeat it', () => {
+    for (const lengthDays of [1, 3, 7, 14, 30]) expect(termsOf({ lengthDays }).lengthDays, `${lengthDays}`).toBe(lengthDays);
+  });
+
+  it('is refused for every other number, and for what is not a number', () => {
+    for (const lengthDays of [0, 2, 4, 6, 8, 13, 15, 29, 31, -1, 1.5, NaN, Infinity]) {
+      expect(refusalOf({ lengthDays }), `${lengthDays}`).toBe('unknown_length');
+    }
+    for (const value of [undefined, null, '7', 7n, [7]]) {
+      expect(refusalOf({ lengthDays: value as unknown as number }), typeof value).toBe('unknown_length');
+    }
+  });
+
+  it('holds in every pair and for every hirer, and follows the policy handed in', () => {
+    const sides: [Place, Place, Coin][] = [[US, US, USDC], [US, BR, USDC], [US, MX, USDC], [BR, US, USDC], [BR, BR, BRS], [BR, MX, USDC], [MX, US, USDC], [MX, BR, USDC], [MX, MX, USDC]];
+    for (const [hirer, work, coin] of sides) {
+      for (const hirerClass of HIRER_CLASSES) {
+        const own = { hirer, work, coin, hirerClass, pay: 150_000_000n };
+        expect(refusalOf({ ...own, lengthDays: 30 })).toBeNull();
+        expect(refusalOf({ ...own, lengthDays: 2 })).toBe('unknown_length');
+      }
+    }
+    const two = { ...MARKET_POLICY, lengthsDays: [2] };
+    expect(refusalOf({ lengthDays: 2 }, two)).toBeNull();
+    expect(refusalOf({ lengthDays: 7 }, two)).toBe('unknown_length');
   });
 });
 
@@ -293,7 +388,7 @@ describe('the rates and their limits (decision 0149)', () => {
 });
 
 describe('the fee reductions (decision 0154)', () => {
-  const thousand = (introductory: bigint, matching: bigint) => termsOf({ pay: 1_000_000_000n, available: { introductory, matching } }).funding;
+  const thousand = (introductory: bigint, matching: bigint) => termsOf({ pay: 1_000_000_000n, available: { introductory, matching } }, LARGER).funding;
 
   it('1,000 with 15 and 10 off funds 1,045, and a full credit collects 15', () => {
     const funding = thousand(15_000_000n, 10_000_000n);
@@ -357,7 +452,7 @@ describe('the fee reductions (decision 0154)', () => {
 });
 
 describe('the end of an escrow', () => {
-  const { funding } = termsOf({ pay: 500_000_000n });
+  const { funding } = termsOf({ pay: 500_000_000n }, LARGER);
 
   it('takes credits up to the pay and not one unit more', () => {
     expect(settle(funding, [499_999_999n, 1n], false).credited).toBe(500_000_000n);
@@ -482,7 +577,7 @@ describe('the 27 routes', () => {
     pair: 'us-us',
     service: 'direct_escrow',
     coin: 'USDC',
-    policyVersion: 'oneoff-1',
+    policyVersion: 'oneoff-2',
     states: [{ hirer: 'tx', work: 'ny' }],
     validFrom: NOW - 1_000,
     validUntil: NOW + 1_000,
@@ -571,7 +666,7 @@ describe('the 27 routes', () => {
   it('refuse another coin, another version of the rules and an unknown place or service', () => {
     expect(refusal({ ...request, coin: 'BRS' }, [approval({ coin: 'BRS' })])).toBe('wrong_coin');
     expect(refusal(request, [approval({ coin: 'BRS' })])).toBe('not_approved');
-    expect(refusal(request, [approval({ policyVersion: 'oneoff-0' })])).toBe('other_policy_version');
+    expect(refusal(request, [approval({ policyVersion: 'oneoff-1' })])).toBe('other_policy_version');
     expect(refusal({ ...request, hirer: { country: 'ca' } as unknown as Place }, [approval()])).toBe('unknown_route');
     expect(refusal({ ...request, work: { country: 'us', state: 'zz' } }, [approval()])).toBe('unknown_route');
     expect(refusal({ ...request, service: 'recurring' as Service }, [approval()])).toBe('unknown_route');
@@ -589,8 +684,8 @@ describe('the 27 routes', () => {
   });
 
   it('follow the version of the rules handed in', () => {
-    const next = { ...MARKET_POLICY, version: 'oneoff-2' };
-    const good = approval({ policyVersion: 'oneoff-2' });
+    const next = { ...MARKET_POLICY, version: 'oneoff-3' };
+    const good = approval({ policyVersion: 'oneoff-3' });
     expect(decideRoute(request, [approval()], NOW, next)).toEqual({ open: false, refusal: 'other_policy_version' });
     expect(decideRoute(request, [good], NOW, next)).toEqual({ open: true, approval: good });
   });

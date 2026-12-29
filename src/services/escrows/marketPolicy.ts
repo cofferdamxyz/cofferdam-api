@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The market rules of a remote one-off job (workspace decisions 0142 rule 1, 0149 and 0163): the coin, the least pay,
- * the line above which a job carries a deposit and may be ruled on, and the rates. Pure, and used by no route yet. It
+ * The market rules of a remote one-off job (workspace decisions 0142 rule 1, 0149, 0163 and 0190): the coin, the least
+ * and the most pay, the line above which a job carries a deposit and may be ruled on where its pair has deposits, the
+ * lengths a job may have, and the rates. No pair takes a job above its line. Pure, and used by no route yet. It
  * calculates and nothing more: terms for a pair of countries do not say that the pair is open (`serviceRoutes.ts`
  * says that), and nothing here is a signed quote.
  *
@@ -74,30 +75,37 @@ export interface MarketPolicy {
    * touching the arithmetic.
    */
   relatedHirerRuling: boolean;
+  /** The lengths a job may have, in days (decision 0190): see `OneOffJob.lengthDays`. */
+  lengthsDays: readonly number[];
   markets: Readonly<Record<CountryPair, Readonly<MarketRules>>>;
 }
 
-const usdc = (minimum: bigint): MarketRules => ({ coin: 'USDC', minimum, deposit: true, largest: null });
+/** The deposit's line and the most a job may pay are the same six minimums. */
+const LINE_MINIMUMS = 6n;
+/** No job of the pair may pay more than its line. */
+const upToTheLine = (coin: JobCoin, minimum: bigint, deposit: boolean): MarketRules => ({ coin, minimum, deposit, largest: LINE_MINIMUMS * minimum });
 const US_MINIMUM = BigInt(MIN_PAY.USDC);
 /** A hirer in Mexico, wherever the work is done (decisions 0149 and 0163). */
 const MX_MINIMUM = 30n;
 
 export const MARKET_POLICY: Readonly<MarketPolicy> = {
-  version: 'oneoff-1',
+  version: 'oneoff-2',
   feeBps: 400n,
   depositBps: 300n,
-  lineMinimums: 6n,
+  lineMinimums: LINE_MINIMUMS,
   relatedHirerRuling: false,
+  lengthsDays: [1, 3, 7, 14, 30],
   markets: {
-    'us-us': usdc(US_MINIMUM),
-    'us-br': usdc(US_MINIMUM),
-    'us-mx': usdc(US_MINIMUM),
-    'br-us': usdc(US_MINIMUM),
-    'br-br': { coin: 'BRS', minimum: BigInt(MIN_PAY.BRS), deposit: true, largest: null },
-    'br-mx': usdc(US_MINIMUM),
-    'mx-us': usdc(MX_MINIMUM),
-    'mx-br': usdc(MX_MINIMUM),
-    'mx-mx': usdc(MX_MINIMUM),
+    'us-us': upToTheLine('USDC', US_MINIMUM, true),
+    'us-mx': upToTheLine('USDC', US_MINIMUM, true),
+    'mx-us': upToTheLine('USDC', MX_MINIMUM, true),
+    'mx-mx': upToTheLine('USDC', MX_MINIMUM, true),
+    // With Brazil on either side: no deposit, so no ruling, whatever the limit.
+    'us-br': upToTheLine('USDC', US_MINIMUM, false),
+    'br-us': upToTheLine('USDC', US_MINIMUM, false),
+    'br-br': upToTheLine('BRS', BigInt(MIN_PAY.BRS), false),
+    'br-mx': upToTheLine('USDC', US_MINIMUM, false),
+    'mx-br': upToTheLine('USDC', MX_MINIMUM, false),
   },
 };
 
@@ -115,6 +123,8 @@ export interface OneOffJob {
   coin: Readonly<Coin>;
   /** In the coin's smallest unit. */
   pay: bigint;
+  /** Whole days from the check-in until the worker can take the pay: one of the policy's `lengthsDays`. */
+  lengthDays: number;
   /** Fee reductions already authorized for this job, in the same unit. */
   available?: Readonly<Reductions>;
 }
@@ -124,6 +134,7 @@ export type TermsRefusal =
   | 'unknown_hirer_class'
   | 'wrong_coin'
   | 'wrong_decimals'
+  | 'unknown_length'
   | 'below_minimum'
   | 'above_largest';
 
@@ -131,6 +142,7 @@ export interface OneOffTerms {
   policyVersion: string;
   pair: CountryPair;
   coin: Coin;
+  lengthDays: number;
   /** Both in the coin's smallest unit. */
   minimum: bigint;
   line: bigint;
@@ -156,6 +168,7 @@ export function oneOffTerms(job: Readonly<OneOffJob>, policy: Readonly<MarketPol
   const market = policy.markets[pair];
   if (job.coin?.symbol !== market.coin) return refuse('wrong_coin');
   if (!COIN_DECIMALS[market.coin].includes(job.coin.decimals)) return refuse('wrong_decimals');
+  if (!policy.lengthsDays.includes(job.lengthDays)) return refuse('unknown_length');
 
   const unit = 10n ** BigInt(job.coin.decimals);
   const minimum = market.minimum * unit;
@@ -173,6 +186,15 @@ export function oneOffTerms(job: Readonly<OneOffJob>, policy: Readonly<MarketPol
   });
   return {
     ok: true,
-    terms: { policyVersion: policy.version, pair, coin: { symbol: market.coin, decimals: job.coin.decimals }, minimum, line, ruling: funding.deposit > 0n, funding },
+    terms: {
+      policyVersion: policy.version,
+      pair,
+      coin: { symbol: market.coin, decimals: job.coin.decimals },
+      lengthDays: job.lengthDays,
+      minimum,
+      line,
+      ruling: funding.deposit > 0n,
+      funding,
+    },
   };
 }
