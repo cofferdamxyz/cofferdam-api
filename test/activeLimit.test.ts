@@ -102,6 +102,17 @@ describe('the limit a record gives', () => {
     expect(limitOf([...clean(3), { ...LOST, kind: 'direct' }])).toBe(1);
     expect(limitOf([...clean(3), { ...NO_SHOW, kind: 'other' }])).toBe(1);
   });
+
+  it('refuses a record with a result it does not know', () => {
+    for (const result of ['pending', 'Clean', undefined]) {
+      expect(() => limitOf([...clean(3), { result: result as JobOutcome['result'], kind: 'matched' }])).toThrow('unknown job outcome');
+    }
+  });
+
+  it('counts an entry given twice as two, since none names its job', () => {
+    expect(limitOf([...clean(12), NO_SHOW])).toBe(4);
+    expect(limitOf([...clean(12), NO_SHOW, NO_SHOW])).toBe(3);
+  });
 });
 
 describe('the jobs active during a job', () => {
@@ -254,7 +265,7 @@ describe('the jobs active during a job', () => {
   describe('gives no number where the schedule cannot know', () => {
     const DAY = block('08T09:00', '08T10:00'); // a Monday, in the cycle's days on
 
-    it('for a contract that may be funded one horizon at a time, only where the two meet', () => {
+    it('for a cycle, only where the two meet', () => {
       award(CYCLE);
       expect(asked(DAY)).toEqual(UNKNOWN);
       expect(asked(block('14T23:00', '15T01:00'))).toEqual(UNKNOWN);
@@ -328,6 +339,29 @@ describe('the jobs active during a job', () => {
       expect(activeDuring(sql, at)).toEqual(UNKNOWN);
     });
 
+    it('when a pattern is of no known kind, or a plan has lost its effect', () => {
+      const id = award(DAY);
+      const at = offer(DAY);
+      agree(id, { kind: 'moveEnd', target: '2027-03-08T09:00', to: '2027-03-08T11:00' });
+      expect(activeDuring(sql, at)).toEqual(count(1));
+      sql.exec(`UPDATE log SET effect = NULL WHERE assignment_id = ? AND kind = 'moveEnd'`, id);
+      expect(activeDuring(sql, at)).toEqual(UNKNOWN);
+      sql.exec('DELETE FROM log WHERE assignment_id = ?', id);
+      expect(activeDuring(sql, at)).toEqual(count(1));
+      sql.exec('UPDATE assignments SET schedule = ? WHERE id = ?', '{"pattern":{"kind":"blok"},"zone":"UTC","start":"2027-03-08T09:00","end":"2027-03-08T10:00"}', id);
+      expect(activeDuring(sql, at)).toEqual(UNKNOWN);
+    });
+
+    it('when the job asked for lasts no moment: an hour the clocks skip', () => {
+      // Berlin, 28 March 2027: 02:00 becomes 03:00.
+      const berlin = (from: string, to: string): ScheduleInput => ({ pattern: { kind: 'block' }, zone: 'Europe/Berlin', start: `2027-03-28T${from}`, end: `2027-03-28T${to}` });
+      expect(asked(berlin('02:10', '02:20'))).toEqual(UNKNOWN);
+      expect(asked(berlin('02:10', '03:20'))).toEqual(count(0));
+      // A counted row with no moment takes no place and stops nothing.
+      award(berlin('02:10', '02:20'));
+      expect(asked(berlin('01:00', '04:00'))).toEqual(count(0));
+    });
+
     it('when the job asked for has no block', () => {
       const id = offer(DAY);
       agree(id, { kind: 'cancelBlock', target: '2027-03-08T09:00' });
@@ -349,6 +383,26 @@ describe('the jobs active during a job', () => {
       expect(activeDuring(sql, id)).toEqual(UNKNOWN);
     });
 
+    it('past the most it reads for the job alone', () => {
+      const daily = (end: string): ScheduleInput => ({ pattern: { kind: 'cycle', onDays: 1, offDays: 0, cycleAnchor: '2030-01-01T00:00' }, zone: 'UTC', start: '2030-01-01', end });
+      // 1 January 2030 to 10 September 2043 is 5,000 days, one block each.
+      const id = offer(daily('2043-09-10'));
+      expect(activeDuring(sql, id)).toEqual(count(0));
+      expect(proposeChange(sql, id, 'issuer', { kind: 'cancelBlock', target: '2030-01-01T00:00' }, NOW)).toMatchObject({ ok: true });
+      expect(activeDuring(sql, id)).toEqual(UNKNOWN);
+    });
+
+    it('past the most it reads in years far ahead or long gone', () => {
+      const id = offer(DAY);
+      // 5,000 days from 1 January 2201, as many from 1 January 1900: each more than the job's own block leaves room for.
+      const far = award({ pattern: { kind: 'cycle', onDays: 1, offDays: 0, cycleAnchor: '2201-01-01T00:00' }, zone: 'UTC', start: '2201-01-01', end: '2214-09-10' });
+      expect(activeDuring(sql, id)).toEqual(UNKNOWN);
+      sql.exec(`UPDATE assignments SET state = 'completed' WHERE id = ?`, far);
+      expect(activeDuring(sql, id)).toEqual(count(0));
+      award({ pattern: { kind: 'cycle', onDays: 1, offDays: 0, cycleAnchor: '1900-01-01T00:00' }, zone: 'UTC', start: '1900-01-01', end: '1913-09-10' });
+      expect(activeDuring(sql, id)).toEqual(UNKNOWN);
+    });
+
     it('past the most log entries and blocks it reads', () => {
       expect(MAX_COUNT_READS).toBe(5000);
       // One block a day: 4,997 days, then the job's own block and the added row's one make 4,999.
@@ -363,6 +417,23 @@ describe('the jobs active during a job', () => {
       expect(proposeChange(sql, other, 'issuer', { kind: 'moveEnd', target: '2027-03-09T09:00', to: '2027-03-09T11:00' }, NOW)).toMatchObject({ ok: true });
       expect(activeDuring(sql, id)).toEqual(UNKNOWN);
     });
+  });
+
+  it('drops no time outside the years the schedule reasons about', () => {
+    const at = (start: string, end: string): ScheduleInput => ({ pattern: { kind: 'block' }, zone: 'UTC', start, end });
+    award(at('2200-01-01T01:00', '2200-01-01T02:00'));
+    award(at('1969-12-31T21:00', '1969-12-31T22:00'));
+    expect(asked(at('2199-12-31T23:00', '2200-01-01T03:00'))).toEqual(count(1));
+    expect(asked(at('1969-12-31T20:00', '1970-01-01T03:00'))).toEqual(count(1));
+    expect(asked(at('2200-01-01T02:00', '2200-01-01T03:00'))).toEqual(count(0));
+  });
+
+  it('counts by the rows: all the blocks a single job holds, an added one included', () => {
+    const id = award(block('01T00:00', '02T00:00'));
+    agree(id, { kind: 'addBlock', start: '2027-06-01T08:00', end: '2027-06-01T12:00' });
+    expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-06-01T09:00', end: '2027-06-01T10:00' })).toEqual(count(1));
+    award({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-07-01', end: '2027-10-01' });
+    expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-09-15T10:00', end: '2027-09-15T12:00' })).toEqual(count(1));
   });
 
   it('answers for a live job of an issuer only', () => {

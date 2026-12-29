@@ -27,7 +27,10 @@ export const LOST_DISPUTE_STEPS = 1;
 /** How far one no-show lowers it. */
 export const NO_SHOW_STEPS = 1;
 
-/** How one job ended for its worker. A job has one outcome: a no-show that was also disputed is one entry, not two. */
+/**
+ * How one job ended for its worker. The caller owes one entry per job, a no-show that was also disputed included: an entry
+ * names no job, so the same one given twice counts twice.
+ */
 export interface JobOutcome {
   result: 'clean' | 'lost_dispute' | 'no_show';
   /** `matched`: Cofferdam found the worker. `direct`: the hirer named them (decision 0061). `other`: neither, or not known. */
@@ -41,6 +44,8 @@ export interface JobOutcome {
  * left still counts: five clean and one lost leave two, so one more clean job adds the step again. The count stops at
  * what `TOP_LIMIT` needs, so a bad job lowers the limit of a long record as it does a short one, and at what
  * `LOWEST_LIMIT` needs, so no debt is left.
+ *
+ * Throws on a result it does not know: it can pass neither as a clean job nor as a bad one.
  */
 export function limitOf(record: readonly JobOutcome[]): number {
   const most = (TOP_LIMIT - FIRST_LIMIT) * CLEAN_JOBS_PER_STEP;
@@ -48,7 +53,9 @@ export function limitOf(record: readonly JobOutcome[]): number {
   let clean = 0;
   for (const { result, kind } of record) {
     if (result === 'clean') clean += kind === 'matched' ? 1 : 0;
-    else clean -= (result === 'no_show' ? NO_SHOW_STEPS : LOST_DISPUTE_STEPS) * CLEAN_JOBS_PER_STEP;
+    else if (result === 'lost_dispute') clean -= LOST_DISPUTE_STEPS * CLEAN_JOBS_PER_STEP;
+    else if (result === 'no_show') clean -= NO_SHOW_STEPS * CLEAN_JOBS_PER_STEP;
+    else throw new TypeError('unknown job outcome');
     clean = Math.min(most, Math.max(least, clean));
   }
   return FIRST_LIMIT + Math.floor(clean / CLEAN_JOBS_PER_STEP);
