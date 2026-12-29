@@ -104,8 +104,18 @@ describe('the market table', () => {
     expect(at(line + 1n)).toEqual({ ok: false, refusal: 'above_largest' });
   });
 
-  it('gives a job of 300 USDC in the US the version of the rules and a total of 312', () => {
-    expect(termsOf({ hirer: US, work: US, coin: USDC, pay: 300_000_000n })).toMatchObject({ policyVersion: 'oneoff-2', funding: { total: 312_000_000n } });
+  it('gives a job of 300 USDC in the US the version of the rules, a fee of 12 and a total of 312', () => {
+    expect(termsOf({ hirer: US, work: US, coin: USDC, pay: 300_000_000n })).toMatchObject({
+      policyVersion: 'oneoff-2',
+      funding: { grossFee: 12_000_000n, feeReserve: 12_000_000n, total: 312_000_000n },
+    });
+  });
+
+  it('gives a job of 50 USDC that Cofferdam funds no fee, no deposit and no ruling', () => {
+    expect(termsOf({ hirerClass: 'cofferdam', pay: 50_000_000n })).toMatchObject({
+      ruling: false,
+      funding: { feeBps: 0n, grossFee: 0n, feeReserve: 0n, deposit: 0n, total: 50_000_000n },
+    });
   });
 
   it.each(rows)('%o to %o in %o, under the made-up higher limit: a deposit from one unit above the line', (hirer, work, coin, minimum, line, deposit) => {
