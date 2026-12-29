@@ -3,22 +3,25 @@
 
 /**
  * The offer and accept routes (`routes/jobRequests.ts`): a funded job checked on Base offers itself to the best
- * finalists by pseudonym; the worker polls and accepts with the session's account and an inbox; the hirer reads the
- * chosen worker after the window and nothing once Base shows the award. Nothing is logged of an account, a pseudonym,
+ * finalists by pseudonym; the worker polls and accepts with the session's account and an inbox; the hirer is shown the
+ * chosen worker by alias after the window, asks for the award's account and inbox, and gets nothing of either once Base
+ * shows the award. Nothing is logged of an account, a pseudonym,
  * an escrow or an inbox.
  */
 
 import 'temporal-polyfill/global';
+import { p256 } from '@noble/curves/p256';
 import { Hono } from 'hono';
 import { DatabaseSync } from 'node:sqlite';
-import { keccak256, stringToHex, type Address, type Hex } from 'viem';
+import { bytesToHex, keccak256, stringToHex, type Address, type Hex } from 'viem';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BASE_SEPOLIA_CHAIN_ID } from '../src/chain/deployments.js';
-import { createJobRequestRoutes, unboundOffersAllowed, type JobRequestRouteDeps } from '../src/routes/jobRequests.js';
+import { createJobRequestRoutes, unboundOffersAllowed, viewOnly, type JobRequestRouteDeps } from '../src/routes/jobRequests.js';
 import type { AuthorityCheck } from '../src/services/authorityCheck.js';
 import { createAuthorityMemo } from '../src/services/chat/authorityMemo.js';
 import type { JobEscrow } from '../src/services/escrows/read.js';
+import { sessionAttestationDigest } from '../src/services/sessionAttestation.js';
 import { migrateScheduleTables, scheduleOn, type ScheduleSql } from '../src/services/schedule/store.js';
 import { ACCEPT_WINDOW_MS, D1JobRequestStore, hirerTag, jobIdOf, OFFER_TTL_MS } from '../src/services/work/jobRequests.js';
 import { publishListing, type ListingDraft } from '../src/services/work/listings.js';
@@ -76,7 +79,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: () => number; intent?: Record<string, unknown>; env?: Record<string, string> } = {}) {
+async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: () => number; intent?: Record<string, unknown>; env?: Record<string, string>; headers?: Record<string, string>; meanwhile?: () => unknown } = {}) {
   const w = await workWorld({ 'work-intent': intentAnswer(o.intent ?? {}), 'work-classify': clefSays(/plumber|leak/) });
   const jobs = new D1JobRequestStore(w.db.d1);
   const clock = { now: issuedAt + 5_000 };
@@ -93,25 +96,29 @@ async function app(o: { escrow?: Partial<JobEscrow> | 'factory' | null; now?: ()
     escrow: () =>
       o.escrow === null
         ? null
-        : Promise.resolve(
-            o.escrow === 'factory'
+        : (async () => {
+            // What happens while Base is asked.
+            await o.meanwhile?.();
+            return o.escrow === 'factory'
               ? { ok: false as const, reason: 'factory' as const }
-              : { ok: true as const, escrow: { state: 'Funded', funder: fxAccount, termsHash: HASH, awardedWorker: ZERO, jobStartTime: 0n, checkInTimeout: 86_400, checkOutTimeout: 86_400, ...o.escrow } as JobEscrow },
-          ),
+              : { ok: true as const, escrow: { state: 'Funded', funder: fxAccount, termsHash: HASH, awardedWorker: ZERO, jobStartTime: 0n, checkInTimeout: 86_400, checkOutTimeout: 86_400, ...o.escrow } as JobEscrow };
+          })(),
   };
   const { hirer, worker } = createJobRequestRoutes(deps);
   const h = new Hono();
   h.route('/v1/jobs', hirer);
   h.route('/v1/work', worker);
+  const send = (path: string, body: unknown) =>
+    h.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...(o.headers ?? bearer) }, body: JSON.stringify(body) }, { ...ENV, WORK_DB: w.db.d1, ...o.env } as never);
   const post = async (path: string, body: unknown) => {
-    const res = await h.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...bearer }, body: JSON.stringify(body) }, { ...ENV, WORK_DB: w.db.d1, ...o.env } as never);
+    const res = await send(path, body);
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
   const publish = async (d: ListingDraft) => {
     const out = await publishListing({ inference: w.inference, registry: { inference: w.inference, store: w.registry, index: w.tokenIndex }, listings: w.listings, index: w.listingIndex }, d);
     if (!out.ok) throw new Error(out.error);
   };
-  return { post, publish, jobs, clock, w };
+  return { send, post, publish, jobs, clock, w };
 }
 
 const request = { account: fxAccount, escrow: ESCROW, terms: TERMS, sentence: SINK, lang: 'en', regions: ['us-tx'] };
@@ -228,7 +235,7 @@ describe('the worker: offers, accept, decline', () => {
 });
 
 describe('POST /v1/jobs/request/status', () => {
-  it('hands the hirer the chosen worker after the window, and deletes it once Base shows the award', async () => {
+  it('shows the hirer the chosen worker after the window, and deletes what it held once Base shows the award', async () => {
     const tag = await hirerTag(KEY, fxAccount);
     const worker = '0x5555555555555555555555555555555555555555';
     const chain = { awarded: ZERO as Address };
@@ -239,7 +246,8 @@ describe('POST /v1/jobs/request/status', () => {
     await a.jobs.accept(offerId, ['P-w'], HASH, worker, INBOX, a.clock.now);
     expect((await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).body).toMatchObject({ state: 'open', accepts: 1 });
     a.clock.now += ACCEPT_WINDOW_MS;
-    expect((await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).body).toMatchObject({ ok: true, state: 'chosen', worker, inbox: INBOX });
+    expect((await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).body).toMatchObject({ ok: true, state: 'chosen', worker: { tier: null, distance: 0, new: true } });
+    expect((await a.post('/v1/jobs/request/award', { account: fxAccount, escrow: ESCROW })).body).toMatchObject({ worker, inbox: INBOX });
     chain.awarded = worker as Address;
     expect((await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).body).toEqual({ ok: true, state: 'awarded' });
     // Every offer of the awarded job is gone.
@@ -260,6 +268,246 @@ describe('POST /v1/jobs/request/status', () => {
     const a = await app();
     await a.jobs.create({ jobId: jobIdOf(CHAIN, ESCROW), chainId: CHAIN, escrow: ESCROW, hirerTag: 'H-someone', terms: TERMS, termsHash: HASH }, [], a.clock.now);
     expect((await a.post('/v1/jobs/request/status', { account: fxAccount, escrow: ESCROW })).status).toBe(404);
+  });
+});
+
+describe('what the hirer is shown, and what the award request gives', () => {
+  const WORKER = '0x5555555555555555555555555555555555555555';
+  const of = { account: fxAccount, escrow: ESCROW };
+  const STATUS = '/v1/jobs/request/status';
+  const AWARD = '/v1/jobs/request/award';
+
+  /** A session of the fixture's account on Base Sepolia, signed by a made-up key. */
+  const onSepolia = (() => {
+    const priv = new Uint8Array(32).fill(7);
+    const pub = p256.getPublicKey(priv, false);
+    const publicKey = { qx: bytesToHex(pub.slice(1, 33)), qy: bytesToHex(pub.slice(33)) };
+    const fields = { scope: 'cofferdam', appPseudonym: 'cd_pseudo_test', accountAddress: fxAccount, chainId: BASE_SEPOLIA_CHAIN_ID, verified: true, issuedAt };
+    const sig = bytesToHex(p256.sign(sessionAttestationDigest(fields, publicKey), priv).toCompactRawBytes());
+    const token = Buffer.from(JSON.stringify({ v: 1, alg: 'p256', publicKey, ...fields, sig })).toString('base64url');
+    return { authorization: `Bearer csa1:${token}` };
+  })();
+
+  /** A job of the session's own hirer with one offer, taken; `choose` ends the window. */
+  async function taken(o: Parameters<typeof app>[0] = {}, chainId = CHAIN, tag?: string) {
+    const a = await app(o);
+    const job = jobIdOf(chainId, ESCROW);
+    const made = a.clock.now;
+    await a.jobs.create({ jobId: job, chainId, escrow: ESCROW, hirerTag: tag ?? (await hirerTag(KEY, fxAccount)), terms: TERMS, termsHash: HASH }, [{ listingId: 'L1', pseudonym: 'P-w', rank: 0, distance: 2 }], made);
+    const offerId = (a.w.db.sqlite.prepare('SELECT offer_id FROM job_offers').get() as { offer_id: string }).offer_id;
+    a.w.db.sqlite
+      .prepare(`INSERT INTO listings (listing_id, pseudonym, profile_id, region, scope, namespace, tier, tokens, embed_model, published_at, updated_at) VALUES ('L1', 'P-w', 'main', 'us-tx', 'onsite', 'n', 2, '[]', 'm', 1, 1)`)
+      .run();
+    await a.jobs.accept(offerId, ['P-w'], HASH, WORKER, INBOX, made);
+    const choose = () => void (a.clock.now += 90_000);
+    const namesNobody = (body: unknown) => {
+      const text = JSON.stringify(body).toLowerCase();
+      for (const kept of [WORKER, INBOX, ESCROW, fxAccount, offerId, 'P-w', 'L1"', TERMS.slice(1, 20)]) expect(text).not.toContain(kept.toLowerCase());
+    };
+    return { ...a, job, choose, namesNobody };
+  }
+  // Written out from the fixture's clock, 1750000005000: the window closes 90 seconds later, the wave ends 15 minutes
+  // later, and the choice stands for 24 hours after the window.
+  const WINDOW_ENDS = 1_750_000_095_000;
+  const WAVE_ENDS = 1_750_000_905_000;
+  const AWARD_BY = 1_750_086_495_000;
+  const VIEW = {
+    ok: true,
+    ref: expect.stringMatching(/^J[A-Za-z0-9_-]{22}$/) as string,
+    title: 'Fix a sink',
+    pay: null,
+    start: null,
+    state: 'chosen',
+    awardBy: AWARD_BY,
+    worker: { alias: expect.stringMatching(/^[2-9A-HJ-NP-Z]{6}$/) as string, tier: 2, distance: 2, new: true },
+  };
+
+  it('answers both requests with the view, whether or not the body asks for it', async () => {
+    const a = await taken();
+    a.choose();
+    for (const more of [{}, { view: 1 }]) {
+      for (const answer of [await a.post(STATUS, { ...of, ...more }), await a.post('/v1/jobs/request', { ...request, ...more })]) {
+        expect(answer).toEqual({ status: 200, body: VIEW });
+        a.namesNobody(answer.body);
+      }
+    }
+  });
+
+  it('answers a new job with its view', async () => {
+    const a = await app();
+    await a.publish(draft({ pseudonym: 'p-plumber' }));
+    const made = await a.post('/v1/jobs/request', { ...request, view: 1 });
+    expect(made).toEqual({
+      status: 201,
+      body: { ok: true, ref: expect.any(String) as string, title: 'Fix a sink', pay: null, start: null, state: 'open', offers: 1, accepts: 0, windowEndsAt: null, expiresAt: WAVE_ENDS },
+    });
+  });
+
+  it('says why a job closed', async () => {
+    const a = await taken();
+    a.choose();
+    await a.post(STATUS, of);
+    // A day later, past the fixture session's own age, so the store is moved there and not the clock.
+    await a.jobs.settle(a.job, AWARD_BY);
+    expect((await a.post(STATUS, of)).body).toMatchObject({ state: 'closed', reason: 'not_awarded' });
+  });
+
+  it('answers any body that names a view with the view', async () => {
+    const a = await taken({ headers: onSepolia }, BASE_SEPOLIA_CHAIN_ID);
+    expect((await a.post(STATUS, of)).body).toEqual({ ok: true, state: 'open', offers: 1, accepts: 1, windowEndsAt: WINDOW_ENDS, expiresAt: WAVE_ENDS });
+    a.choose();
+    const earlier = { status: 200, body: { ok: true, state: 'chosen', worker: WORKER, inbox: INBOX, awardBy: AWARD_BY } };
+    expect(await a.post(STATUS, of)).toEqual(earlier);
+    expect(await a.post('/v1/jobs/request', request)).toEqual(earlier);
+    // One this version does not know included.
+    for (const v of [1, 2, '1', null, false]) {
+      for (const answer of [await a.post(STATUS, { ...of, view: v }), await a.post('/v1/jobs/request', { ...request, view: v })]) {
+        expect(answer).toEqual({ status: 200, body: VIEW });
+        a.namesNobody(answer.body);
+      }
+    }
+    expect(viewOnly(BASE_SEPOLIA_CHAIN_ID)).toBe(false);
+    for (const chainId of [8453, 1, CHAIN, 0, Number.NaN]) expect(viewOnly(chainId)).toBe(true);
+  });
+
+  it('gives the award details only once Base has shown the escrow under these terms, Funded and not awarded', async () => {
+    const answered: [string, NonNullable<Parameters<typeof app>[0]>][] = [
+      ['awarded to the chosen worker', { escrow: { awardedWorker: WORKER as Address } }],
+      ['awarded to someone else', { escrow: { awardedWorker: '0x6666666666666666666666666666666666666666' as Address } }],
+      ['refunded', { escrow: { state: 'Refunded' } }],
+      ['never funded', { escrow: { state: 'Created' } }],
+    ];
+    for (const [why, o] of answered) {
+      const a = await taken(o);
+      a.choose();
+      expect(await a.post(AWARD, of), why).toEqual({ status: 409, body: { ok: false, error: 'not_chosen' } });
+    }
+    const unread: [string, NonNullable<Parameters<typeof app>[0]>][] = [
+      ['no answer', { meanwhile: () => Promise.reject(new Error('no answer')) }],
+      ['not set up', { escrow: null }],
+      ['not the factory own', { escrow: 'factory' }],
+      ['other terms', { escrow: { termsHash: `0x${'cd'.repeat(32)}` } }],
+    ];
+    for (const [why, o] of unread) {
+      const a = await taken(o);
+      a.choose();
+      const refused = { status: 503, body: { ok: false, error: 'escrow_unreadable' } };
+      expect(await a.post(AWARD, of), why).toEqual(refused);
+      // The job is untouched, so the app can ask again.
+      expect(await a.post(AWARD, of), why).toEqual(refused);
+      expect(await a.jobs.stateOf(a.job), why).toBe('chosen');
+    }
+  });
+
+  it('answers the award request again once Base is back', async () => {
+    const base = { silent: true };
+    const a = await taken({ meanwhile: () => (base.silent ? Promise.reject(new Error('no answer')) : undefined) });
+    a.choose();
+    expect((await a.post(AWARD, of)).status).toBe(503);
+    base.silent = false;
+    expect(await a.post(AWARD, of)).toEqual({ status: 200, body: { ok: true, worker: WORKER, inbox: INBOX, awardBy: AWARD_BY } });
+  });
+
+  it('refuses the award request when the choice ended or changed while Base was asked', async () => {
+    const at = { meanwhile: (): unknown => undefined };
+    const refused = { status: 409, body: { ok: false, error: 'not_chosen' } };
+    const chosen = async () => {
+      at.meanwhile = () => undefined;
+      const a = await taken({ meanwhile: () => at.meanwhile() });
+      a.choose();
+      await a.post(STATUS, of);
+      return a;
+    };
+
+    // The deadline passes: the choice was made a second less than 24 hours ago, and Base takes that second.
+    const late = await chosen();
+    late.w.db.sqlite.prepare('UPDATE job_requests SET chosen_at = ?').run(late.clock.now - 86_399_000);
+    at.meanwhile = () => void (late.clock.now += 1_000);
+    expect(await late.post(AWARD, of)).toEqual(refused);
+
+    // It passes during the last read of the job, after Base answered.
+    const last = await chosen();
+    last.w.db.sqlite.prepare('UPDATE job_requests SET chosen_at = ?').run(last.clock.now - 86_399_000);
+    const status = last.jobs.status.bind(last.jobs);
+    let reads = 0;
+    vi.spyOn(last.jobs, 'status').mockImplementation(async (...args) => {
+      const read = await status(...args);
+      if (++reads === 2) last.clock.now += 1_000;
+      return read;
+    });
+    expect(await last.post(AWARD, of)).toEqual(refused);
+    expect(reads).toBe(2);
+
+    // One thing alone is another: the account, the inbox, the deadline.
+    for (const change of [`UPDATE job_offers SET accept_account = '0x7777777777777777777777777777777777777777'`, `UPDATE job_offers SET accept_inbox = '${'b'.repeat(64)}'`, 'UPDATE job_requests SET chosen_at = chosen_at + 1']) {
+      const other = await chosen();
+      at.meanwhile = () => other.w.db.sqlite.prepare(change).run();
+      expect(await other.post(AWARD, of), change).toEqual(refused);
+    }
+
+    // Another request ends the job.
+    const closed = await chosen();
+    at.meanwhile = () => closed.jobs.close(closed.job, closed.clock.now);
+    expect(await closed.post(AWARD, of)).toEqual(refused);
+    const awarded = await chosen();
+    at.meanwhile = () => awarded.jobs.awarded(awarded.job, WORKER, awarded.clock.now);
+    expect(await awarded.post(AWARD, of)).toEqual(refused);
+
+    // The job closes, is offered again and chooses someone else.
+    const again = await chosen();
+    at.meanwhile = async () => {
+      await again.jobs.close(again.job, again.clock.now);
+      await again.jobs.create({ jobId: again.job, chainId: CHAIN, escrow: ESCROW, hirerTag: await hirerTag(KEY, fxAccount), terms: TERMS, termsHash: HASH }, [{ listingId: 'L2', pseudonym: 'P-2', rank: 0, distance: 0 }], again.clock.now);
+      const { offer_id } = again.w.db.sqlite.prepare('SELECT offer_id FROM job_offers').get() as { offer_id: string };
+      await again.jobs.accept(offer_id, ['P-2'], HASH, '0x7777777777777777777777777777777777777777', 'b'.repeat(64), again.clock.now);
+      again.clock.now += 90_000;
+    };
+    expect(await again.post(AWARD, of)).toEqual(refused);
+  });
+
+  it('says the escrow changed though a deadline passed while Base was asked', async () => {
+    const at = { pass: () => undefined as void };
+    const a = await taken({ escrow: { get state() { at.pass(); return 'Refunded' as const; } } });
+    a.clock.now += 89_000;
+    at.pass = () => void (a.clock.now += 2_000);
+    expect((await a.post(STATUS, of)).body).toEqual({ ok: true, state: 'closed' });
+    expect((await a.post(STATUS, of)).body).toMatchObject({ state: 'closed', reason: 'escrow_changed' });
+  });
+
+  it('gives the account and the inbox for the award only while the job is chosen, uncached and never in a log line', async () => {
+    const a = await taken();
+    expect(await a.post(AWARD, of)).toEqual({ status: 409, body: { ok: false, error: 'not_chosen', state: 'open' } });
+    a.choose();
+    // The arguments themselves, so an object that holds one is seen too.
+    const written = (['log', 'info', 'debug', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => undefined));
+    const res = await a.send(AWARD, of);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toEqual({ ok: true, worker: WORKER, inbox: INBOX, awardBy: AWARD_BY });
+    expect(written.flatMap((spy) => spy.mock.calls)).toEqual([]);
+    await a.jobs.settle(a.job, AWARD_BY);
+    expect(await a.post(AWARD, of)).toEqual({ status: 409, body: { ok: false, error: 'not_chosen', state: 'closed' } });
+
+    const awarded = await taken();
+    awarded.choose();
+    await awarded.post(STATUS, of);
+    await awarded.jobs.awarded(awarded.job, WORKER, awarded.clock.now);
+    expect(await awarded.post(AWARD, of)).toEqual({ status: 409, body: { ok: false, error: 'not_chosen', state: 'awarded' } });
+  });
+
+  it('gives them to nobody but the job own hirer, in a checked session', async () => {
+    const other = await taken({}, CHAIN, 'H-someone');
+    other.choose();
+    expect(await other.post(AWARD, of)).toEqual({ status: 404, body: { ok: false, error: 'not_found' } });
+    expect(await other.post(STATUS, of)).toEqual({ status: 404, body: { ok: false, error: 'not_found' } });
+    const none = await app();
+    expect(await none.post(AWARD, of)).toEqual({ status: 404, body: { ok: false, error: 'not_found' } });
+    expect((await none.post(AWARD, { account: fxAccount, escrow: 'nope' })).status).toBe(400);
+    expect((await none.post(AWARD, { account: WORKER, escrow: ESCROW })).status).toBe(401);
+    // Development admits a request with no session at all, for any account the body names: not here.
+    const open = await taken({ headers: {}, env: { ENVIRONMENT: 'development' } }, BASE_SEPOLIA_CHAIN_ID);
+    open.choose();
+    expect(await open.post(AWARD, of)).toEqual({ status: 401, body: { ok: false, error: 'attestation_required' } });
   });
 });
 

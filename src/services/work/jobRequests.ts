@@ -16,6 +16,9 @@
  *   job is `chosen`, for `CHOSEN_TTL_MS` at most; the award on Base (or the escrow leaving Funded, or the deadline)
  *   ends the job and deletes them. An award is written into the worker's schedule first (`jobAward.ts`); while that
  *   fails the job stays `chosen`, never past the same `CHOSEN_TTL_MS`.
+ * - **The view.** What a hirer is shown of its job (`view`; decision 0129, after the review, 4): the chosen worker by an
+ *   alias of this job, the personhood tier and the distance band, never the account, the inbox, the pseudonym, the
+ *   escrow, or the job's or an offer's own id.
  * - **What stays.** Once a job is awarded or closed its offers are deleted, and the job row `JOB_RETENTION_MS` later
  *   (`sweep`, from the cron), so no row ties a listing's pseudonym to an escrow past the job. D1 Time Travel keeps a
  *   deleted value restorable for 30 days.
@@ -23,6 +26,10 @@
  * - **Not built:** further waves, Curated's shortlist and its thread, declines' reasons, the beta's timings.
  */
 
+import { findIdentifier } from '@cofferdam/tools/identifiers';
+
+import { readTerms, termsWindow } from '../../tools/run/myJobs.js';
+import { ESCROW_TOKENS } from '../escrows/create.js';
 import type { Notifier, PushKind } from '../notify.js';
 
 /** Instant's window after the first accept (rule 2: 60 to 120 seconds; 90 to start). */
@@ -37,9 +44,16 @@ export const CHOSEN_TTL_MS = 24 * 60 * 60_000;
 export const JOB_RETENTION_MS = 7 * 24 * 60 * 60_000;
 
 const HIRER_DOMAIN = 'cofferdam.work.hirer.v1';
+const REF_DOMAIN = 'cofferdam.work.jobref.v1';
+const ALIAS_DOMAIN = 'cofferdam.work.alias.v1';
+/** 32 characters, so five bits pick one evenly: no 0, 1, I or O, which read alike. */
+const ALIAS_LETTERS = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+const ALIAS_LENGTH = 6;
 const INBOX = /^[0-9a-f]{64}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const OFFER_ID = /^O[A-Za-z0-9_-]{22}$/;
+/** An inbox id anywhere in a text, or an offer id or a Work pseudonym that stands alone in it (no letter, digit, `_` or `-` beside it). */
+const PLANE_NAMES = /[0-9a-f]{64}|(?<![A-Za-z0-9_-])(?:O[A-Za-z0-9_-]{22}|P[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])/;
 
 export const jobIdOf = (chainId: number, escrow: string): string => `${chainId}:${escrow.toLowerCase()}`;
 
@@ -49,11 +63,30 @@ const b64url = (bytes: Uint8Array): string => {
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
-/** The hirer's keyed tag: HMAC of the account root under the pseudonym key, in a domain apart from the Work pseudonym. */
-export async function hirerTag(key: string, account: string): Promise<string> {
+async function keyed(key: string, domain: string, value: string): Promise<Uint8Array> {
   const enc = new TextEncoder();
   const hmac = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  return `H${b64url(new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${HIRER_DOMAIN}\u0000${account.toLowerCase()}`))))}`;
+  return new Uint8Array(await crypto.subtle.sign('HMAC', hmac, enc.encode(`${domain}\u0000${value}`)));
+}
+
+/**
+ * The hirer's keyed tag: HMAC of the account root under the pseudonym key, in a domain apart from the Work pseudonym.
+ * It is itself the key of `jobRef` and `workerAlias`, so no answer and no log line may carry it.
+ */
+export async function hirerTag(key: string, account: string): Promise<string> {
+  return `H${b64url(await keyed(key, HIRER_DOMAIN, account.toLowerCase()))}`;
+}
+
+/** The name a view gives the job: 128 bits under the hirer's tag, the same for one escrow, and no way back to it. */
+export const jobRef = async (tag: string, jobId: string): Promise<string> => `J${b64url((await keyed(tag, REF_DOMAIN, jobId)).subarray(0, 16))}`;
+
+/**
+ * The chosen worker's name on this job: a short code under the hirer's tag, made from the offer's id, so it stays the
+ * same at every read and each new offer has its own (two may share one by chance: it is shown, never looked up). Whoever knows the offer's id, as its worker does, cannot work it out.
+ */
+export async function workerAlias(tag: string, offerId: string): Promise<string> {
+  const bytes = await keyed(tag, ALIAS_DOMAIN, offerId);
+  return Array.from(bytes.subarray(0, ALIAS_LENGTH), (b) => ALIAS_LETTERS[b & 31]).join('');
 }
 
 /** A fresh offer id: 128 random bits. */
@@ -100,11 +133,32 @@ export interface WorkerOffer {
 
 export type AcceptOutcome = 'accepted' | 'already' | 'closed' | 'not_offered';
 
-/** What the hirer reads of its job. */
+/** The hirer's job as the award and the plane's own checks need it; what a hirer is shown is `HirerView`. */
 export type HirerStatus =
   | { state: 'open'; offers: number; accepts: number; windowEndsAt: number | null; expiresAt: number }
   | { state: 'chosen'; worker: string; inbox: string; awardBy: number }
   | { state: 'awarded' | 'closed' };
+
+/** Why a job closed: nobody took it, its hirer did not award in time, or its escrow changed on Base. */
+export type CloseReason = 'unfilled' | 'not_awarded' | 'escrow_changed';
+
+/** What a hirer is shown of its job. Times are UTC milliseconds. */
+export type HirerView = {
+  ref: string;
+  title: string;
+  pay: { amount: string; token: string } | null;
+  start: number | null;
+} & (
+  | { state: 'open'; offers: number; accepts: number; windowEndsAt: number | null; expiresAt: number }
+  | {
+      state: 'chosen';
+      awardBy: number;
+      /** `tier`: personhood, null once the listing is gone. `distance`: the band, null for remote work. `new`: no reviews yet. */
+      worker: { alias: string; tier: number | null; distance: number | null; new: true };
+    }
+  | { state: 'awarded' }
+  | { state: 'closed'; reason: CloseReason }
+);
 
 /** A `chosen` job as the award reads it (`jobAward.ts`): on the plane only, never answered or logged. */
 export interface ChosenJob {
@@ -131,7 +185,36 @@ interface JobRow {
   first_accept_at: number | null;
   expires_at: number;
   chosen_at: number | null;
+  ended_at: number | null;
   push: string | null;
+}
+
+/** Why a closed job closed, from its row's times. */
+function closeReason(job: JobRow): CloseReason {
+  const ended = job.ended_at ?? 0;
+  if (job.chosen_at !== null) return ended >= job.chosen_at + CHOSEN_TTL_MS ? 'not_awarded' : 'escrow_changed';
+  const over = job.first_accept_at !== null ? job.first_accept_at + ACCEPT_WINDOW_MS : job.expires_at;
+  return ended >= over ? 'unfilled' : 'escrow_changed';
+}
+
+/**
+ * What a view shows of the terms: the title and the pay as `readTerms` reads them, and the start as a UTC millisecond.
+ * A task that `findIdentifier` or `PLANE_NAMES` matches, past the title's length too, has no title; a pay in no token of
+ * ours is none.
+ */
+function shownTerms(terms: string): Pick<HirerView, 'title' | 'pay' | 'start'> {
+  let o: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(terms);
+    if (parsed && typeof parsed === 'object') o = parsed as Record<string, unknown>;
+  } catch {
+    // Unreadable terms show nothing of themselves.
+  }
+  const task = typeof o.task === 'string' && !PLANE_NAMES.test(o.task) && !findIdentifier(o.task) ? o.task : '';
+  const paid = o.pay as { token?: unknown } | null | undefined;
+  const ours = typeof paid?.token === 'string' && Object.hasOwn(ESCROW_TOKENS, paid.token);
+  const { title, pay } = readTerms(JSON.stringify({ task, pay: ours ? paid : null }), 'UTC');
+  return { title, pay, start: termsWindow(o).start };
 }
 
 export class D1JobRequestStore {
@@ -388,7 +471,7 @@ export class D1JobRequestStore {
     return (r.meta?.changes ?? 0) > 0;
   }
 
-  /** The hirer's view of its job, settled first; null when the job is not this hirer's. */
+  /** The hirer's job with what the award needs, settled first; null when the job is not this hirer's. */
   async status(jobId: string, tag: string, now: number): Promise<HirerStatus | null> {
     await this.settle(jobId, now);
     const job = await this.job(jobId);
@@ -415,6 +498,47 @@ export class D1JobRequestStore {
       windowEndsAt: job.first_accept_at !== null ? job.first_accept_at + ACCEPT_WINDOW_MS : null,
       expiresAt: job.expires_at,
     };
+  }
+
+  /**
+   * What the hirer is shown of its job (`HirerView`), settled first; null when the job is not this hirer's. A job offered
+   * again between two reads is read once more.
+   */
+  async view(jobId: string, tag: string, now: number): Promise<HirerView | null> {
+    let empty = false;
+    for (let tries = 0; tries < 2; tries++) {
+      const status = await this.status(jobId, tag, now);
+      const job = status && (await this.job(jobId));
+      if (!job) return null;
+      const base = { ref: await jobRef(tag, jobId), ...shownTerms(job.terms) };
+      // Field by field, never a spread of `status`: a chosen one carries the account and the inbox.
+      if (status.state === 'open') {
+        const { offers, accepts, windowEndsAt, expiresAt } = status;
+        return { ...base, state: 'open', offers, accepts, windowEndsAt, expiresAt };
+      }
+      if (status.state === 'chosen') {
+        const chosen = await this.db
+          .prepare(
+            `SELECT o.offer_id, o.distance, l.tier FROM job_offers o LEFT JOIN listings l ON l.listing_id = o.listing_id
+              WHERE o.job_id = ? AND o.state = 'chosen'`,
+          )
+          .bind(jobId)
+          .first<{ offer_id: string; distance: number | null; tier: number | null }>();
+        if (chosen) {
+          const worker = { alias: await workerAlias(tag, chosen.offer_id), tier: chosen.tier, distance: chosen.distance, new: true as const };
+          return { ...base, state: 'chosen', awardBy: status.awardBy, worker };
+        }
+      }
+      // Ended, before this read or during it: the row as it is now says how, unless the job is offered again.
+      const ended = (await this.job(jobId)) ?? job;
+      if (ended.state === 'awarded') return { ...base, state: 'awarded' };
+      if (ended.state === 'closed') return { ...base, state: 'closed', reason: closeReason(ended) };
+      // Both reads found a choice with nobody in it: the last accept was withdrawn as the window closed.
+      if (ended.state === 'chosen' && empty) return { ...base, state: 'closed', reason: 'unfilled' };
+      empty = ended.state === 'chosen';
+    }
+    // Offered again during both tries: no answer is better than a wrong one, and the app reads again.
+    throw new Error('job_changing');
   }
 
   /** The job's terms' hash, for a read of its escrow; null for a job that is not there. */
