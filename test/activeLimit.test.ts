@@ -12,12 +12,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { ScheduleInput } from '../src/services/schedule/expand.js';
-import { acceptOffer, addOffer, addSelfEntry, answerChange, migrateScheduleTables, proposeChange, recordAward, scheduleKeyOf, scheduleOn, type ScheduleSql, type WorkerSchedule } from '../src/services/schedule/store.js';
-import { limitOf, roomForJob, type JobOutcome } from '../src/services/work/activeLimit.js';
+import { acceptOffer, activeDuring, addOffer, addSelfEntry, answerChange, MAX_ASSIGNMENTS, MAX_COUNT_READS, migrateScheduleTables, proposeChange, recordAward, scheduleKeyOf, type ActiveCount, type PlanEffect, type ScheduleSql } from '../src/services/schedule/store.js';
+import { limitOf, type JobOutcome } from '../src/services/work/activeLimit.js';
 import { workPseudonym } from '../src/services/work/pseudonym.js';
 
 const NOW = Date.UTC(2027, 2, 1, 12);
 const HIRER = 'S-hirer';
+const UNKNOWN = { ok: false, error: 'not_established' };
 
 function sqlite(): ScheduleSql {
   const db = new DatabaseSync(':memory:');
@@ -31,10 +32,15 @@ function sqlite(): ScheduleSql {
 
 /** One block in UTC, March 2027. */
 const block = (from: string, to: string, extra: Partial<ScheduleInput> = {}): ScheduleInput => ({ pattern: { kind: 'block' }, zone: 'UTC', start: `2027-03-${from}`, end: `2027-03-${to}`, ...extra });
+/** 14 days on from 1 March 2027, 14 off. */
+const CYCLE: ScheduleInput = { pattern: { kind: 'cycle', onDays: 14, offDays: 14, cycleAnchor: '2027-03-01T00:00' }, zone: 'UTC', start: '2027-03-01', end: '2027-06-01' };
+/** Mondays 08:00 to 12:00, March 2027: the 1st is one. */
+const MONDAYS: ScheduleInput = { pattern: { kind: 'weekly', shifts: [{ weekday: 1, start: '08:00', end: '12:00' }] }, zone: 'UTC', start: '2027-03-01', end: '2027-04-01' };
+const TERM: ScheduleInput = { pattern: { kind: 'term' }, zone: 'UTC', start: '2027-03-01' };
 
-const clean = (n: number): JobOutcome[] => Array.from({ length: n }, () => ({ result: 'clean' as const }));
-const LOST: JobOutcome = { result: 'lost_dispute' };
-const NO_SHOW: JobOutcome = { result: 'no_show' };
+const clean = (n: number): JobOutcome[] => Array.from({ length: n }, () => ({ result: 'clean' as const, kind: 'matched' as const }));
+const LOST: JobOutcome = { result: 'lost_dispute', kind: 'matched' };
+const NO_SHOW: JobOutcome = { result: 'no_show', kind: 'matched' };
 
 describe('the limit a record gives', () => {
   // [clean jobs, the limit, the limit after one lost dispute or one no-show more]
@@ -61,7 +67,7 @@ describe('the limit a record gives', () => {
     expect(limitOf([...clean(n), NO_SHOW])).toBe(after);
   });
 
-  it('never falls below one, and comes back with clean jobs', () => {
+  it('never falls below one, leaves no debt, and comes back with clean jobs', () => {
     expect(limitOf([LOST, NO_SHOW, LOST])).toBe(1);
     expect(limitOf([LOST, NO_SHOW, LOST, ...clean(2)])).toBe(1);
     expect(limitOf([LOST, NO_SHOW, LOST, ...clean(3)])).toBe(2);
@@ -70,190 +76,309 @@ describe('the limit a record gives', () => {
     expect(limitOf([...clean(40), LOST, NO_SHOW])).toBe(3);
   });
 
-  it('is not raised by a direct job, however many, and is lowered by one that went wrong', () => {
-    const direct = clean(15).map((o) => ({ ...o, direct: true }));
-    expect(limitOf(direct)).toBe(1);
-    expect(limitOf([...clean(2), ...direct])).toBe(1);
-    expect(limitOf([...clean(3), ...direct])).toBe(2);
-    expect(limitOf([...clean(3), { ...LOST, direct: true }])).toBe(1);
+  it('keeps what is left of the count after a bad job', () => {
+    expect(limitOf([...clean(5), LOST])).toBe(1);
+    expect(limitOf([...clean(5), LOST, ...clean(1)])).toBe(2);
+    expect(limitOf([...clean(3), LOST, ...clean(2)])).toBe(1);
+    expect(limitOf([...clean(3), LOST, ...clean(3)])).toBe(2);
+    // Two clean ones are gone with the bad job, though the limit showed no step yet.
+    expect(limitOf([...clean(2), LOST, ...clean(2)])).toBe(1);
+  });
+
+  it('reads the outcomes in their order', () => {
+    expect(limitOf([NO_SHOW, ...clean(3)])).toBe(2);
+    expect(limitOf([...clean(3), NO_SHOW])).toBe(1);
+    expect(limitOf([LOST, ...clean(15)])).toBe(5);
+    expect(limitOf([...clean(15), LOST])).toBe(4);
+  });
+
+  it('is raised by matched jobs only, and lowered by any job that went wrong', () => {
+    const of = (n: number, kind: unknown): JobOutcome[] => clean(n).map((o) => ({ ...o, kind: kind as JobOutcome['kind'] }));
+    for (const kind of ['direct', 'other', undefined, 'Matched']) {
+      expect(limitOf(of(15, kind))).toBe(1);
+      expect(limitOf([...clean(2), ...of(15, kind)])).toBe(1);
+      expect(limitOf([...clean(3), ...of(15, kind)])).toBe(2);
+    }
+    expect(limitOf([...clean(3), { ...LOST, kind: 'direct' }])).toBe(1);
+    expect(limitOf([...clean(3), { ...NO_SHOW, kind: 'other' }])).toBe(1);
   });
 });
 
 describe('the jobs active during a job', () => {
   let sql: ScheduleSql;
-  let schedule: WorkerSchedule;
   let made: number;
   beforeEach(() => {
     sql = sqlite();
     migrateScheduleTables(sql);
-    schedule = scheduleOn(sql);
     made = 0;
   });
 
-  const award = (s: ScheduleInput, kind: 'hirer' | 'company' = 'hirer', mode: 'contractor' | 'employment' = 'contractor'): string => {
+  type Mode = 'contractor' | 'employment';
+  const award = (s: ScheduleInput, mode: Mode = 'contractor', kind: 'hirer' | 'company' = 'hirer'): string => {
     const id = `asg_${++made}`;
     expect(recordAward(sql, { schedule: s, mode, place: 'onsite' }, { kind, key: HIRER, ref: `J${made}` }, id, NOW)).toMatchObject({ ok: true, id, written: true });
     return id;
   };
-  const active = async (s: ScheduleInput): Promise<number> => {
-    const r = await schedule.activeDuring(s);
-    if (!r.ok) throw new Error(r.error);
-    return r.active;
+  const offer = (s: ScheduleInput, mode: Mode = 'contractor', ref: string | undefined = `J${made + 1}`): string => {
+    const id = `asg_${++made}`;
+    expect(addOffer(sql, { schedule: s, mode, place: 'onsite' }, { kind: 'hirer', key: HIRER, ...(ref ? { ref } : {}) }, id, NOW)).toEqual({ ok: true, id });
+    return id;
   };
+  /** The count for a job offered with this schedule; the offer itself never counts. */
+  const asked = (s: ScheduleInput, mode: Mode = 'contractor'): ActiveCount => activeDuring(sql, offer(s, mode));
+  const agree = (id: string, effect: PlanEffect): void => {
+    const change = proposeChange(sql, id, 'issuer', effect, NOW);
+    if (!change.ok) throw new Error(change.error);
+    expect(answerChange(sql, id, change.seq, 'worker', true, NOW)).toMatchObject({ ok: true });
+  };
+  const count = (active: number): ActiveCount => ({ ok: true, active });
 
-  it('refuses a new worker a second active job, and gives room again after three clean ones', async () => {
-    const second = block('10T10:00', '10T14:00');
-    expect(await roomForJob(schedule, second)).toEqual({ ok: true, room: true, active: 0, limit: 1 });
+  it('leaves a new worker no place for a second active job, and one after three clean ones', () => {
+    const room = (record: JobOutcome[]): boolean => {
+      const held = asked(block('10T10:00', '10T14:00'));
+      if (!held.ok) throw new Error(held.error);
+      return held.active < limitOf(record);
+    };
+    expect(room([])).toBe(true);
     award(block('10T08:00', '10T12:00'));
-    expect(await roomForJob(schedule, second)).toEqual({ ok: true, room: false, active: 1, limit: 1 });
-    expect(await roomForJob(schedule, second, clean(2))).toEqual({ ok: true, room: false, active: 1, limit: 1 });
-    expect(await roomForJob(schedule, second, clean(3))).toEqual({ ok: true, room: true, active: 1, limit: 2 });
-    expect(await roomForJob(schedule, second, [...clean(3), LOST])).toEqual({ ok: true, room: false, active: 1, limit: 1 });
+    expect(room([])).toBe(false);
+    expect(room(clean(2))).toBe(false);
+    expect(room(clean(3))).toBe(true);
+    expect(room([...clean(3), LOST])).toBe(false);
     award(block('10T09:00', '10T13:00'));
-    expect(await roomForJob(schedule, second, clean(5))).toEqual({ ok: true, room: false, active: 2, limit: 2 });
-    expect(await roomForJob(schedule, second, clean(6))).toEqual({ ok: true, room: true, active: 2, limit: 3 });
+    expect(room(clean(5))).toBe(false);
+    expect(room(clean(6))).toBe(true);
   });
 
-  it('counts a job from its first moment and not at its last', async () => {
+  it('counts a job from its first moment and not at its last', () => {
     award(block('10T08:00', '10T12:00'));
-    expect(await active(block('10T07:00', '10T08:00'))).toBe(0);
-    expect(await active(block('10T07:00', '10T08:01'))).toBe(1);
-    expect(await active(block('10T08:00', '10T08:01'))).toBe(1);
-    expect(await active(block('10T11:59', '10T12:00'))).toBe(1);
-    expect(await active(block('10T12:00', '10T13:00'))).toBe(0);
+    expect(asked(block('10T07:00', '10T08:00'))).toEqual(count(0));
+    expect(asked(block('10T07:00', '10T08:01'))).toEqual(count(1));
+    expect(asked(block('10T08:00', '10T08:01'))).toEqual(count(1));
+    expect(asked(block('10T11:59', '10T12:00'))).toEqual(count(1));
+    expect(asked(block('10T12:00', '10T13:00'))).toEqual(count(0));
   });
 
-  it('counts the most at one moment, not all that fall inside a long job', async () => {
+  it('counts the most at one moment, not all that fall inside a long job', () => {
     award(block('10T08:00', '10T12:00'));
     award(block('10T12:00', '10T16:00'));
     award(block('12T08:00', '12T12:00'));
-    expect(await active(block('09T00:00', '20T00:00'))).toBe(1);
+    expect(asked(block('09T00:00', '20T00:00'))).toEqual(count(1));
     award(block('10T11:00', '10T13:00'));
-    expect(await active(block('09T00:00', '20T00:00'))).toBe(2);
+    expect(asked(block('09T00:00', '20T00:00'))).toEqual(count(2));
   });
 
-  it('leaves the days off of a long contract free', async () => {
-    // 14 days on from 1 March, 14 off.
-    award({ pattern: { kind: 'cycle', onDays: 14, offDays: 14, cycleAnchor: '2027-03-01T00:00' }, zone: 'UTC', start: '2027-03-01', end: '2027-06-01' });
-    expect(await active(block('14T20:00', '14T23:00'))).toBe(1);
-    expect(await active(block('15T00:00', '28T00:00'))).toBe(0);
-    expect(await active(block('28T00:00', '29T00:00'))).toBe(0);
-    expect(await active(block('28T00:00', '29T00:01'))).toBe(1);
-  });
-
-  it('counts over every block of a job with days off, and never in between', async () => {
-    // Two days on from 1 March, two off: 1 and 2, 5 and 6 March.
-    const job: ScheduleInput = { pattern: { kind: 'cycle', onDays: 2, offDays: 2, cycleAnchor: '2027-03-01T00:00' }, zone: 'UTC', start: '2027-03-01', end: '2027-03-07' };
+  it('counts over every block of a job and never in between', () => {
+    // 1 March, and 5 to 6 March added.
+    const id = offer(block('01T00:00', '02T00:00'));
+    agree(id, { kind: 'addBlock', start: '2027-03-05T00:00', end: '2027-03-07T00:00' });
     award(block('03T08:00', '04T12:00'));
-    expect(await active(job)).toBe(0);
+    expect(activeDuring(sql, id)).toEqual(count(0));
     award(block('05T08:00', '05T12:00'));
     award(block('06T08:00', '06T12:00'));
-    expect(await active(job)).toBe(1);
+    expect(activeDuring(sql, id)).toEqual(count(1));
     award(block('05T11:00', '05T13:00'));
-    expect(await active(job)).toBe(2);
+    expect(activeDuring(sql, id)).toEqual(count(2));
   });
 
-  it('counts neither preparation nor rest, and a flexible job until its deadline', async () => {
+  it('counts neither preparation nor rest, and a job without an exact time during its block', () => {
     award(block('10T08:00', '10T12:00', { preparationDays: 2, restHours: 11 }));
-    expect(await active(block('09T08:00', '09T12:00'))).toBe(0);
-    expect(await active(block('10T13:00', '10T14:00'))).toBe(0);
+    expect(asked(block('09T08:00', '09T12:00'))).toEqual(count(0));
+    expect(asked(block('10T13:00', '10T14:00'))).toEqual(count(0));
     award(block('20T08:00', '22T08:00', { timing: 'flexible' }));
-    expect(await active(block('21T08:00', '21T09:00'))).toBe(1);
-    expect(await active(block('21T08:00', '21T09:00', { timing: 'flexible' }))).toBe(1);
-    expect(await active(block('22T08:00', '22T09:00'))).toBe(0);
+    expect(asked(block('21T08:00', '21T09:00'))).toEqual(count(1));
+    expect(asked(block('21T08:00', '21T09:00', { timing: 'flexible' }))).toEqual(count(1));
+    expect(asked(block('22T08:00', '22T09:00'))).toEqual(count(0));
   });
 
-  it('counts an open-ended employment however far ahead the job is', async () => {
-    award({ pattern: { kind: 'term' }, zone: 'UTC', start: '2027-03-01' }, 'company', 'employment');
-    expect(await active(block('02T08:00', '02T12:00'))).toBe(1);
-    expect(await active({ pattern: { kind: 'block' }, zone: 'UTC', start: '2031-03-02T08:00', end: '2031-03-02T12:00' })).toBe(1);
-    expect(await active({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-02-02T08:00', end: '2027-02-02T12:00' })).toBe(0);
-  });
-
-  it('counts an open-ended employment that was moved to start earlier', async () => {
-    const id = award({ pattern: { kind: 'term' }, zone: 'UTC', start: '2027-03-01' }, 'company', 'employment');
-    const change = proposeChange(sql, id, 'issuer', { kind: 'moveStart', target: '2027-03-01T00:00', to: '2027-02-15T00:00' }, NOW);
-    if (!change.ok) throw new Error(change.error);
-    expect(answerChange(sql, id, change.seq, 'worker', true, NOW)).toMatchObject({ ok: true });
-    const on = (day: string): ScheduleInput => ({ pattern: { kind: 'block' }, zone: 'UTC', start: `2027-02-${day}T08:00`, end: `2027-02-${day}T12:00` });
-    expect(await active(on('20'))).toBe(1);
-    expect(await active(on('14'))).toBe(0);
-  });
-
-  it('leaves no gap in an open-ended employment with a block added years ahead', async () => {
-    const term: ScheduleInput = { pattern: { kind: 'term' }, zone: 'UTC', start: '2027-03-01' };
-    const id = award(term, 'company', 'employment');
-    const change = proposeChange(sql, id, 'issuer', { kind: 'addBlock', start: '2030-01-10T08:00', end: '2030-01-10T12:00' }, NOW);
-    if (!change.ok) throw new Error(change.error);
-    expect(answerChange(sql, id, change.seq, 'worker', true, NOW)).toMatchObject({ ok: true });
-    award({ pattern: { kind: 'block' }, zone: 'UTC', start: '2029-03-02T08:00', end: '2029-03-02T12:00' });
-    expect(await active(term)).toBe(2);
-  });
-
-  it('counts a job far ahead for an open-ended one', async () => {
-    award({ pattern: { kind: 'block' }, zone: 'UTC', start: '2031-03-02T08:00', end: '2031-03-02T12:00' });
-    expect(await active({ pattern: { kind: 'term' }, zone: 'UTC', start: '2027-03-01' })).toBe(1);
-  });
-
-  it('counts no offer, no entry of the worker’s own and no job that ended early', async () => {
+  it('counts no open offer and no entry of the worker’s own', () => {
     const same = block('10T08:00', '10T12:00');
-    addOffer(sql, { schedule: same, mode: 'contractor', place: 'onsite' }, { kind: 'hirer', key: HIRER, ref: 'J-offer' }, 'asg_offer', NOW);
+    offer(same);
     addSelfEntry(sql, { schedule: same, mode: 'contractor', place: 'onsite', busy: true }, 'asg_self', NOW);
-    expect(await active(same)).toBe(0);
+    expect(asked(same)).toEqual(count(0));
+  });
+
+  it('counts the stored states accepted and active, and none that the schedule marks as ended', () => {
+    const same = block('10T08:00', '10T12:00');
     const id = award(same);
-    expect(await active(same)).toBe(1);
-    for (const state of ['cancelled', 'terminated', 'completed']) {
+    for (const [state, active] of [['accepted', 1], ['active', 1], ['completed', 0], ['terminated', 0], ['cancelled', 0], ['declined', 0], ['withdrawn', 0], ['expired', 0]] as const) {
       sql.exec('UPDATE assignments SET state = ? WHERE id = ?', state, id);
-      expect(await active(same)).toBe(0);
+      expect(asked(same), state).toEqual(count(active));
     }
   });
 
-  it('counts an offer from the moment the worker accepts it', async () => {
+  it('counts an offer from the moment the worker accepts it', () => {
     const same = block('10T08:00', '10T12:00');
-    addOffer(sql, { schedule: same, mode: 'contractor', place: 'onsite' }, { kind: 'hirer', key: HIRER, ref: 'J-offer' }, 'asg_offer', NOW);
-    expect(await active(same)).toBe(0);
-    expect(acceptOffer(sql, 'asg_offer', NOW)).toMatchObject({ ok: true });
-    expect(await active(same)).toBe(1);
+    const id = offer(same);
+    expect(asked(same)).toEqual(count(0));
+    expect(acceptOffer(sql, id, NOW)).toMatchObject({ ok: true });
+    expect(asked(same)).toEqual(count(1));
   });
 
-  it('follows a change both sides agreed to, and none that is only proposed', async () => {
+  it('follows the agreed changes of a job it counts, and none that is only proposed', () => {
     const id = award(block('10T08:00', '10T12:00'));
     const later = block('10T12:00', '10T13:00');
     const change = proposeChange(sql, id, 'issuer', { kind: 'moveEnd', target: '2027-03-10T08:00', to: '2027-03-10T14:00' }, NOW);
     if (!change.ok) throw new Error(change.error);
-    expect(await active(later)).toBe(0);
+    expect(asked(later)).toEqual(count(0));
     expect(answerChange(sql, id, change.seq, 'worker', true, NOW)).toMatchObject({ ok: true });
-    expect(await active(later)).toBe(1);
+    expect(asked(later)).toEqual(count(1));
+    agree(id, { kind: 'cancelBlock', target: '2027-03-10T08:00' });
+    expect(asked(later)).toEqual(count(0));
   });
 
-  it('counts one job once where two of its blocks overlap', async () => {
+  it('follows the agreed changes of the job asked for', () => {
+    award(block('10T12:00', '10T14:00', { timing: 'flexible' }));
+    const id = offer(block('10T08:00', '10T10:00'));
+    expect(activeDuring(sql, id)).toEqual(count(0));
+    agree(id, { kind: 'moveEnd', target: '2027-03-10T08:00', to: '2027-03-10T13:00' });
+    expect(activeDuring(sql, id)).toEqual(count(1));
+  });
+
+  it('never counts the job asked for, once accepted either', () => {
+    const id = offer(block('10T08:00', '10T12:00'));
+    expect(activeDuring(sql, id)).toEqual(count(0));
+    expect(acceptOffer(sql, id, NOW)).toMatchObject({ ok: true });
+    expect(activeDuring(sql, id)).toEqual(count(0));
+    award(block('10T11:00', '10T13:00'));
+    expect(activeDuring(sql, id)).toEqual(count(1));
+  });
+
+  it('counts one job once where two of its blocks overlap or touch', () => {
     const id = award(block('10T08:00', '10T12:00'));
-    const change = proposeChange(sql, id, 'issuer', { kind: 'addBlock', start: '2027-03-10T10:00', end: '2027-03-10T14:00' }, NOW);
-    if (!change.ok) throw new Error(change.error);
-    answerChange(sql, id, change.seq, 'worker', true, NOW);
-    expect(await active(block('10T09:00', '10T15:00'))).toBe(1);
+    agree(id, { kind: 'addBlock', start: '2027-03-10T10:00', end: '2027-03-10T14:00' });
+    agree(id, { kind: 'addBlock', start: '2027-03-10T14:00', end: '2027-03-10T16:00' });
+    expect(asked(block('10T09:00', '10T15:00'))).toEqual(count(1));
   });
 
-  it('answers a schedule that has no end as a bad one, never as room', async () => {
-    expect(await roomForJob(schedule, { pattern: { kind: 'block' }, zone: 'UTC', start: '2027-03-10T08:00' })).toMatchObject({ ok: false, error: 'bad_schedule' });
+  describe('gives no number where the schedule cannot know', () => {
+    const DAY = block('08T09:00', '08T10:00'); // a Monday, in the cycle's days on
+
+    it('for a contract that may be funded one horizon at a time, only where the two meet', () => {
+      award(CYCLE);
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      expect(asked(block('14T23:00', '15T01:00'))).toEqual(UNKNOWN);
+      // The days off, up to the first moment of the next days on.
+      expect(asked(block('15T00:00', '29T00:00'))).toEqual(count(0));
+      expect(asked(block('28T00:00', '29T00:01'))).toEqual(UNKNOWN);
+    });
+
+    it('for a weekly pattern, only at its shifts', () => {
+      award(MONDAYS);
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      expect(asked(block('08T12:00', '15T08:00'))).toEqual(count(0));
+    });
+
+    it('for a term with an end, until that end', () => {
+      award({ ...TERM, end: '2027-03-20' }, 'employment', 'company');
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      expect(asked(block('20T00:00', '20T08:00'))).toEqual(count(0));
+    });
+
+    it('for a term without one, from its start and however far ahead', () => {
+      award(TERM, 'employment', 'company');
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2031-03-02T08:00', end: '2031-03-02T12:00' })).toEqual(UNKNOWN);
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-02-02T08:00', end: '2027-02-02T12:00' })).toEqual(count(0));
+    });
+
+    it('for a term moved to start earlier, from its new start', () => {
+      const id = award(TERM, 'employment', 'company');
+      agree(id, { kind: 'moveStart', target: '2027-03-01T00:00', to: '2027-02-15T00:00' });
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-02-20T08:00', end: '2027-02-20T12:00' })).toEqual(UNKNOWN);
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-02-14T08:00', end: '2027-02-14T12:00' })).toEqual(count(0));
+    });
+
+    it('for a single block in employment, and for one with no job behind it', () => {
+      const id = award(DAY, 'employment', 'company');
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      sql.exec(`UPDATE assignments SET state = 'completed' WHERE id = ?`, id);
+      expect(asked(DAY)).toEqual(count(0));
+      const bare = offer(DAY, 'contractor', '');
+      expect(acceptOffer(sql, bare, NOW)).toMatchObject({ ok: true });
+      expect(asked(DAY)).toEqual(UNKNOWN);
+    });
+
+    it('when the job asked for is such a contract and meets another', () => {
+      expect(asked(CYCLE)).toEqual(count(0));
+      expect(asked(TERM, 'employment')).toEqual(count(0));
+      award(DAY);
+      expect(asked(CYCLE)).toEqual(UNKNOWN);
+      expect(asked(MONDAYS)).toEqual(UNKNOWN);
+      expect(asked(TERM, 'employment')).toEqual(UNKNOWN);
+      expect(asked({ ...CYCLE, start: '2027-03-15' })).toEqual(count(0));
+    });
+
+    it('when a log, a schedule or the table cannot be read', () => {
+      const id = award(DAY);
+      const at = offer(DAY);
+      const failing: ScheduleSql = {
+        exec(query, ...bindings) {
+          if (query.includes('FROM log') && bindings[0] === id) throw new Error('unreadable');
+          return sql.exec(query, ...bindings);
+        },
+      };
+      expect(activeDuring(sql, at)).toEqual(count(1));
+      expect(activeDuring(failing, at)).toEqual(UNKNOWN);
+      sql.exec('UPDATE assignments SET schedule = ? WHERE id = ?', '{"pattern":{"kind":"block"},"zone":"UTC","start":"2027-03-08T09:00"}', id);
+      expect(activeDuring(sql, at)).toEqual(UNKNOWN);
+      sql.exec('UPDATE assignments SET schedule = ? WHERE id = ?', 'not json', id);
+      expect(activeDuring(sql, at)).toEqual(UNKNOWN);
+      sql.exec('DROP TABLE assignments');
+      expect(activeDuring(sql, at)).toEqual(UNKNOWN);
+    });
+
+    it('when the job asked for has no block', () => {
+      const id = offer(DAY);
+      agree(id, { kind: 'cancelBlock', target: '2027-03-08T09:00' });
+      expect(activeDuring(sql, id)).toEqual(UNKNOWN);
+    });
+
+    it('past the most Assignments it reads', () => {
+      const s = JSON.stringify(DAY);
+      const fill = (from: number, to: number): void => {
+        for (let i = from; i <= to; i++) {
+          sql.exec(`INSERT INTO assignments (id, issuer, issuer_key, schedule, mode, place, busy, state, base_hash, created_at, updated_at, job_ref) VALUES (?, 'hirer', 'S-h', ?, 'contractor', 'onsite', 0, 'accepted', '0x', 0, 0, ?)`, `asg_f${i}`, s, `Jf${i}`);
+        }
+      };
+      const id = offer(DAY);
+      expect(MAX_ASSIGNMENTS).toBe(500);
+      fill(1, 500);
+      expect(activeDuring(sql, id)).toEqual(count(500));
+      fill(501, 501);
+      expect(activeDuring(sql, id)).toEqual(UNKNOWN);
+    });
+
+    it('past the most log entries and blocks it reads', () => {
+      expect(MAX_COUNT_READS).toBe(5000);
+      // One block a day: 4,997 days, then the job's own block and the added row's one make 4,999.
+      const days = (n: number): ScheduleInput => ({ pattern: { kind: 'cycle', onDays: 1, offDays: 0, cycleAnchor: '2030-01-01T00:00' }, zone: 'UTC', start: '2030-01-01', end: new Date(Date.UTC(2030, 0, 1 + n)).toISOString().slice(0, 10) });
+      const id = offer(DAY);
+      award(days(4997));
+      award(DAY);
+      expect(activeDuring(sql, id)).toEqual(count(1));
+      const other = award(block('09T09:00', '09T10:00'));
+      expect(activeDuring(sql, id)).toEqual(count(1));
+      // 5,000 so far; one log entry is one more.
+      expect(proposeChange(sql, other, 'issuer', { kind: 'moveEnd', target: '2027-03-09T09:00', to: '2027-03-09T11:00' }, NOW)).toMatchObject({ ok: true });
+      expect(activeDuring(sql, id)).toEqual(UNKNOWN);
+    });
   });
 
-  it('is one count for an account, whatever the casing of its address', async () => {
-    const keys = { pseudonym: 'p'.repeat(32), assignment: 'a'.repeat(32) };
-    const objects = new Map<string, WorkerSchedule>();
-    const of = async (account: string): Promise<WorkerSchedule> => {
-      const key = await scheduleKeyOf(keys.assignment, await workPseudonym(keys.pseudonym, account));
-      const held = objects.get(key);
-      if (held) return held;
-      const own = sqlite();
-      migrateScheduleTables(own);
-      objects.set(key, scheduleOn(own));
-      return objects.get(key)!;
-    };
-    const same = block('10T08:00', '10T12:00');
+  it('answers for a live job of an issuer only', () => {
+    const NOT_FOUND = { ok: false, error: 'not_found' };
+    expect(activeDuring(sql, 'asg_none')).toEqual(NOT_FOUND);
+    addSelfEntry(sql, { schedule: block('10T08:00', '10T12:00'), mode: 'contractor', place: 'onsite' }, 'asg_self', NOW);
+    expect(activeDuring(sql, 'asg_self')).toEqual(NOT_FOUND);
+    const id = offer(block('10T08:00', '10T12:00'));
+    sql.exec(`UPDATE assignments SET state = 'declined' WHERE id = ?`, id);
+    expect(activeDuring(sql, id)).toEqual(NOT_FOUND);
+  });
+
+  it('is one schedule for an account, whatever the casing of its address', async () => {
+    const of = async (account: string): Promise<string> => scheduleKeyOf('a'.repeat(32), await workPseudonym('p'.repeat(32), account));
     const first = await of('0xAbCd000000000000000000000000000000000001');
-    await first.award({ schedule: same, mode: 'contractor', place: 'onsite' }, { kind: 'hirer', key: HIRER, ref: 'J1' }, 'asg_1', NOW);
-    expect(await roomForJob(await of('0xabcd000000000000000000000000000000000001'), same)).toMatchObject({ room: false });
-    expect(await roomForJob(await of('0xabcd000000000000000000000000000000000002'), same)).toMatchObject({ room: true });
+    expect(await of('0xabcd000000000000000000000000000000000001')).toBe(first);
+    expect(await of('0xabcd000000000000000000000000000000000002')).not.toBe(first);
   });
 });

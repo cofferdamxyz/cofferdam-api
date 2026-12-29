@@ -34,7 +34,7 @@
 import { sha256, toHex } from 'viem';
 
 import { clashes, committedIntervals, type Interval } from './conflict.js';
-import { END_OF_TIME, expand, ScheduleError, type Block, type DutyPattern, type Expansion, type ScheduleInput, type ScheduleOverride, type Window } from './expand.js';
+import { END_OF_TIME, expand, MAX_BLOCKS, ScheduleError, type Block, type DutyPattern, type Expansion, type ScheduleInput, type ScheduleOverride, type Window } from './expand.js';
 
 export type IssuerKind = 'self' | 'hirer' | 'company';
 export type AssignmentState =
@@ -153,6 +153,12 @@ export const MAX_DETAIL_CHARS = 8192;
 const EVERYTHING: Window = { from: Date.UTC(1970, 0, 1), to: END_OF_TIME };
 /** How far another Assignment's blocks can reach into a window through its preparation days (14) and rest (168 h). */
 const REACH_MS = 22 * 86_400_000;
+
+/**
+ * The most one count reads: the log entries and blocks of every Assignment it looks at, together. As many as one
+ * expansion may make.
+ */
+export const MAX_COUNT_READS = MAX_BLOCKS;
 
 const FIRM: readonly AssignmentState[] = ['accepted', 'active'];
 
@@ -358,60 +364,99 @@ function newClashes(sql: ScheduleSql, id: string, before: readonly Interval[], a
   return found.filter((f) => !standing.some((s) => s.assignment === f.assignment && s.start <= f.start && f.end <= s.end));
 }
 
-/** Blocks in order, joined where they touch or overlap; a rolling term's own one runs to `END_OF_TIME`, as its commitment does. */
-function stretches({ blocks, rolling }: Expansion): Window[] {
+/** How many Assignments are active, or why that is not known: no live job has the id, or `activeDuring` cannot establish it. */
+export type ActiveCount = { ok: true; active: number } | { ok: false; error: 'not_found' | 'not_established' };
+
+/** One Assignment's time as `activeDuring` reads it. */
+interface Held {
+  /** Its blocks in order, joined where they touch or overlap. */
+  stretches: Window[];
+  /** Whether one escrow funds all of it. */
+  whole: boolean;
+  /** Log entries and blocks read for it. */
+  reads: number;
+}
+
+/**
+ * Throws when the row, its log or its schedule cannot be read.
+ *
+ * `whole`: a contractor's single block kept under a job's reference is one job, which one escrow funds from end to end,
+ * agreed changes included. Every other row (a cycle, a weekly pattern, a term with or without an end, employment, an
+ * offer with no job behind it) may be funded one horizon at a time (§4.6), and the row does not say how far.
+ */
+function heldBy(sql: ScheduleSql, r: Record<string, unknown>): Held {
+  const schedule = JSON.parse(String(r.schedule)) as ScheduleInput;
+  const log = readLog(sql, String(r.id));
+  const { blocks, rolling } = expand(schedule, effective(String(r.issuer) as IssuerKind, log).overrides, EVERYTHING);
   const out: Window[] = [];
-  const all = blocks.map((b) => ({ from: b.start, to: rolling && !b.added ? Math.max(b.end, END_OF_TIME) : b.end }));
+  // A rolling term's own block stops where the expander did, and the term may run on: how far is not known.
+  const all = blocks.map((b) => ({ from: b.start, to: rolling && !b.added ? Infinity : b.end }));
   for (const s of all.sort((a, b) => a.from - b.from)) {
     const before = out[out.length - 1];
     if (before && s.from <= before.to) before.to = Math.max(before.to, s.to);
     else out.push(s);
   }
-  return out;
+  return { stretches: out, whole: schedule.pattern.kind === 'block' && r.mode === 'contractor' && r.job_ref != null, reads: log.length + blocks.length };
 }
 
 /**
- * The most Assignments from issuers that are active at one moment of a job's blocks (§3.5; decision 0110 question 6):
- * firm ones, accepted by the worker or awarded, each only during its own blocks, half-open. Not `stateAt`'s `active`,
- * which spans the days off between two blocks. Preparation and rest are no blocks; a flexible Assignment has one, up to
- * its deadline, though it commits no time. The worker's own entries and open offers never count. The job itself must not
- * be firm yet, or it counts too. Reads only; synchronous, so a write in the same transaction can rest on it.
+ * The most other Assignments active at one moment of the job `id`'s blocks (§3.5; decision 0110 question 6), read from
+ * the job's own row with the changes both sides agreed to. The job never counts itself, so it may be asked for as an
+ * offer or again once accepted.
+ *
+ * Counted: issuers' rows whose stored state is `accepted` or `active`, each only during its own blocks, half-open. Not
+ * `stateAt`'s `active`, which spans the days off between two blocks. Preparation and rest are no blocks. The worker's own
+ * entries and open offers never count. A row says nothing of its escrow, so one whose escrow ended counts until its state
+ * says so or its blocks are over.
+ *
+ * `not_established`, never a low number, when:
+ * - the job or any counted row cannot be read or expanded, or the job has no block;
+ * - two of them meet and either may be funded only in part (`heldBy`): time is firm only as far as it is funded (§4.6);
+ * - there are more than `MAX_ASSIGNMENTS` rows, or more than `MAX_COUNT_READS` log entries and blocks.
+ *
+ * Reads only, and nothing calls it yet. Asked in one step and committed in another, two jobs could both pass. Whoever
+ * enforces a limit needs one operation on this object that, in one transaction, writes the job's row if it has none,
+ * asks this, compares the answer with the limit and commits the time, or undoes it all.
  */
-export function activeDuring(sql: ScheduleSql, job: ScheduleInput): ScheduleResult<{ active: number }> {
-  let mine: Window[];
+export function activeDuring(sql: ScheduleSql, id: string): ActiveCount {
+  const unknown: ActiveCount = { ok: false, error: 'not_established' };
+  const columns = 'id, issuer, schedule, mode, job_ref';
   try {
-    mine = stretches(expand(job, [], EVERYTHING));
-  } catch (err) {
-    return scheduleError(err);
-  }
-  if (!mine.length) return { ok: true, active: 0 };
-  const window: Window = { from: mine[0]!.from, to: mine[mine.length - 1]!.to };
-  const edges: { at: number; by: 1 | -1 }[] = [];
-  const rows = sql.exec(`SELECT * FROM assignments WHERE state IN ('accepted', 'active') AND issuer <> 'self'`).toArray().map(rowOf);
-  for (const row of rows) {
-    let theirs: Window[];
-    try {
-      // A term is cut where its window ends, and a change to a term that starts later would name no block: read it whole.
-      theirs = stretches(expand(row.schedule, effective(row.issuer, readLog(sql, row.id)).overrides, row.schedule.pattern.kind === 'term' ? EVERYTHING : window));
-    } catch {
-      // As in `clashesWith`: one that no longer expands holds nothing.
-      continue;
+    const job = sql.exec(`SELECT ${columns} FROM assignments WHERE id = ? AND issuer <> 'self' AND state IN ('offered', 'accepted', 'active')`, id).toArray()[0];
+    if (!job) return { ok: false, error: 'not_found' };
+    const mine = heldBy(sql, job);
+    if (!mine.stretches.length) return unknown;
+    const others = sql
+      .exec(`SELECT ${columns} FROM assignments WHERE state IN ('accepted', 'active') AND issuer <> 'self' AND id <> ? LIMIT ?`, id, MAX_ASSIGNMENTS + 1)
+      .toArray();
+    if (others.length > MAX_ASSIGNMENTS) return unknown;
+    let reads = mine.reads;
+    const edges: { at: number; by: 1 | -1 }[] = [];
+    for (const row of others) {
+      const theirs = heldBy(sql, row);
+      reads += theirs.reads;
+      if (reads > MAX_COUNT_READS) return unknown;
+      for (let i = 0, j = 0; i < mine.stretches.length && j < theirs.stretches.length; ) {
+        const [a, b] = [mine.stretches[i]!, theirs.stretches[j]!];
+        const from = Math.max(a.from, b.from);
+        const to = Math.min(a.to, b.to);
+        if (from < to) {
+          if (!mine.whole || !theirs.whole) return unknown;
+          edges.push({ at: from, by: 1 }, { at: to, by: -1 });
+        }
+        if (a.to < b.to) i++;
+        else j++;
+      }
     }
-    for (let i = 0, j = 0; i < mine.length && j < theirs.length; ) {
-      const [a, b] = [mine[i]!, theirs[j]!];
-      const from = Math.max(a.from, b.from);
-      const to = Math.min(a.to, b.to);
-      if (from < to) edges.push({ at: from, by: 1 }, { at: to, by: -1 });
-      if (a.to < b.to) i++;
-      else j++;
-    }
+    // At one instant the ends come first: a block does not hold its last moment.
+    edges.sort((a, b) => a.at - b.at || a.by - b.by);
+    let active = 0;
+    let now = 0;
+    for (const e of edges) active = Math.max(active, (now += e.by));
+    return { ok: true, active };
+  } catch {
+    return unknown;
   }
-  // At one instant the ends come first: a block does not hold its last moment.
-  edges.sort((a, b) => a.at - b.at || a.by - b.by);
-  let active = 0;
-  let now = 0;
-  for (const e of edges) active = Math.max(active, (now += e.by));
-  return { ok: true, active };
 }
 
 /** The live Assignments, the ones MAX_ASSIGNMENTS counts. */
@@ -817,7 +862,6 @@ export function verifyLog(sql: ScheduleSql, id: string): boolean {
 /** What the routes need of a worker's schedule; the object implements it, the tests run it on node:sqlite. */
 export interface WorkerSchedule {
   list(window: Window, now: number): Promise<AssignmentView[]>;
-  activeDuring(job: ScheduleInput): Promise<ScheduleResult<{ active: number }>>;
   addSelf(draft: AssignmentDraft, id: string, now: number): Promise<ScheduleResult<{ id: string; warnings: ClashView[] }>>;
   offer(draft: AssignmentDraft, issuer: OfferIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string }>>;
   award(draft: AssignmentDraft, issuer: AwardIssuer, id: string, now: number): Promise<ScheduleResult<{ id: string; written: boolean; clashes: ClashView[] }>>;
@@ -831,7 +875,6 @@ export interface WorkerSchedule {
 export function scheduleOn(sql: ScheduleSql, transaction: <T>(fn: () => T) => T = (fn) => fn()): WorkerSchedule {
   return {
     list: (window, now) => Promise.resolve(listSchedule(sql, window, now)),
-    activeDuring: (job) => Promise.resolve(activeDuring(sql, job)),
     addSelf: (draft, id, now) => Promise.resolve(transaction(() => addSelfEntry(sql, draft, id, now))),
     offer: (draft, issuer, id, now) => Promise.resolve(transaction(() => addOffer(sql, draft, issuer, id, now))),
     award: (draft, issuer, id, now) => Promise.resolve(transaction(() => recordAward(sql, draft, issuer, id, now))),
