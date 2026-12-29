@@ -154,10 +154,12 @@ const EVERYTHING: Window = { from: Date.UTC(1970, 0, 1), to: END_OF_TIME };
 /** How far another Assignment's blocks can reach into a window through its preparation days (14) and rest (168 h). */
 const REACH_MS = 22 * 86_400_000;
 
-/** The log entries and blocks one count may have read, over all its Assignments, before it stops: as many as one expansion makes. */
+/** The log entries and blocks, over all its Assignments, past which one count stops: the number of base blocks one expansion may make. */
 export const MAX_COUNT_READS = MAX_BLOCKS;
 /** Every instant there is: `expand` drops the blocks outside its window without a word, and here none are. */
 const ALL_TIME: Window = { from: -8.64e15, to: 8.64e15 };
+/** The end the count gives a term without one: two days past the last minute a schedule can name, so later than any start written in one, in any zone. */
+const NO_END = { endEstimate: '9999-12-31T23:59', estimateMarginDays: 2 };
 
 const FIRM: readonly AssignmentState[] = ['accepted', 'active'];
 
@@ -387,10 +389,12 @@ function timeOf(sql: ScheduleSql, r: Record<string, unknown>): RowTime {
   const log = readLog(sql, String(r.id));
   // `expand` makes no block of a pattern it does not know, and `effective` passes over a plan without its effect.
   if (!PATTERNS.includes(schedule.pattern.kind) || log.some((e) => isPlan(e.kind) && !e.effect)) throw new Error('unreadable assignment');
-  const { blocks, rolling } = expand(schedule, effective(String(r.issuer) as IssuerKind, log).overrides, ALL_TIME);
+  // Left to itself, `expand` ends a term without an end a year past its start or its window's, whichever is later: in this
+  // window that is too early for a start the store let move further. With `NO_END` every accepted change fits.
+  const open = schedule.pattern.kind === 'term' && !schedule.end && !schedule.endEstimate;
+  const { blocks } = expand(open ? { ...schedule, ...NO_END } : schedule, effective(String(r.issuer) as IssuerKind, log).overrides, ALL_TIME);
   const stretches: Window[] = [];
-  // A rolling term's own block stops where the expander did; the term may run on.
-  const all = blocks.map((b) => ({ from: b.start, to: rolling && !b.added ? Infinity : b.end })).filter((b) => b.from < b.to);
+  const all = blocks.map((b) => ({ from: b.start, to: b.end })).filter((b) => b.from < b.to);
   for (const s of all.sort((a, b) => a.from - b.from)) {
     const before = stretches[stretches.length - 1];
     if (before && s.from <= before.to) before.to = Math.max(before.to, s.to);
@@ -407,14 +411,15 @@ function timeOf(sql: ScheduleSql, r: Record<string, unknown>): RowTime {
  * **What the number is.** Rows of issuers whose stored state is `accepted` or `active`, each during its own blocks,
  * half-open. Not `stateAt`'s `active`, which spans the days off between two blocks. Preparation and rest are no blocks;
  * open offers and the worker's own entries never count. It is a count by the schedule's rows: the schedule cannot check
- * that an escrow funds all of a row's time, that the escrow still runs, or that the row holds the job's real hours. So
- * it is too high where an escrow funds less, has ended or was never awarded to the worker, and too low where a row lacks
- * some of the job's real hours or a job has no row.
+ * that an escrow funds all of a row's time, that the escrow still runs, that the row holds the job's real hours, or that
+ * every award is recorded in it. Differences between the schedule and the real jobs can make the number wrong in either
+ * direction: too high, for example, where an escrow funds less, has ended or was never awarded to the worker; too low
+ * where a row lacks some of a job's real hours, an awarded job has no row, or its row does not say yet that it is awarded.
  *
  * **`not_established`**, when:
  * - the job and a counted row meet and either is anything but a contractor's single block under a job's reference: a
- *   cycle, a weekly pattern, a term, employment, an offer without a reference. The schedule holds blocks for those that a
- *   later horizon may never fund (§4.6), and none for a term without an end past where the expander stopped;
+ *   cycle, a weekly pattern, a term, employment, an offer without a reference. The schedule holds time for those that a
+ *   later horizon may never fund (§4.6);
  * - the job has no block, or none that lasts a moment;
  * - a query, a log or a schedule fails to read or expand, a pattern is of an unknown kind, or a plan entry lacks its
  *   effect. Other damage to a row may go unnoticed;
@@ -424,6 +429,7 @@ function timeOf(sql: ScheduleSql, r: Record<string, unknown>): RowTime {
  *
  * Reads only, and nothing calls it yet. **Whoever enforces a limit** needs one operation on this object that, in one
  * transaction:
+ * - makes sure that every award it knows of for this worker is recorded in the schedule, or refuses;
  * - reads the job's real row with its agreed changes, or writes it first;
  * - goes on only with `ok` and `active` below the limit;
  * - commits exactly the time that was counted, or undoes what it wrote.

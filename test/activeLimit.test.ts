@@ -300,6 +300,47 @@ describe('the jobs active during a job', () => {
       expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2027-02-14T08:00', end: '2027-02-14T12:00' })).toEqual(count(0));
     });
 
+    it('for a term without an end that was moved, as far as the store lets it move', () => {
+      const at = (start: string, end: string): ScheduleInput => ({ pattern: { kind: 'block' }, zone: 'UTC', start, end });
+      // The store takes a start up to 366 days past 1970, so this one moves five years.
+      const id = award({ ...TERM, start: '1960-01-01' }, 'employment', 'company');
+      agree(id, { kind: 'moveStart', target: '1960-01-01T00:00', to: '1965-01-01T00:00' });
+      expect(asked(at('1959-06-01T08:00', '1959-06-01T12:00'))).toEqual(count(0));
+      expect(asked(at('1964-12-31T08:00', '1965-01-01T00:00'))).toEqual(count(0));
+      expect(asked(at('1965-01-01T00:00', '1965-01-01T01:00'))).toEqual(UNKNOWN);
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      // An end agreed before 1970 is an end, and the time up to it is not dropped.
+      agree(id, { kind: 'moveEnd', target: '1960-01-01T00:00', to: '1967-01-01T00:00' });
+      expect(asked(at('1966-12-31T23:00', '1967-01-01T00:00'))).toEqual(UNKNOWN);
+      expect(asked(at('1967-01-01T00:00', '1967-01-01T01:00'))).toEqual(count(0));
+      expect(asked(DAY)).toEqual(count(0));
+      // An agreed end is one on every date, 366 days after the start too.
+      const year = award(TERM, 'employment', 'company');
+      agree(year, { kind: 'moveEnd', target: '2027-03-01T00:00', to: '2028-03-01T00:00' });
+      expect(asked(at('2028-02-29T23:00', '2028-03-01T00:00'))).toEqual(UNKNOWN);
+      expect(asked(at('2028-03-01T00:00', '2028-03-01T01:00'))).toEqual(count(0));
+    });
+
+    it('for a term without an end that starts after 2200, or is asked about in the last year there is', () => {
+      const id = award({ ...TERM, start: '2201-01-01' }, 'employment', 'company');
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2200-12-31T08:00', end: '2201-01-01T00:00' })).toEqual(count(0));
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '2210-01-01T08:00', end: '2210-01-01T12:00' })).toEqual(UNKNOWN);
+      sql.exec(`UPDATE assignments SET state = 'completed' WHERE id = ?`, id);
+      // It runs on past the last minute of its own zone, and may start in it: noon on that day in UTC is the day after in Kiritimati.
+      const east = award({ ...TERM, zone: 'Pacific/Kiritimati' }, 'employment', 'company');
+      expect(asked({ pattern: { kind: 'block' }, zone: 'UTC', start: '9999-12-31T12:00', end: '9999-12-31T13:00' })).toEqual(UNKNOWN);
+      sql.exec(`UPDATE assignments SET state = 'completed' WHERE id = ?`, east);
+      const last = award({ ...TERM, start: '9999-12-31T23:59' }, 'employment', 'company');
+      expect(asked(DAY)).toEqual(count(0));
+      expect(asked({ pattern: { kind: 'block' }, zone: 'Etc/GMT+12', start: '9999-12-31T12:00', end: '9999-12-31T13:00' })).toEqual(UNKNOWN);
+      sql.exec(`UPDATE assignments SET state = 'completed' WHERE id = ?`, last);
+      // An added block of such a term keeps its own end.
+      const other = award({ ...TERM, start: '2027-06-01' }, 'employment', 'company');
+      agree(other, { kind: 'addBlock', start: '2027-03-08T08:00', end: '2027-03-08T09:30' });
+      expect(asked(DAY)).toEqual(UNKNOWN);
+      expect(asked(block('08T09:30', '08T10:00'))).toEqual(count(0));
+    });
+
     it('for a single block in employment, and for one with no job behind it', () => {
       const id = award(DAY, 'employment', 'company');
       expect(asked(DAY)).toEqual(UNKNOWN);
