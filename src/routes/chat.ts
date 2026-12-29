@@ -32,7 +32,9 @@
  * `monthlyCapMicro`: Free's `CHAT_MONTHLY_USD_CAP`, a paid plan's own figure,
  * read on the account's root) answers `429 fair_use_cap` before any model call;
  * with `AI_MONTHLY_BUDGET_USD` set, the plane-wide month past that budget
- * answers `503 ai_budget_reached` for everyone until the month turns.
+ * answers `503 ai_budget_reached` until the month turns: for everyone, or for
+ * free use alone once paid use has `AI_MONTHLY_PAID_BUDGET_USD` of its own
+ * (`globalBudget`).
  * `GET /v1/chat/usage?account=0x…` answers the current month behind the same
  * gate, with its split per model (the router is not one). `Accept-Language`
  * (pt, es) picks the fixed replies' language when the router is unsure of it.
@@ -65,7 +67,7 @@ import type { HiringReader } from '../services/work/hiringSession.js';
 import { hiringReader, type HiringLookup } from '../services/work/hiringContext.js';
 import { rootRefusal } from '../services/accountSuccession.js';
 import { accountRootOf } from '../services/accountSuccession.js';
-import { accountCapMicro, planFor, primeDevPro } from '../services/agents/plans.js';
+import { accountAllowance, accountCapMicro, planFor, primeDevPro } from '../services/agents/plans.js';
 import { COFFY_TEMPLATE } from '../services/agents/store.js';
 import { flagOn } from '../services/browse/contract.js';
 import { WEB_TOOL_NAMES, webToolsOn } from '../services/web/contract.js';
@@ -80,10 +82,11 @@ import { createAuthorityMemo, type AuthorityMemo } from '../services/chat/author
 import { ChatRequestError, headerLanguage, parseChatRequest, runChat, type ChatInference } from '../services/chat/run.js';
 import {
   capEstimate,
+  createGlobalSpend,
   DurableChatUsageStore,
+  globalBudget,
   monthOf,
   monthResetsAt,
-  parseUsdMicro,
   usageDelta,
   type ChatUsageStore,
 } from '../services/chatUsageStore.js';
@@ -291,14 +294,8 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
 
   const usageStore = (env: Env) => (deps.usageStore ?? envUsageStore)(env);
 
-  let globalSpend: { month: string; microUsd: number; until: number } | null = null;
-  /** The plane-wide spend this month, read at most every `GLOBAL_SPEND_TTL_MS` per isolate. */
-  async function spentThisMonth(store: ChatUsageStore, month: string, now: number): Promise<number> {
-    if (globalSpend && globalSpend.month === month && globalSpend.until > now) return globalSpend.microUsd;
-    const row = await store.readGlobal(month);
-    globalSpend = { month, microUsd: row?.estimatedMicroUsd ?? 0, until: now + GLOBAL_SPEND_TTL_MS };
-    return globalSpend.microUsd;
-  }
+  /** The plane-wide spend a budget holds, read at most every `GLOBAL_SPEND_TTL_MS` per isolate. */
+  const spentThisMonth = createGlobalSpend(GLOBAL_SPEND_TTL_MS);
 
   /**
    * The gate both routes share: the token pinned to the account and fresh,
@@ -462,9 +459,9 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
     // read only when set; an unreadable meter lets the turn through rather
     // than lock everyone out.
     const store = usageStore(c.env);
-    const cap = await accountCapMicro(c.env, account);
-    const budget = parseUsdMicro(c.env.AI_MONTHLY_BUDGET_USD);
-    if (store && (cap != null || budget != null)) {
+    const { cap, side } = await accountAllowance(c.env, account);
+    const budget = globalBudget(c.env, side);
+    if (store && (cap != null || budget.limit != null)) {
       const now = deps.now();
       const month = monthOf(now);
       const quiet = <T>(p: Promise<T>, fallback: T) =>
@@ -473,13 +470,13 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
           return fallback;
         });
       const [spent, used] = await Promise.all([
-        budget != null ? quiet(spentThisMonth(store, month, now), 0) : 0,
+        budget.limit != null ? quiet(spentThisMonth(store, month, now, budget), 0) : 0,
         cap != null ? quiet(store.read(account, month).then((u) => u?.estimatedMicroUsd ?? 0), 0) : 0,
       ]);
       const resetsAt = monthResetsAt(now);
       const retryAfter = String(Math.max(1, Math.ceil((resetsAt.getTime() - now) / 1000)));
-      if (budget != null && spent >= budget) {
-        log({ event: 'chat_budget_reached', month, spent_micro_usd: spent, budget_micro_usd: budget });
+      if (budget.limit != null && spent >= budget.limit) {
+        log({ event: 'chat_budget_reached', month, side, spent_micro_usd: spent, budget_micro_usd: budget.limit });
         c.header('retry-after', retryAfter);
         return c.json({ ok: false, error: 'ai_budget_reached', resetsAt: resetsAt.toISOString() }, 503);
       }
@@ -569,7 +566,7 @@ export function createChatRoutes(deps: ChatRouteDeps = defaultChatRouteDeps) {
             const at = deps.now();
             const month = monthOf(at);
             const delta = usageDelta(usage, at, log);
-            background(c, Promise.all([store.record(account, month, delta), store.recordGlobal(month, delta)]));
+            background(c, Promise.all([store.record(account, month, delta), store.recordGlobal(month, delta, side)]));
           }
         : undefined,
     });

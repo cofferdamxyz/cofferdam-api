@@ -24,13 +24,14 @@
  * the totals' and their costs to the total less the router's. A turn that
  * sent only fixed text (a refusal, say) is in the totals and in no model.
  *
- * The same object class also keeps one plane-wide row per month (the object
- * named `plane:global`): the sum of every account's spend, which the global
- * brake `AI_MONTHLY_BUDGET_USD` reads. Every hosted AI op reports to both
- * rows: the chat and, from 2026-10-24, the Work routes' document calls,
- * which record with no turns (`capEstimate` keeps their spend out of the
- * cost of a turn, and in the cap). The
- * plane-wide row is split per model the same way; no route reads that yet.
+ * The same object class also keeps two plane-wide rows per month, the sum of
+ * every account's spend by side (workspace decision 0112 rule 11): free use in
+ * the object named `plane:global` (all use, before the split) and paid use in
+ * `plane:global:paid`. The global brakes read them (`globalBudget`). Every
+ * hosted AI op reports to the account's row and to its side's: the chat and,
+ * from 2026-10-24, the Work routes' document calls, which record with no turns
+ * (`capEstimate` keeps their spend out of the cost of a turn, and in the cap).
+ * The plane-wide rows are split per model the same way; no route reads that yet.
  *
  * Counted: every completed turn, the routed model's tokens when it reports
  * them, and the router's input tokens estimated from the length of its state.
@@ -95,17 +96,25 @@ export interface ChatMonthUsage {
   models: ChatModelUsage[];
 }
 
+/**
+ * Which plane-wide total a call counts in (workspace decision 0112 rule 11): `paid` for an account on a paid plan, else
+ * `free`. `agents/plans.ts` tells it (`sideOf`).
+ */
+export type UsageSide = 'free' | 'paid';
+
 export interface ChatUsageStore {
   record(account: Address, month: string, delta: ChatUsageDelta): Promise<void>;
   /** Null when the account has no turn that month. */
   read(account: Address, month: string): Promise<ChatMonthUsage | null>;
-  /** The plane-wide row: every account's spend added together. */
-  recordGlobal(month: string, delta: ChatUsageDelta): Promise<void>;
-  readGlobal(month: string): Promise<ChatMonthUsage | null>;
+  /** A side's plane-wide row: the spend of every account on that side added together; without `side`, the free one. */
+  recordGlobal(month: string, delta: ChatUsageDelta, side?: UsageSide): Promise<void>;
+  readGlobal(month: string, side?: UsageSide): Promise<ChatMonthUsage | null>;
 }
 
-/** The Durable Object name of the plane-wide row; accounts are named by address, so it cannot collide. */
+/** The Durable Object name of the free side's plane-wide row; accounts are named by address, so it cannot collide. */
 export const GLOBAL_USAGE_NAME = 'plane:global';
+/** The paid side's. */
+export const GLOBAL_PAID_USAGE_NAME = 'plane:global:paid';
 
 export const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 
@@ -122,13 +131,70 @@ export function monthResetsAt(ms: number): Date {
 
 /**
  * A dollar amount from a variable (`CHAT_MONTHLY_USD_CAP`,
- * `AI_MONTHLY_BUDGET_USD`; decimals allowed) in micro-dollars; unset, empty,
+ * `AI_MONTHLY_BUDGET_USD`, `AI_MONTHLY_PAID_BUDGET_USD`; decimals allowed) in micro-dollars; unset, empty,
  * zero or invalid means none.
  */
 export function parseUsdMicro(raw: string | undefined): number | null {
   if (raw == null || raw.trim() === '') return null;
   const n = Number(raw.trim());
   return Number.isFinite(n) && n > 0 ? Math.round(n * 1_000_000) : null;
+}
+
+/** The global brake as one side meets it. */
+export interface GlobalBudget {
+  /** The side the call counts in. */
+  side: UsageSide;
+  /** The rows added up and held against `limit`. */
+  rows: readonly UsageSide[];
+  /** In micro-dollars; null for no brake. */
+  limit: number | null;
+}
+
+/**
+ * Which rows and which limit hold a side. While `AI_MONTHLY_PAID_BUDGET_USD` is unset (or no usable amount: empty, zero,
+ * not a number), both rows together against `AI_MONTHLY_BUDGET_USD`, so the plane's total never grows and paid use is
+ * never without a brake. Once it is set, each side its own row against its own amount.
+ */
+export function globalBudget(
+  env: { AI_MONTHLY_BUDGET_USD?: string; AI_MONTHLY_PAID_BUDGET_USD?: string },
+  side: UsageSide,
+): GlobalBudget {
+  const free = parseUsdMicro(env.AI_MONTHLY_BUDGET_USD);
+  const paid = parseUsdMicro(env.AI_MONTHLY_PAID_BUDGET_USD);
+  if (paid == null) return { side, rows: ['free', 'paid'], limit: free };
+  return { side, rows: [side], limit: side === 'paid' ? paid : free };
+}
+
+/**
+ * What a budget's rows have spent this month. An unreadable row throws, unless the rows that were read already reach the
+ * limit: a second row that fails never opens a brake the first one closes.
+ */
+export async function globalSpent(store: ChatUsageStore, month: string, budget: Pick<GlobalBudget, 'rows' | 'limit'>): Promise<number> {
+  const reads = await Promise.allSettled(budget.rows.map((side) => store.readGlobal(month, side)));
+  let spent = 0;
+  let failed: PromiseRejectedResult | null = null;
+  for (const r of reads) {
+    if (r.status === 'fulfilled') spent += r.value?.estimatedMicroUsd ?? 0;
+    else failed ??= r;
+  }
+  if (failed && !(budget.limit != null && spent >= budget.limit)) throw failed.reason;
+  return spent;
+}
+
+/**
+ * `globalSpent`, read at most every `ttlMs` per isolate and per set of rows: with a limit for each side, one side's last
+ * read never answers for the other.
+ */
+export function createGlobalSpend(ttlMs: number) {
+  const last = new Map<string, { month: string; microUsd: number; until: number }>();
+  return async (store: ChatUsageStore, month: string, now: number, budget: GlobalBudget): Promise<number> => {
+    const key = budget.rows.join('+');
+    const hit = last.get(key);
+    if (hit && hit.month === month && hit.until > now) return hit.microUsd;
+    const microUsd = await globalSpent(store, month, budget);
+    last.set(key, { month, microUsd, until: now + ttlMs });
+    return microUsd;
+  };
 }
 
 /**
@@ -360,16 +426,16 @@ export class DurableChatUsageStore implements ChatUsageStore {
     return this.namespace.getByName((await this.root(account)).toLowerCase());
   }
 
-  private global() {
-    return this.namespace.getByName(GLOBAL_USAGE_NAME);
+  private global(side: UsageSide) {
+    return this.namespace.getByName(side === 'paid' ? GLOBAL_PAID_USAGE_NAME : GLOBAL_USAGE_NAME);
   }
 
-  async recordGlobal(month: string, delta: ChatUsageDelta): Promise<void> {
-    await this.global().record(month, delta);
+  async recordGlobal(month: string, delta: ChatUsageDelta, side: UsageSide = 'free'): Promise<void> {
+    await this.global(side).record(month, delta);
   }
 
-  async readGlobal(month: string): Promise<ChatMonthUsage | null> {
-    const row = await this.global().read(month);
+  async readGlobal(month: string, side: UsageSide = 'free'): Promise<ChatMonthUsage | null> {
+    const row = await this.global(side).read(month);
     return (row as ChatMonthUsage | null) ?? null;
   }
 

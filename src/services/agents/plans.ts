@@ -41,7 +41,7 @@
 
 import type { Env } from '../../env.js';
 import { accountRootOf, MAX_HOPS, successionPortOf, type AccountSuccessionPort, type SuccessionEnv } from '../accountSuccession.js';
-import { parseUsdMicro } from '../chatUsageStore.js';
+import { parseUsdMicro, type UsageSide } from '../chatUsageStore.js';
 
 export type AgentPlanId = 'free' | 'pro' | 'max' | 'ultra';
 
@@ -207,10 +207,19 @@ export function monthlyCapMicro(env: Pick<Env, 'CHAT_MONTHLY_USD_CAP' | 'DEV_PRO
 }
 
 /**
- * `monthlyCapMicro` for an account its route has not resolved: its root first (memoised by the gate's `rootRefusal`).
- * A root that cannot be read counts as the account itself, so a failing store never lifts anyone above Free.
+ * Which plane-wide monthly total an account's hosted AI counts in (decision 0112 rule 11), by the plan of its `root`:
+ * `free` on Free and for a call with no owner, `paid` on any other plan. An async path awaits `primeDevPro` first.
  */
-export async function accountCapMicro(env: Env, account: string): Promise<number | null> {
+export function sideOf(env: Pick<Env, 'DEV_PRO_ROOTS'>, root: string | null | undefined): UsageSide {
+  return root && planFor(root, env.DEV_PRO_ROOTS).id !== 'free' ? 'paid' : 'free';
+}
+
+/**
+ * `monthlyCapMicro` and `sideOf` for an account its route has not resolved: its root first (memoised by the gate's
+ * `rootRefusal`). A root that cannot be read counts as the account itself, so a failing store never lifts anyone above
+ * Free.
+ */
+export async function accountAllowance(env: Env, account: string): Promise<{ cap: number | null; side: UsageSide }> {
   await primeDevPro(env);
   let root = account;
   try {
@@ -218,5 +227,10 @@ export async function accountCapMicro(env: Env, account: string): Promise<number
   } catch {
     // the gate refuses a moved account; an unreadable store leaves the account's own plan
   }
-  return monthlyCapMicro(env, root);
+  return { cap: monthlyCapMicro(env, root), side: sideOf(env, root) };
+}
+
+/** `accountAllowance`'s monthly allowance alone. */
+export async function accountCapMicro(env: Env, account: string): Promise<number | null> {
+  return (await accountAllowance(env, account)).cap;
 }

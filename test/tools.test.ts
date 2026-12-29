@@ -20,8 +20,10 @@ import { checkGrant, resolveGrant, type Grant } from '../src/tools/grants.js';
 import { appLink, HAND_OFF_INTENTS, handOff } from '../src/tools/handOff.js';
 import { findIdentifier, streetAddress } from '../src/tools/identifiers.js';
 import type { LedgerReader, PlanView, UnlockBalance, UsageView } from '../src/tools/ledger.js';
+import { call as callSession } from '../src/tools/gateway.js';
 import { callTool, listTools, TOOLS } from '../src/tools/registry.js';
 import { unsupportedKeys, violation, type JsonSchema } from '../src/tools/schema.js';
+import { sessionOf } from '../src/tools/sessions.js';
 import { TOOL_MARKS, type ToolCall, type ToolDeps, type ToolResult } from '../src/tools/types.js';
 import { memoryUsageStore, type FakeCall, type FakeResponses } from './fixtures/work/fakes.js';
 import { clefSays, intentAnswer, workWorld } from './fixtures/work/world.js';
@@ -260,6 +262,32 @@ describe('the limits', () => {
     expect((await w.call('explain', { topic: 'fees' }, { grant: anon }, env)).status).toBe('ok');
     expect((await w.call('get_unlocks', {}, { grant: person() }, env)).status).toBe('ok');
     expect((await w.call('hand_off', { intent: 'fund_job' }, { grant: person() }, env)).status).toBe('ok');
+  });
+
+  it('counts and stops a model tool on the side of its owner’s plan, free without an owner', async () => {
+    const roots = { paid: '0x' + 'ab'.repeat(20), free: '0x' + 'cd'.repeat(20) };
+    const month = monthOf(NOW);
+    const row = (estimatedMicroUsd: number): ChatMonthUsage => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd, lastTurnAt: 0, models: [] });
+    const draft = async (over: Record<string, string>, free: number, paid: number, who: 'paid' | 'free' | 'anon') => {
+      const w = await world({ rows: new Map([[`plane:global:${month}`, row(free)], [`plane:global:paid:${month}`, row(paid)]]) });
+      const env = { ...STAGING, AI_MONTHLY_BUDGET_USD: '5', DEV_PRO_ROOTS: roots.paid, ...over } as Env;
+      const session = { ...sessionOf({ grant: person() }), ...(who === 'anon' ? {} : { owner: { root: roots[who], zone: null, locale: null } }) };
+      const r = await callSession(env, w.deps, session, 'draft_job', DRAFT);
+      await Promise.all(w.pending);
+      return { error: r.error ?? null, sides: [...new Set(w.usage.recorded.flatMap((x) => x.side ?? []))] };
+    };
+    const both = { AI_MONTHLY_PAID_BUDGET_USD: '2' };
+    const stopped = { error: 'ai_budget_reached', sides: [] };
+    expect(await draft(both, 5_000_000, 0, 'paid')).toEqual({ error: null, sides: ['paid'] });
+    expect(await draft(both, 5_000_000, 0, 'free')).toEqual(stopped);
+    expect(await draft(both, 5_000_000, 0, 'anon')).toEqual(stopped);
+    expect(await draft(both, 0, 2_000_000, 'paid')).toEqual(stopped);
+    expect(await draft(both, 0, 2_000_000, 'free')).toEqual({ error: null, sides: ['free'] });
+    expect(await draft(both, 0, 2_000_000, 'anon')).toEqual({ error: null, sides: ['free'] });
+    // No paid amount: 3 + 2 reach the one total for both.
+    for (const who of ['paid', 'free', 'anon'] as const) expect(await draft({}, 3_000_000, 2_000_000, who)).toEqual(stopped);
+    expect(await draft({}, 3_000_000, 1_999_999, 'paid')).toEqual({ error: null, sides: ['paid'] });
+    expect(await draft({}, 3_000_000, 1_999_999, 'free')).toEqual({ error: null, sides: ['free'] });
   });
 
   it('runs no model outside development without the strict gateway', async () => {

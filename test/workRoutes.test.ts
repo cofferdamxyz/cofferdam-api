@@ -93,6 +93,48 @@ describe('the Work gate, through POST /v1/work/document', () => {
     expect(calls).toEqual([]);
   });
 
+  it('counts and stops free and paid use apart once paid use has an amount, and together until then', async () => {
+    const row = (estimatedMicroUsd: number) => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd, lastTurnAt: 0, models: [] });
+    const PAID = { DEV_PRO_ROOTS: fxAccount.toLowerCase() };
+    const read = async (env: Record<string, unknown>, free: number, paid: number) => {
+      const usage = memoryUsageStore(new Map([[`plane:global:${month}`, row(free)], [`plane:global:paid:${month}`, row(paid)]]));
+      const res = await app({ ...STAGING, AI_MONTHLY_BUDGET_USD: '500', ...env }, { usageStore: () => usage.store })('document', BODY);
+      return { braked: res.status === 503, sides: [...new Set(usage.recorded.flatMap((r) => r.side ?? []))] };
+    };
+    const both = { AI_MONTHLY_PAID_BUDGET_USD: '7' };
+    expect(await read(both, 500_000_000, 0)).toEqual({ braked: true, sides: [] });
+    expect(await read({ ...both, ...PAID }, 500_000_000, 0)).toEqual({ braked: false, sides: ['paid'] });
+    expect(await read(both, 0, 7_000_000)).toEqual({ braked: false, sides: ['free'] });
+    expect(await read({ ...both, ...PAID }, 0, 7_000_000)).toEqual({ braked: true, sides: [] });
+    // No paid amount: 300 + 200 reach the one total for both.
+    expect((await read({}, 300_000_000, 200_000_000)).braked).toBe(true);
+    expect((await read(PAID, 300_000_000, 200_000_000)).braked).toBe(true);
+    expect(await read(PAID, 300_000_000, 199_999_999)).toEqual({ braked: false, sides: ['paid'] });
+  });
+
+  it('never answers one side with the other’s last read: one route instance, two requests at the same time', async () => {
+    const row = (estimatedMicroUsd: number) => ({ month, turns: 0, tokensIn: 0, tokensOut: 0, routerCalls: 0, estimatedMicroUsd, lastTurnAt: 0, models: [] });
+    const ask = async (free: number, paid: number, order: ('free' | 'paid')[]) => {
+      const usage = memoryUsageStore(new Map([[`plane:global:${month}`, row(free)], [`plane:global:paid:${month}`, row(paid)]]));
+      const env: Record<string, unknown> = { ...STAGING, AI_MONTHLY_BUDGET_USD: '500', AI_MONTHLY_PAID_BUDGET_USD: '7' };
+      const post = app(env, { usageStore: () => usage.store });
+      const out: string[] = [];
+      for (const side of order) {
+        // The same routes and account; only the account's plan differs.
+        env.DEV_PRO_ROOTS = side === 'paid' ? fxAccount.toLowerCase() : '';
+        const res = await post('document', BODY);
+        const { error } = (await res.json()) as { error: string };
+        out.push(`${side} ${error === 'ai_budget_reached' ? `${res.status} ${error}` : 'went on'}`);
+      }
+      return { out, sides: [...new Set(usage.recorded.flatMap((r) => r.side ?? []))] };
+    };
+    expect(await ask(500_000_000, 0, ['free', 'paid'])).toEqual({ out: ['free 503 ai_budget_reached', 'paid went on'], sides: ['paid'] });
+    expect(await ask(0, 7_000_000, ['paid', 'free'])).toEqual({ out: ['paid 503 ai_budget_reached', 'free went on'], sides: ['free'] });
+    // And the side that goes on first.
+    expect(await ask(500_000_000, 0, ['paid', 'free'])).toEqual({ out: ['paid went on', 'free 503 ai_budget_reached'], sides: ['paid'] });
+    expect(await ask(0, 7_000_000, ['free', 'paid'])).toEqual({ out: ['free went on', 'paid 503 ai_budget_reached'], sides: ['free'] });
+  });
+
   it('answers 503 without Workers AI', async () => {
     expect((await app(STAGING, { inference: () => null })('document', BODY)).status).toBe(503);
   });

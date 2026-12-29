@@ -418,12 +418,19 @@ export interface Env {
   DEV_PRO_ROOTS?: string;
   /**
    * Global brake: the most the plane spends on hosted AI in a UTC month, in
-   * US dollars, as estimated by the usage meter's plane-wide row. Every
-   * hosted op counts toward it (the chat today, cloud document extraction
-   * when it lands); past it, `POST /v1/chat` answers 503 `ai_budget_reached`.
-   * Unset means no brake.
+   * US dollars, as estimated by the usage meter's plane-wide rows. Every
+   * hosted op counts toward it; past it, a call answers 503
+   * `ai_budget_reached`. It holds free and paid use together while
+   * `AI_MONTHLY_PAID_BUDGET_USD` is unset, and free use alone once that is
+   * set. Unset means no brake.
    */
   AI_MONTHLY_BUDGET_USD?: string;
+  /**
+   * Paid use's own monthly brake, in US dollars (workspace decision 0112 rule
+   * 11). Unset, empty, zero or not a number: paid use stays with free use
+   * under `AI_MONTHLY_BUDGET_USD` (`services/chatUsageStore.ts` `globalBudget`).
+   */
+  AI_MONTHLY_PAID_BUDGET_USD?: string;
 
   // ── Cofferdam Work (workspace docs/product/engine.md) ───────────
   /**
@@ -893,7 +900,7 @@ export interface Env {
   // ── Agents (workspace decision 0133 rules 5 to 7; routes/agents.ts, services/agents/) ──
   /** `/v1/agents/*` is a 404 unless this is exactly `"true"`; `"false"` in `wrangler.jsonc`. */
   AGENTS_ENABLED?: string;
-  /** One object per account root: its agents and the plan's cap, and the run reservations (`plane:global` for the plane's). Migration `v13-agents`. */
+  /** One object per account root: its agents and the plan's cap, and the run reservations (`plane:global` for the plane's; `plane:global:paid` too once paid use has a limit of its own). Migration `v13-agents`. */
   AGENT_HUB_DO?: DurableObjectNamespace<AgentHubDO>;
   /** One object per agent, named `<root>:<id>`: its sealed instruction, routine, last 20 results. Migration `v13-agents`. */
   AGENT_DO?: DurableObjectNamespace<AgentDO>;
