@@ -98,8 +98,14 @@ describe('the market table', () => {
     const at = (pay: bigint) => oneOffTerms(job({ hirer, work, coin, pay }));
     expect(at(minimum - 1n)).toEqual({ ok: false, refusal: 'below_minimum' });
     expect(at(minimum)).toMatchObject({ ok: true, terms: { minimum, line, ruling: false, funding: { deposit: 0n } } });
+    expect(at(minimum + 1n)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
+    expect(at(line - 1n)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
     expect(at(line)).toMatchObject({ ok: true, terms: { ruling: false, funding: { deposit: 0n } } });
     expect(at(line + 1n)).toEqual({ ok: false, refusal: 'above_largest' });
+  });
+
+  it('gives a job of 300 USDC in the US the version of the rules and a total of 312', () => {
+    expect(termsOf({ hirer: US, work: US, coin: USDC, pay: 300_000_000n })).toMatchObject({ policyVersion: 'oneoff-2', funding: { total: 312_000_000n } });
   });
 
   it.each(rows)('%o to %o in %o, under the made-up higher limit: a deposit from one unit above the line', (hirer, work, coin, minimum, line, deposit) => {
